@@ -42,6 +42,7 @@ enum Action {
     Close,
     Wrap,
     Hex,
+    Source,
     Search,
     Next,
     Prev,
@@ -55,6 +56,9 @@ enum Action {
 pub struct ViewState {
     pub wrap: bool,
     pub hex: bool,
+    /// True when a Markdown file shows its source text.
+    pub source: bool,
+    pub markdown: egui_commonmark::CommonMarkCache,
     pub search_open: bool,
     pub search_text: String,
     pub search_fresh: bool,
@@ -72,6 +76,8 @@ impl ViewState {
         ViewState {
             wrap,
             hex: false,
+            source: false,
+            markdown: egui_commonmark::CommonMarkCache::default(),
             search_open: false,
             search_text: String::new(),
             search_fresh: false,
@@ -258,6 +264,9 @@ impl ViewerApp {
             if k(Key::H) || k(Key::F4) {
                 out.push(Action::Hex);
             }
+            if k(Key::M) || k(Key::F5) {
+                out.push(Action::Source);
+            }
             if k(Key::Slash) || k(Key::F7) {
                 out.push(Action::Search);
             }
@@ -303,6 +312,7 @@ impl ViewerApp {
             Action::Close => self.quit = true,
             Action::Wrap => self.view.wrap = !self.view.wrap,
             Action::Hex => self.view.hex = !self.view.hex,
+            Action::Source => self.view.source = !self.view.source,
             Action::Search => {
                 if self.is_text_view() {
                     self.view.search_open = true;
@@ -331,11 +341,13 @@ impl ViewerApp {
         let State::Ready(ready) = &self.state else {
             return;
         };
-        let Content::Text(doc) = &ready.loaded.content else {
+        let (Content::Text(doc) | Content::Markdown(doc)) = &ready.loaded.content else {
             self.view.status = "Search works in the text view.".into();
             return;
         };
-        if self.view.hex {
+        if self.view.hex
+            || (matches!(ready.loaded.content, Content::Markdown(_)) && !self.view.source)
+        {
             self.view.status = "Search works in the text view.".into();
             return;
         }
@@ -366,7 +378,12 @@ impl ViewerApp {
 
     fn is_text_view(&self) -> bool {
         matches!(&self.state, State::Ready(r)
-            if matches!(r.loaded.content, Content::Text(_)) && !self.view.hex)
+        if !self.view.hex
+            && match r.loaded.content {
+                Content::Text(_) => true,
+                Content::Markdown(_) => self.view.source,
+                _ => false,
+            })
     }
 
     /// The scroll position in percent for text and hex views.
@@ -375,9 +392,12 @@ impl ViewerApp {
             return None;
         };
         let hex = self.view.hex && !r.loaded.bytes.is_empty();
-        matches!(r.loaded.content, Content::Text(_) | Content::Hex)
-            .then(|| self.scroller.percent())
-            .or_else(|| hex.then(|| self.scroller.percent()))
+        matches!(
+            r.loaded.content,
+            Content::Text(_) | Content::Markdown(_) | Content::Hex
+        )
+        .then(|| self.scroller.percent())
+        .or_else(|| hex.then(|| self.scroller.percent()))
     }
 
     fn top_bar(&self, ui: &mut egui::Ui, cell: Cell) {
@@ -420,7 +440,12 @@ impl ViewerApp {
             if self.view.wrap { "Unwrap" } else { "Wrap" },
             "Quit",
             if self.view.hex { "Text" } else { "Hex" },
-            "",
+            match &self.state {
+                State::Ready(r) if matches!(r.loaded.content, Content::Markdown(_)) => {
+                    if self.view.source { "Render" } else { "Source" }
+                }
+                _ => "",
+            },
             "",
             "Search",
             "",
@@ -446,6 +471,7 @@ impl ViewerApp {
                         Some(1) => Some(Action::Wrap),
                         Some(2 | 9) => Some(Action::Close),
                         Some(3) => Some(Action::Hex),
+                        Some(4) => Some(Action::Source),
                         Some(6) => Some(Action::Search),
                         _ => None,
                     };

@@ -90,6 +90,28 @@ impl Scroller {
     }
 }
 
+impl Scroller {
+    /// Show free content in a vertical scroll area.
+    fn run_free(
+        &mut self,
+        ui: &mut egui::Ui,
+        salt: impl Hash + std::fmt::Debug,
+        row_h: f32,
+        add: impl FnOnce(&mut egui::Ui),
+    ) {
+        let mut area = ScrollArea::vertical()
+            .id_salt(salt)
+            .auto_shrink([false, false]);
+        if let Some(cmd) = self.cmd.take() {
+            area = area.vertical_scroll_offset(self.resolve(cmd, row_h, self.total_h));
+        }
+        let out = area.show(ui, add);
+        self.total_h = out.content_size.y;
+        self.y = out.state.clamped_offset().y;
+        self.view_h = out.inner_rect.height();
+    }
+}
+
 /// One screen row of a text. A row is a part of a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RowRef {
@@ -160,6 +182,8 @@ pub fn show(
     }
     match &loaded.content {
         Content::Text(doc) => text_view(ui, doc, view, sc, p, generation),
+        Content::Markdown(doc) if view.source => text_view(ui, doc, view, sc, p, generation),
+        Content::Markdown(doc) => markdown_view(ui, &doc.text, view, sc, p, generation),
         Content::Hex => hex_view(ui, &loaded.bytes, sc, p, generation),
         Content::Image(doc) => {
             if let Some(texture) = &ready.texture {
@@ -335,6 +359,32 @@ fn build_job(
         }
     }
     job
+}
+
+fn markdown_view(
+    ui: &mut egui::Ui,
+    text: &str,
+    view: &mut ViewState,
+    sc: &mut Scroller,
+    p: Palette,
+    generation: u64,
+) {
+    let font = FontId::monospace(FONT_SIZE);
+    let (_, row_h) = metrics(ui, &font);
+    let visuals = ui.visuals_mut();
+    visuals.override_text_color = Some(p.fg);
+    visuals.hyperlink_color = p.accent;
+    visuals.code_bg_color = p.cursor;
+    visuals.faint_bg_color = p.cursor;
+    visuals.extreme_bg_color = p.cursor;
+    visuals.widgets.noninteractive.bg_stroke.color = p.border;
+    visuals.widgets.noninteractive.fg_stroke.color = p.fg;
+    let markdown = &mut view.markdown;
+    sc.run_free(ui, ("markdown", generation), row_h, |ui| {
+        ui.add_space(row_h / 2.0);
+        egui_commonmark::CommonMarkViewer::new().show(ui, markdown, text);
+        ui.add_space(row_h / 2.0);
+    });
 }
 
 fn hex_view(ui: &mut egui::Ui, bytes: &[u8], sc: &mut Scroller, p: Palette, generation: u64) {

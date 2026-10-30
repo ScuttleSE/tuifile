@@ -67,6 +67,9 @@ pub struct Options {
 pub enum Content {
     /// A text with line numbers.
     Text(TextDoc),
+    /// A Markdown text. The viewer shows it rendered. The source text
+    /// is available through the source view.
+    Markdown(TextDoc),
     /// A hex dump of the bytes.
     Hex,
     /// An image.
@@ -113,6 +116,11 @@ fn extension_lower(name: &OsStr) -> String {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default()
+}
+
+/// Return true when the name has a Markdown extension.
+pub fn is_markdown(name: &OsStr) -> bool {
+    matches!(extension_lower(name).as_str(), "md" | "markdown")
 }
 
 /// Find the kind of a file from its first bytes and its name.
@@ -270,7 +278,15 @@ pub async fn load(
             }
             hex_loaded(bytes, size, note, "hex")
         }
-        Kind::Text => text::load_text(bytes, name, size, truncated, note, options, cancel),
+        Kind::Text => {
+            let mut loaded = text::load_text(bytes, name, size, truncated, note, options, cancel)?;
+            if is_markdown(name)
+                && let Content::Text(doc) = std::mem::replace(&mut loaded.content, Content::Hex)
+            {
+                loaded.content = Content::Markdown(doc);
+            }
+            Ok(loaded)
+        }
         _ => hex_loaded(bytes, size, note, "hex"),
     }
 }
@@ -314,6 +330,28 @@ mod tests {
         assert_eq!(classify(&[1, 2, 0, 3], OsStr::new("a.bin")), Kind::Binary);
         assert_eq!(classify(b"", OsStr::new("empty")), Kind::Text);
         assert!(is_text(&[0xff, 0xfe, b'a', 0]));
+    }
+
+    #[test]
+    fn markdown_names() {
+        assert!(is_markdown(OsStr::new("README.md")));
+        assert!(is_markdown(OsStr::new("a.MARKDOWN")));
+        assert!(!is_markdown(OsStr::new("a.txt")));
+        assert!(!is_markdown(OsStr::new("md")));
+    }
+
+    #[test]
+    fn load_markdown_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.md");
+        std::fs::write(&p, "# Title\n\nSome *text*.\n").unwrap();
+        let l = run(&Location::local(&p)).unwrap();
+        assert!(l.kind.starts_with("text, UTF-8"), "{}", l.kind);
+        let Content::Markdown(doc) = l.content else {
+            panic!("not markdown");
+        };
+        assert_eq!(doc.len(), 3);
+        assert_eq!(doc.line(0), "# Title");
     }
 
     #[test]
