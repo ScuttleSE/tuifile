@@ -30,6 +30,8 @@ use". The tool `doclint` finds these words.
 | **location** | A VFS and a path together. Each path in the program is a location. | |
 | **archive** | A file that holds other files, for example a zip file. The user opens an archive as a directory. | |
 | **external tool** | A program that is not part of tuifile, for example `unrar`. tuifile uses an external tool only when no Rust crate can do the work. | |
+| **window mode** | The default mode. tuifile shows the TUI in its own Wayland window. | |
+| **terminal mode** | The mode that shows the TUI in a terminal. The option `--terminal` selects it. | |
 | **viewer** | The program `tuifile-view`. It shows files in a Wayland window. | "lister", "preview app" |
 | **terminal viewer** | The view in the TUI that shows a file as text or hex (F3). | |
 | **previewer** | The part of the viewer that shows one file type, for example images. | |

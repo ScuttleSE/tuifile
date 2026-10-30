@@ -16,7 +16,7 @@ Wayland window.
 |---|---|
 | Language | Rust, stable toolchain, edition 2024. |
 | Platform | Linux only. Wayland first. |
-| TUI | `ratatui` and `crossterm`. Use the keyboard enhancement flags when the terminal supports them. |
+| TUI | `ratatui`. The default is window mode: an `eframe` window with the app_id `tuifile` shows the cell grid. The option `--terminal` selects terminal mode with `crossterm`. |
 | Async code | `tokio`. Jobs and directory reads send results to the TUI through channels. |
 | Viewer | `eframe` and `egui`, with only the Wayland backend of `winit`. The app_id is `tuifile-view`. |
 | Archives | Use pure Rust crates for zip, tar, 7z, gz, bz2 and xz. Use external tools for other formats. |
@@ -43,6 +43,7 @@ Wayland window.
 | `ops` | The job queue. Copy, move, delete, extract and pack. |
 | `dialog` | The dialogs: confirm, input, conflict, progress and multi-rename. |
 | `ui` | The drawing code. It reads the state. It does not change the state. |
+| `window` | Window mode: the Wayland window, the grid backend and the conversion of keys. |
 | `viewer` | The terminal viewer (F3). |
 
 ## Rules of the design
