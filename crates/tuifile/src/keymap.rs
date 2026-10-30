@@ -81,6 +81,8 @@ impl Keymap {
             (KeyCode::Char(' '), none, Action::ToggleMark),
             (KeyCode::Char('*'), none, Action::InvertMarks),
             (KeyCode::Char('a'), ctrl, Action::MarkAll),
+            (KeyCode::Char('+'), none, Action::MarkPattern),
+            (KeyCode::Char('-'), none, Action::UnmarkPattern),
             (KeyCode::F(5), none, Action::Copy),
             (KeyCode::F(6), none, Action::Move),
             (KeyCode::F(6), shift, Action::Rename),

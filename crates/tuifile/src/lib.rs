@@ -12,6 +12,7 @@ pub mod state;
 pub mod terminal;
 pub mod theme;
 pub mod ui;
+pub mod watch;
 pub mod window;
 
 use std::{sync::OnceLock, time::Instant};

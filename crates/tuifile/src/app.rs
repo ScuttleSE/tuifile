@@ -25,6 +25,7 @@ use crate::{
     state::{SavedState, Side, StartPlan},
     theme::Theme,
     ui,
+    watch::WatchHandle,
 };
 
 /// A message from a background task to the event loop.
@@ -69,6 +70,11 @@ pub enum AppEvent {
     },
     /// A message from a job of the job queue.
     Job(JobEvent),
+    /// The directory of a panel changed on the disk.
+    DirChanged {
+        /// The panel.
+        panel: PanelId,
+    },
 }
 
 /// An input from the frontend. The frontend is the terminal or the window.
@@ -168,6 +174,7 @@ pub struct App {
     pub progress_hidden: bool,
     quit_pending: bool,
     dialog_keys: Keymap,
+    watch: Option<WatchHandle>,
     keymap: Keymap,
     first_frame_logged: bool,
     tx: mpsc::UnboundedSender<AppEvent>,
@@ -216,6 +223,7 @@ impl App {
             progress_hidden: false,
             quit_pending: false,
             dialog_keys: Keymap::dialog(),
+            watch: None,
             keymap: Keymap::double_commander(),
             first_frame_logged: false,
             tx,
@@ -242,6 +250,7 @@ impl App {
 
     /// Start the first read of both panels. Call it inside the runtime.
     pub fn start(&mut self) {
+        self.watch = WatchHandle::start(self.tx.clone());
         for id in 0..2 {
             let generation = self.panels[id].tab_mut().begin_load(false);
             self.spawn_read(id, generation);
@@ -380,6 +389,15 @@ impl App {
             Action::ToggleMark => self.panels[id].tab_mut().toggle_mark_cursor(),
             Action::InvertMarks => self.panels[id].tab_mut().invert_marks(),
             Action::MarkAll => self.panels[id].tab_mut().mark_all(true),
+            Action::MarkPattern | Action::UnmarkPattern => {
+                let on = action == Action::MarkPattern;
+                self.open_dialog(Dialog::input(
+                    if on { "Mark" } else { "Unmark" },
+                    "Pattern, for example *.txt;*.md:",
+                    "*",
+                    Purpose::MarkPattern { on },
+                ));
+            }
             Action::Copy => self.open_transfer(Mode::Copy),
             Action::Move => self.open_transfer(Mode::Move),
             Action::Rename => self.open_rename(),
@@ -439,6 +457,19 @@ impl App {
                 if self.quit_pending && self.jobs.is_idle() {
                     self.quit = true;
                 }
+            }
+            AppEvent::DirChanged { panel } => {
+                let tab = self.panels[panel].tab_mut();
+                if !tab.is_loading() {
+                    let name = tab.cursor_entry().map(|e| e.name().to_os_string());
+                    let generation = tab.reload(name);
+                    self.spawn_read(panel, generation);
+                }
+            }
+        }
+        if let Some(w) = &mut self.watch {
+            for (id, p) in self.panels.iter().enumerate() {
+                w.watch(id, &p.tab().location().path);
             }
         }
         self.dispatch_sorts();
@@ -713,6 +744,35 @@ impl App {
         self.open_dialog(d);
     }
 
+    /// Mark or unmark the files that match `pattern`. A `;` separates patterns.
+    fn mark_pattern(&mut self, on: bool, pattern: &str) {
+        let mut builder = globset::GlobSetBuilder::new();
+        for part in pattern.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            match globset::GlobBuilder::new(part)
+                .case_insensitive(true)
+                .literal_separator(true)
+                .build()
+            {
+                Ok(g) => {
+                    builder.add(g);
+                }
+                Err(e) => {
+                    self.status_message = Some((format!("Pattern error: {e}"), Severity::Error));
+                    return;
+                }
+            }
+        }
+        let Ok(set) = builder.build() else {
+            self.status_message = Some(("Pattern error".into(), Severity::Error));
+            return;
+        };
+        let n = self.panels[self.active]
+            .tab_mut()
+            .mark_matching(on, |name| set.is_match(name));
+        let verb = if on { "Marked" } else { "Unmarked" };
+        self.status_message = Some((format!("{verb} {n} files"), Severity::Info));
+    }
+
     /// Check a name from an input dialog. Show an error in the status bar
     /// when the name is not valid.
     fn valid_name(&mut self, name: &str) -> bool {
@@ -734,6 +794,10 @@ impl App {
     /// Do the work of a dialog that starts a command.
     fn finish_command_dialog(&mut self, purpose: Purpose, button: Option<usize>, text: &str) {
         let active_dir = self.panels[self.active].tab().location().path.clone();
+        if let (Purpose::MarkPattern { on }, Some(0)) = (&purpose, button) {
+            self.mark_pattern(*on, text);
+            return;
+        }
         let (spec, select) = match (purpose, button) {
             (Purpose::Transfer { mode, sources }, Some(b @ (0 | 1))) => {
                 let text = text.trim();
@@ -1007,6 +1071,55 @@ mod tests {
         app.handle_input(key(KeyCode::Enter));
         assert!(app.jobs.is_idle());
         assert!(matches!(&app.status_message, Some((_, Severity::Error))));
+    }
+
+    #[tokio::test]
+    async fn pattern_marks_files() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in ["a.TXT", "b.md", "c.rs"] {
+            std::fs::write(dir.path().join(n), b"x").expect("write");
+        }
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_input(key(KeyCode::Char('+')));
+        app.handle_input(key(KeyCode::Backspace));
+        type_text(&mut app, "*.txt; *.md");
+        app.handle_input(key(KeyCode::Enter));
+        let names: Vec<_> = app.panels[0]
+            .tab()
+            .marked_entries()
+            .iter()
+            .map(|e| e.name().to_os_string())
+            .collect();
+        assert_eq!(names, ["a.TXT", "b.md"]);
+        app.handle_input(key(KeyCode::Char('-')));
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.panels[0].tab().marked_stats().count(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn watcher_reads_changed_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        // The watcher thread gets the paths after the first event.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        std::fs::write(dir.path().join("late.txt"), b"x").expect("write");
+        let wait = async {
+            loop {
+                let ev = rx.recv().await.expect("channel open");
+                app.handle_app_event(ev);
+                if app.panels[0].tab().entry_count() == 1 && !app.panels[0].tab().is_loading() {
+                    break;
+                }
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+            .await
+            .expect("the panel reads the new file");
     }
 
     #[tokio::test(flavor = "multi_thread")]

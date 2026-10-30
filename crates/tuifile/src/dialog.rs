@@ -84,6 +84,11 @@ pub enum Purpose {
         /// The entry.
         from: PathBuf,
     },
+    /// Mark (`on` is true) or unmark files. The input line has the pattern.
+    MarkPattern {
+        /// Mark or unmark.
+        on: bool,
+    },
     /// The error question of a job.
     JobError(JobId),
     /// The conflict question of a job.

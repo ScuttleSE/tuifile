@@ -22,6 +22,8 @@ unicode-width = "0.2"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.8"
 rustix = { version = "1", features = ["fs"] }
+notify = { version = "8", default-features = false }
+globset = { version = "0.4", default-features = false }
 
 [lints]
 workspace = true

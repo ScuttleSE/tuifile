@@ -239,6 +239,21 @@ impl Tab {
         }
     }
 
+    /// Set (`on` is true) or remove the marks of the visible files with a
+    /// name that `matches` accepts. Directories do not change.
+    pub fn mark_matching(&mut self, on: bool, matches: impl Fn(&OsStr) -> bool) -> usize {
+        let mut n = 0;
+        for k in 0..self.view.len() {
+            let i = self.view[k] as usize;
+            let e = &self.entries[i];
+            if !e.is_dir_like() && matches(e.name()) {
+                self.set_mark(i, on);
+                n += 1;
+            }
+        }
+        n
+    }
+
     /// Set (`on` is true) or remove the marks of all visible entries.
     pub fn mark_all(&mut self, on: bool) {
         for k in 0..self.view.len() {
@@ -853,6 +868,17 @@ mod tests {
         let g = t.begin_navigate(Location::local("/y"), None);
         t.apply_batch(g, vec![file("a.txt", 9)], false);
         assert_eq!(t.marked_stats().count(), 0);
+    }
+
+    #[test]
+    fn mark_matching_skips_directories() {
+        let mut t = tab_at("/", vec![file("a.txt", 1), file("b.md", 1), dir("c.txt")]);
+        let n = t.mark_matching(true, |n| n.to_string_lossy().ends_with(".txt"));
+        assert_eq!(n, 1);
+        assert_eq!(t.marked_entries()[0].name(), "a.txt");
+        t.mark_all(true);
+        t.mark_matching(false, |_| true);
+        assert_eq!(t.marked_entries()[0].name(), "c.txt");
     }
 
     #[test]

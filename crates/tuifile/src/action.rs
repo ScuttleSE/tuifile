@@ -43,6 +43,10 @@ pub enum Action {
     InvertMarks,
     /// Set the mark of all visible entries.
     MarkAll,
+    /// Mark the files with a name that matches a pattern.
+    MarkPattern,
+    /// Unmark the files with a name that matches a pattern.
+    UnmarkPattern,
     /// Copy the marked entries or the cursor entry to the other panel.
     Copy,
     /// Move the marked entries or the cursor entry to the other panel.
