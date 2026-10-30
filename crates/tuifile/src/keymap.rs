@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::{action::Action, dialog::DialogAction, viewer::ViewerAction};
+use crate::{action::Action, dialog::DialogAction, menu::MenuAction, viewer::ViewerAction};
 
 /// A key and its modifiers, in a normalized form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -169,6 +169,7 @@ impl Keymap {
             (KeyCode::F(12), none, Action::ShowJobs),
             (KeyCode::F(3), none, Action::View),
             (KeyCode::F(4), none, Action::Edit),
+            (KeyCode::Char('t'), KeyModifiers::ALT, Action::ThemeMenu),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -207,6 +208,27 @@ impl Keymap {
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), Action::Viewer(action));
+        }
+        k
+    }
+
+    /// Make the keymap of the theme menu.
+    pub fn menu() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Up, MenuAction::Up),
+            (KeyCode::Down, MenuAction::Down),
+            (KeyCode::Home, MenuAction::Home),
+            (KeyCode::End, MenuAction::End),
+            (KeyCode::PageUp, MenuAction::Home),
+            (KeyCode::PageDown, MenuAction::End),
+            (KeyCode::Enter, MenuAction::Confirm),
+            (KeyCode::Esc, MenuAction::Cancel),
+            (KeyCode::F(10), MenuAction::Cancel),
+        ];
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::Menu(action));
         }
         k
     }

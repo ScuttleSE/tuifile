@@ -1,5 +1,6 @@
 //! Drawing. These functions only read the state.
 
+use crate::menu::{MenuLayout, ThemeMenu};
 use chrono::{DateTime, Local};
 use ratatui::{
     Frame,
@@ -8,6 +9,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
+use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
@@ -140,6 +142,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_status(frame, areas.status, app);
     draw_command_line(frame, areas.command, app);
     draw_key_bar(frame, areas.keys, &FUNCTION_KEYS, t);
+    if let Some(m) = &app.theme_menu {
+        draw_theme_menu(frame, area, m, &app.themes, t);
+    }
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
     } else if app.progress_visible()
@@ -363,6 +368,90 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
     lines.push(Line::default());
     lines.push(buttons_line(d, usize::from(inner.width), t));
     frame.render_widget(Paragraph::new(lines).style(base), inner);
+}
+
+/// The width of the theme name in the theme menu.
+const MENU_NAME_WIDTH: usize = 14;
+
+/// Draw the theme menu. Each row shows the name, a text sample in the
+/// colors of the theme and the main colors of the theme.
+fn draw_theme_menu(
+    frame: &mut Frame,
+    screen: Rect,
+    menu: &ThemeMenu,
+    themes: &[CoreTheme],
+    t: &Theme,
+) {
+    let layout = MenuLayout::new(screen, menu);
+    let base = base_style(t);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            " Theme ",
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    frame.render_widget(Clear, layout.area);
+    frame.render_widget(block, layout.area);
+    let rows = usize::from(layout.list.height);
+    let width = usize::from(layout.list.width);
+    let mut lines: Vec<Line> = themes
+        .iter()
+        .enumerate()
+        .skip(layout.offset)
+        .take(rows)
+        .map(|(i, theme)| menu_row(theme, i == menu.selected, width, t))
+        .collect();
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        fit(" ↑↓ Select   Enter Keep   Esc Cancel", width),
+        Style::default().fg(t.muted),
+    )));
+    let inner = Rect {
+        height: layout.area.height.saturating_sub(2),
+        ..layout.list
+    };
+    frame.render_widget(Paragraph::new(lines).style(base), inner);
+}
+
+fn menu_row(theme: &CoreTheme, selected: bool, width: usize, t: &Theme) -> Line<'static> {
+    let row = if selected {
+        Style::default().fg(t.fg).bg(t.cursor)
+    } else {
+        Style::default().fg(t.fg)
+    };
+    let own = Theme::from(theme);
+    let sample = match own.bg {
+        Some(bg) => Style::default().fg(own.fg).bg(bg),
+        None => Style::default().fg(own.fg),
+    };
+    let marker = if selected { " ▸ " } else { "   " };
+    let mut spans = vec![
+        Span::styled(marker, row.fg(t.accent)),
+        Span::styled(
+            format!(
+                "{:<w$}",
+                fit(&theme.name, MENU_NAME_WIDTH),
+                w = MENU_NAME_WIDTH
+            ),
+            if selected {
+                row.add_modifier(Modifier::BOLD)
+            } else {
+                row
+            },
+        ),
+        Span::styled(" ", row),
+        Span::styled(" Aa ", sample),
+        Span::styled(" ", row),
+    ];
+    for c in [own.accent, own.accent2, own.ok, own.warn, own.crit] {
+        spans.push(Span::styled("██", row.fg(c)));
+        spans.push(Span::styled(" ", row));
+    }
+    let used: usize = spans.iter().map(|s| s.content.width()).sum();
+    spans.push(Span::styled(" ".repeat(width.saturating_sub(used)), row));
+    Line::from(spans)
 }
 
 /// Break a line into lines of at most `width` columns. Break at a space

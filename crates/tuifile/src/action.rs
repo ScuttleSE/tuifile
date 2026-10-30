@@ -2,7 +2,7 @@
 
 use tuifile_core::SortKey;
 
-use crate::{dialog::DialogAction, panel::PanelId, viewer::ViewerAction};
+use crate::{dialog::DialogAction, menu::MenuAction, panel::PanelId, viewer::ViewerAction};
 
 /// A command that the user can start with a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -126,10 +126,14 @@ pub enum Action {
     CommandLine(DialogAction),
     /// An action in the open dialog.
     Dialog(DialogAction),
+    /// Open the theme menu.
+    ThemeMenu,
+    /// An action in the theme menu.
+    Menu(MenuAction),
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 30] = [
+const NAMED: [(&str, Action); 31] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -160,6 +164,7 @@ const NAMED: [(&str, Action); 30] = [
     ("show_jobs", Action::ShowJobs),
     ("edit", Action::Edit),
     ("view", Action::View),
+    ("theme_menu", Action::ThemeMenu),
 ];
 
 impl Action {

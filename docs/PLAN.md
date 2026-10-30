@@ -162,6 +162,7 @@ The default keymap is the keymap of Double Commander.
 | Ctrl+U | Swap the panels. |
 | Ctrl+Left / Ctrl+Right | Open the cursor directory in the other panel. |
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
+| Alt+T | Open the theme menu. |
 | Other text keys | Write in the command line. |
 
 ### Keymap changes
@@ -315,6 +316,24 @@ theme gives each color that the file does not set. A file without
     base = "mocha"
     accent = "#f5c2e7"
     marked = "#fab387"
+
+### Theme menu
+
+Alt+T opens the theme menu. The menu shows the built-in themes, then
+the user themes. Each row shows the name, a text sample in the colors
+of the theme and five main colors. When the selection moves, the
+program shows the selected theme immediately.
+
+| Key or mouse event | Action |
+|---|---|
+| Up / Down / wheel | Select the previous or the next theme. |
+| Home / End / Page Up / Page Down | Select the first or the last theme. |
+| Click | Select the theme. |
+| Enter / double click | Keep the theme and close the menu. |
+| Esc / F10 | Use the old theme again and close the menu. |
+
+The state file keeps the name of the theme. In window mode, the
+background of the window also changes.
 
 ## Archives
 

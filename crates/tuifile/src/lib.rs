@@ -7,6 +7,7 @@ pub mod app;
 pub mod dialog;
 pub mod external;
 pub mod keymap;
+pub mod menu;
 pub mod mouse;
 pub mod ops;
 pub mod panel;

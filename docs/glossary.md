@@ -41,6 +41,7 @@ use". The tool `doclint` finds these words.
 | **follow mode** | A mode where the viewer shows the cursor entry of the active panel. The viewer does not get the keyboard focus. | |
 | **focused mode** | A mode where the viewer shows one file and gets the keyboard focus. | |
 | **theme** | A set of colors for the TUI and the viewer. | "skin", "color scheme" |
+| **theme menu** | The list of themes that Alt+T opens. | |
 | **base theme** | The built-in theme that gives the missing colors of a theme file. | |
 | **config** | The settings file `~/.config/tuifile/config.toml`. | |
 | **hotlist** | The list of directories that the user saved for fast access. | "bookmarks", "favorites" |

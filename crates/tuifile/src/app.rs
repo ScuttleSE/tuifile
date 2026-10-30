@@ -23,6 +23,7 @@ use crate::{
     },
     external::{self, External, Programs},
     keymap::{self, Keymap},
+    menu::{MenuAction, MenuLayout, MenuOutcome, ThemeMenu},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId},
@@ -221,6 +222,9 @@ pub struct App {
     pub theme_name: String,
     /// The themes of the theme menu.
     pub themes: Vec<CoreTheme>,
+    /// The theme menu, when it is open.
+    pub theme_menu: Option<ThemeMenu>,
+    menu_keys: Keymap,
     /// A function that the app calls after each change of the theme.
     /// Window mode uses it to change the background of the window.
     pub theme_listener: Option<ThemeListener>,
@@ -300,6 +304,8 @@ impl App {
             theme_name: tuifile_core::theme::DEFAULT_THEME.to_string(),
             themes: Settings::default().themes,
             theme_listener: None,
+            theme_menu: None,
+            menu_keys: Keymap::menu(),
             quit: false,
             dirty: true,
             jobs: JobQueue::default(),
@@ -598,6 +604,15 @@ impl App {
                     Some(a) => return self.handle_action(a),
                 }
             }
+            Action::ThemeMenu => {
+                let current = self
+                    .themes
+                    .iter()
+                    .position(|t| t.name == self.theme_name)
+                    .unwrap_or(0);
+                self.theme_menu = Some(ThemeMenu::new(current, self.themes.len()));
+            }
+            Action::Menu(a) => self.handle_menu_action(a),
             Action::Dialog(_) => {}
         }
         self.dispatch_sorts();
@@ -1322,6 +1337,31 @@ impl App {
         }
     }
 
+    /// Do an action in the theme menu. Each move shows the selected theme.
+    fn handle_menu_action(&mut self, action: MenuAction) {
+        let Some(menu) = &mut self.theme_menu else {
+            return;
+        };
+        let index = match menu.handle(action) {
+            MenuOutcome::Open => menu.selected,
+            MenuOutcome::Keep => {
+                let i = menu.selected;
+                self.theme_menu = None;
+                i
+            }
+            MenuOutcome::Revert => {
+                let i = menu.original;
+                self.theme_menu = None;
+                i
+            }
+        };
+        if let Some(t) = self.themes.get(index).cloned()
+            && t.name != self.theme_name
+        {
+            self.set_theme(&t);
+        }
+    }
+
     /// Change the state for an input of the frontend.
     pub fn handle_input(&mut self, input: Input) {
         match input {
@@ -1331,6 +1371,10 @@ impl App {
                         self.status_message = None;
                         self.handle_dialog_action(a);
                         self.dirty = true;
+                    }
+                } else if self.theme_menu.is_some() {
+                    if let Some(action) = self.menu_keys.action(&key) {
+                        self.handle_action(action);
                     }
                 } else if self.viewer.is_some() {
                     if let Some(action) = self.viewer_keys.action(&key) {
@@ -1377,6 +1421,26 @@ impl App {
                 self.status_message = None;
                 self.handle_dialog_action(DialogAction::Push(i));
                 self.dirty = true;
+            }
+            return;
+        }
+        if let Some(menu) = &self.theme_menu {
+            let layout = MenuLayout::new(self.screen, menu);
+            let wheel = match m.kind {
+                MouseKind::WheelUp => Some(MenuAction::Up),
+                MouseKind::WheelDown => Some(MenuAction::Down),
+                _ => None,
+            };
+            if let Some(a) = wheel {
+                self.handle_action(Action::Menu(a));
+            } else if m.kind == MouseKind::Left {
+                let double = self.clicks.click(m.col, m.row, now);
+                if let Some(i) = layout.theme_at(m.col, m.row, menu.len) {
+                    self.handle_action(Action::Menu(MenuAction::Select(i)));
+                    if double {
+                        self.handle_action(Action::Menu(MenuAction::Confirm));
+                    }
+                }
             }
             return;
         }
@@ -2105,6 +2169,28 @@ mod tests {
         app.handle_action(Action::CursorUp);
         assert_eq!(app.status_message, None);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[test]
+    fn theme_menu_previews_keeps_and_reverts() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        use crossterm::event::KeyCode;
+        let key = |c, m| Input::Key(KeyEvent::new(c, m));
+        app.handle_input(key(KeyCode::Char('t'), KeyModifiers::ALT));
+        assert_eq!(app.theme_menu.as_ref().map(|m| m.selected), Some(0));
+        app.handle_input(key(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(app.theme_name, "amber");
+        app.handle_input(key(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(app.theme_menu.is_none());
+        assert_eq!(app.theme_name, "phosphor");
+        app.handle_action(Action::ThemeMenu);
+        app.handle_input(key(KeyCode::End, KeyModifiers::NONE));
+        app.handle_input(key(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.theme_menu.is_none());
+        assert_eq!(app.theme_name, "latte");
+        assert_eq!(app.snapshot().theme.as_deref(), Some("latte"));
+        app.handle_action(Action::ThemeMenu);
+        assert_eq!(app.theme_menu.as_ref().map(|m| m.selected), Some(7));
     }
 
     #[test]
