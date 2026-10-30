@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, oneshot};
 use tuifile_core::Location;
 use tuifile_core::ops::{
     ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, PackFormat, Progress,
-    Report, move_to_trash, run_delete, run_extract, run_pack, run_transfer,
+    Report, move_to_trash, run_delete, run_extract, run_multi_rename, run_pack, run_transfer,
 };
 
 use crate::{app::AppEvent, panel::PanelId};
@@ -84,6 +84,14 @@ pub enum JobSpec {
         /// The new path.
         to: PathBuf,
     },
+    /// Rename many entries of one directory. A pair has the old name and
+    /// the new name.
+    MultiRename {
+        /// The directory of the entries.
+        dir: PathBuf,
+        /// The old name and the new name of each entry.
+        pairs: Vec<(OsString, OsString)>,
+    },
 }
 
 impl JobSpec {
@@ -102,6 +110,7 @@ impl JobSpec {
             JobSpec::Trash { .. } => "Trash",
             JobSpec::MakeDir { .. } => "Make directory",
             JobSpec::Rename { .. } => "Rename",
+            JobSpec::MultiRename { .. } => "Multi-rename",
         }
     }
 }
@@ -388,6 +397,17 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             Ok(())
         }),
         JobSpec::Rename { from, to } => single(h, ctl, || rename_no_replace(from, to)),
+        JobSpec::MultiRename { dir, pairs } => match run_multi_rename(dir, pairs, h, ctl) {
+            Ok(report) => report,
+            Err(e) => {
+                // Only the last `fsync` can fail. The renames are complete.
+                h.error(&e);
+                Report {
+                    stopped: true,
+                    ..Report::default()
+                }
+            }
+        },
     }
 }
 
@@ -587,6 +607,36 @@ mod tests {
                 answer(q, &question);
             }
         }
+    }
+
+    #[test]
+    fn multi_rename_title() {
+        let spec = JobSpec::MultiRename {
+            dir: PathBuf::from("/d"),
+            pairs: Vec::new(),
+        };
+        assert_eq!(spec.title(), "Multi-rename");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn multi_rename_job_swaps_names() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("a"), b"A").unwrap();
+        fs::write(d.path().join("b"), b"B").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        q.push(
+            job(JobSpec::MultiRename {
+                dir: d.path().to_path_buf(),
+                pairs: vec![("a".into(), "b".into()), ("b".into(), "a".into())],
+            }),
+            &tx,
+        );
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _| {}).await;
+        assert_eq!(report.done, 2);
+        assert!(report.left.is_empty());
+        assert_eq!(fs::read(d.path().join("a")).unwrap(), b"B");
+        assert_eq!(fs::read(d.path().join("b")).unwrap(), b"A");
     }
 
     #[tokio::test(flavor = "multi_thread")]
