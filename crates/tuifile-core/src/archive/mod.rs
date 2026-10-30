@@ -5,6 +5,7 @@
 //! index for later calls. All paths in an archive VFS are absolute. The
 //! root `/` is the top of the archive.
 
+mod external;
 mod index;
 mod sevenz;
 mod single;
@@ -49,6 +50,26 @@ pub enum Format {
     Xz,
     /// One file that zstd compressed.
     Zst,
+    /// A rar archive. An external tool reads it.
+    Rar,
+    /// An ISO 9660 disk image. An external tool reads it.
+    Iso,
+    /// A cpio archive. An external tool reads it.
+    Cpio,
+    /// A cabinet archive. An external tool reads it.
+    Cab,
+    /// A Debian package. An external tool reads it.
+    Deb,
+    /// An RPM package. An external tool reads it.
+    Rpm,
+    /// A Windows installer package. An external tool reads it.
+    Msi,
+    /// A Windows imaging archive. An external tool reads it.
+    Wim,
+    /// An LZH archive. An external tool reads it.
+    Lzh,
+    /// An ARJ archive. An external tool reads it.
+    Arj,
 }
 
 /// The compression of a stream.
@@ -78,7 +99,33 @@ impl Format {
             Format::Bz2 => "bz2",
             Format::Xz => "xz",
             Format::Zst => "zst",
+            Format::Rar => "rar",
+            Format::Iso => "iso",
+            Format::Cpio => "cpio",
+            Format::Cab => "cab",
+            Format::Deb => "deb",
+            Format::Rpm => "rpm",
+            Format::Msi => "msi",
+            Format::Wim => "wim",
+            Format::Lzh => "lzh",
+            Format::Arj => "arj",
         }
+    }
+
+    fn is_external(self) -> bool {
+        matches!(
+            self,
+            Format::Rar
+                | Format::Iso
+                | Format::Cpio
+                | Format::Cab
+                | Format::Deb
+                | Format::Rpm
+                | Format::Msi
+                | Format::Wim
+                | Format::Lzh
+                | Format::Arj
+        )
     }
 
     fn codec(self) -> Codec {
@@ -89,6 +136,7 @@ impl Format {
             Format::TarXz | Format::Xz => Codec::Xz,
             Format::TarLzma => Codec::Lzma,
             Format::TarZst | Format::Zst => Codec::Zst,
+            _ => Codec::None,
         }
     }
 
@@ -148,6 +196,17 @@ const SUFFIXES: &[(&str, Format)] = &[
     (".bz2", Format::Bz2),
     (".xz", Format::Xz),
     (".zst", Format::Zst),
+    (".rar", Format::Rar),
+    (".iso", Format::Iso),
+    (".cpio", Format::Cpio),
+    (".cab", Format::Cab),
+    (".deb", Format::Deb),
+    (".rpm", Format::Rpm),
+    (".msi", Format::Msi),
+    (".wim", Format::Wim),
+    (".lzh", Format::Lzh),
+    (".lha", Format::Lzh),
+    (".arj", Format::Arj),
 ];
 
 /// Find the format from the extension of a file name.
@@ -214,7 +273,7 @@ fn detect_reader<R: Read + Seek>(r: &mut R, name: &OsStr) -> io::Result<Option<F
     } else if head.starts_with(&[0x28, 0xB5, 0x2F, 0xFD]) {
         Codec::Zst
     } else {
-        return Ok(format_from_name(name));
+        return Ok(detect_other(r, head, name)?.or_else(|| format_from_name(name)));
     };
     r.seek(SeekFrom::Start(0))?;
     let mut inner = [0u8; 512];
@@ -227,6 +286,45 @@ fn detect_reader<R: Read + Seek>(r: &mut R, name: &OsStr) -> io::Result<Option<F
     } else {
         codec.single()
     })
+}
+
+/// Find a format that an external tool reads from the magic bytes.
+fn detect_other<R: Read + Seek>(
+    r: &mut R,
+    head: &[u8],
+    name: &OsStr,
+) -> io::Result<Option<Format>> {
+    let found = if head.starts_with(b"Rar!\x1a\x07") {
+        Some(Format::Rar)
+    } else if head.starts_with(b"070701")
+        || head.starts_with(b"070702")
+        || head.starts_with(b"070707")
+        || head.starts_with(&[0x71, 0xC7])
+        || head.starts_with(&[0xC7, 0x71])
+    {
+        Some(Format::Cpio)
+    } else if head.starts_with(b"MSCF") {
+        Some(Format::Cab)
+    } else if head.starts_with(b"!<arch>\ndebian") {
+        Some(Format::Deb)
+    } else if head.starts_with(&[0xED, 0xAB, 0xEE, 0xDB]) {
+        Some(Format::Rpm)
+    } else if head.starts_with(b"MSWIM\0\0\0") {
+        Some(Format::Wim)
+    } else if head.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
+        && format_from_name(name) == Some(Format::Msi)
+    {
+        Some(Format::Msi)
+    } else {
+        None
+    };
+    if found.is_some() {
+        return Ok(found);
+    }
+    let mut id = [0u8; 5];
+    r.seek(SeekFrom::Start(0x8001))?;
+    let n = read_up_to(r, &mut id)?;
+    Ok((&id[..n] == b"CD001").then_some(Format::Iso))
 }
 
 /// Find the format of a file.
@@ -250,6 +348,7 @@ fn build_index(source: Source) -> Result<Index, String> {
         Format::Zip => zip::list(&source, &mut b)?,
         Format::SevenZ => sevenz = Some(sevenz::list(&source, &mut b)?),
         f if f.is_tar() => tar::list(&source, f.codec(), &mut b)?,
+        f if f.is_external() => external::list(&source, f, &mut b)?,
         f => single::list(&source, f.codec(), &mut b)?,
     }
     Ok(b.finish(format, source, sevenz))
@@ -262,6 +361,7 @@ fn extract(index: &Index, loc: Loc, w: &mut dyn io::Write) -> io::Result<()> {
         Loc::Zip(i) => zip::extract(source, i, w),
         Loc::Seq(n) => tar::extract(source, index.format.codec(), n, w),
         Loc::Single => single::extract(source, index.format.codec(), w),
+        Loc::External { tool, name } => external::extract(source, &tool, &name, w),
         Loc::SevenZ(i) => match &index.sevenz {
             Some(a) => sevenz::extract(source, a, i, w),
             None => Err(io::Error::other("missing 7z index")),
@@ -305,9 +405,15 @@ impl Inner {
             .get_or_init(|| async {
                 let file = open_source(&self.source).await?;
                 let name = self.source.path.file_name().unwrap_or_default().to_owned();
-                match tokio::task::spawn_blocking(move || build_index(Source::new(file, &name)))
-                    .await
-                {
+                let local = self.source.is_local().then(|| self.source.path.clone());
+                let make = move || {
+                    let source = Source::new(file, &name);
+                    build_index(match local {
+                        Some(p) => source.with_path(p),
+                        None => source,
+                    })
+                };
+                match tokio::task::spawn_blocking(make).await {
                     Ok(r) => r.map(Arc::new),
                     Err(e) => Err(e.to_string()),
                 }
@@ -456,7 +562,7 @@ impl Vfs for ArchiveVfs {
                 .inner
                 .error(format!("{}: is a directory", path.display())));
         }
-        let loc = member.loc;
+        let loc = member.loc.clone();
         let (reader, writer) = tokio::io::duplex(64 * 1024);
         let error = Arc::new(Mutex::new(None));
         let slot = Arc::clone(&error);

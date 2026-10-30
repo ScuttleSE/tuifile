@@ -2,8 +2,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ffi::OsStr;
+use std::ffi::OsString;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
@@ -70,6 +72,7 @@ impl Seek for PosFile {
 pub(crate) struct Source {
     file: Arc<File>,
     pub(crate) name: Box<OsStr>,
+    path: Option<PathBuf>,
 }
 
 impl Source {
@@ -77,6 +80,28 @@ impl Source {
         Source {
             file: Arc::new(file),
             name: name.into(),
+            path: None,
+        }
+    }
+
+    /// Set the path of the file in the local file system.
+    pub(crate) fn with_path(mut self, path: PathBuf) -> Self {
+        self.path = Some(path);
+        self
+    }
+
+    /// A path that an external tool can open.
+    ///
+    /// The path is the local path, or the path of the open file in `/proc`.
+    /// The source must stay alive while the tool runs.
+    pub(crate) fn tool_path(&self) -> PathBuf {
+        match &self.path {
+            Some(p) => p.clone(),
+            None => PathBuf::from(format!(
+                "/proc/{}/fd/{}",
+                std::process::id(),
+                self.file.as_raw_fd()
+            )),
         }
     }
 
@@ -86,13 +111,18 @@ impl Source {
 }
 
 /// Where the content of a member is in the archive.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum Loc {
     None,
     Zip(usize),
     Seq(usize),
     SevenZ(usize),
     Single,
+    /// The name of the member as the external tool shows it.
+    External {
+        tool: super::external::Tool,
+        name: OsString,
+    },
 }
 
 #[derive(Debug)]
