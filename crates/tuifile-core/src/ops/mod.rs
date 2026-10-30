@@ -6,6 +6,7 @@
 
 mod copy;
 mod extract;
+mod multi_rename;
 mod pack;
 mod plan;
 mod remove;
@@ -22,6 +23,7 @@ pub use copy::{
     TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file, sync_dir,
 };
 pub use extract::run_extract;
+pub use multi_rename::{RENAME_SUFFIX, run_multi_rename};
 pub use pack::{PackFormat, run_pack};
 pub use plan::{Item, ItemKind, Plan, scan};
 pub use remove::run_delete;

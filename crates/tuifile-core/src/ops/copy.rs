@@ -40,6 +40,11 @@ impl Drop for TempGuard {
 }
 
 pub(crate) fn temp_path(dir: &Path) -> PathBuf {
+    temp_path_with(dir, TEMP_SUFFIX)
+}
+
+/// Make a random temporary name in `dir` that ends with `suffix`.
+pub(crate) fn temp_path_with(dir: &Path, suffix: &str) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut bytes = [0u8; 8];
     let random = match rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty()) {
@@ -52,7 +57,7 @@ pub(crate) fn temp_path(dir: &Path) -> PathBuf {
         }
     };
     let n = random ^ COUNTER.fetch_add(1, Ordering::Relaxed);
-    dir.join(format!("{TEMP_PREFIX}{n:016x}{TEMP_SUFFIX}"))
+    dir.join(format!("{TEMP_PREFIX}{n:016x}{suffix}"))
 }
 
 fn parent_of(dst: &Path) -> &Path {
