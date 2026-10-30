@@ -70,7 +70,7 @@ const FUNCTION_KEYS: [(&str, bool); 10] = [
 ];
 
 fn draw_key_bar(frame: &mut Frame, rect: Rect, t: &Theme) {
-    let bar = Style::default().bg(t.border).fg(t.fg);
+    let bar = base_style(t);
     let total = usize::from(rect.width);
     let mut spans = Vec::new();
     for (i, (label, ready)) in FUNCTION_KEYS.iter().enumerate() {
@@ -84,7 +84,7 @@ fn draw_key_bar(frame: &mut Frame, rect: Rect, t: &Theme) {
             String::new()
         };
         let label_width = cell.saturating_sub(number_text.width());
-        let label_color = if *ready { t.fg } else { t.dim };
+        let label_color = if *ready { t.muted } else { t.dim };
         spans.push(Span::styled(
             number_text,
             bar.fg(t.accent).add_modifier(Modifier::BOLD),
@@ -128,7 +128,7 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
 
 fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
     let base = base_style(t);
-    let sep = || Span::styled(" │ ", base.fg(t.muted));
+    let sep = || Span::styled(" │ ", base.fg(t.dim));
     let size = if e.is_dir_like() {
         "<DIR>".to_string()
     } else {
