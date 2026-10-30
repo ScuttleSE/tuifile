@@ -685,7 +685,11 @@ the entries does not change.
 
 The filter stays until the user removes it or opens a different
 directory. Ctrl+S on a panel with a filter opens the filter line again.
-Marks apply only to the entries that show.
+Marks apply only to the entries that show. The keys that set or remove
+marks change only the entries that show. A command uses only the marked
+entries that show. The state file does not keep the filter. The filter
+line shows in the bottom border at the left. It uses the accent color
+while it is open and the muted color when the filter is kept.
 
 ## Multi-rename
 

@@ -1396,11 +1396,29 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Th
         .border_style(Style::default().fg(border))
         .title(Span::styled(title, title_style))
         .style(base_style(t));
-    let block = if panel.tabs().len() > 1 {
-        let width = usize::from(rect.width.saturating_sub(4));
-        block.title_bottom(tab_bar(panel, active, width, t))
-    } else {
+    let width = usize::from(rect.width.saturating_sub(4));
+    let mut bottom: Vec<Span<'static>> = Vec::new();
+    let mut left = width;
+    if tab.has_filter() || tab.filter_open() {
+        let color = if tab.filter_open() { t.accent } else { t.muted };
+        let cap = if panel.tabs().len() > 1 {
+            width / 2
+        } else {
+            width
+        };
+        let cursor = if tab.filter_open() { "\u{258f}" } else { "" };
+        let text = format!(" Filter: {}{cursor} ", tab.filter());
+        let text = truncate(&text, cap);
+        left = left.saturating_sub(text.width());
+        bottom.push(Span::styled(text, Style::default().fg(color)));
+    }
+    if panel.tabs().len() > 1 && left > 0 {
+        bottom.extend(tab_bar(panel, active, left, t).spans);
+    }
+    let block = if bottom.is_empty() {
         block
+    } else {
+        block.title_bottom(Line::from(bottom))
     };
     let inner = block.inner(rect);
     frame.render_widget(block, rect);

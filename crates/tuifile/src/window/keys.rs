@@ -287,6 +287,9 @@ mod tests {
         let e = key_event(&press(Key::H, CTRL)).unwrap();
         assert_eq!(e.code, KeyCode::Char('h'));
         assert_eq!(e.modifiers, KeyModifiers::CONTROL);
+        let e = key_event(&press(Key::S, CTRL)).unwrap();
+        assert_eq!(e.code, KeyCode::Char('s'));
+        assert_eq!(e.modifiers, KeyModifiers::CONTROL);
         let e = key_event(&press(Key::Num5, Modifiers::ALT)).unwrap();
         assert_eq!(e.code, KeyCode::Char('5'));
         assert_eq!(e.modifiers, KeyModifiers::ALT);

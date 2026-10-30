@@ -5,7 +5,10 @@ use std::collections::HashMap;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::{
-    action::Action, dialog::DialogAction, find_window::FindAction, menu::MenuAction,
+    action::{Action, FilterAction},
+    dialog::DialogAction,
+    find_window::FindAction,
+    menu::MenuAction,
     viewer::ViewerAction,
 };
 
@@ -195,6 +198,7 @@ impl Keymap {
             (KeyCode::Char('v'), ctrl, Action::ClipPaste),
             (KeyCode::Char('c'), KeyModifiers::ALT, Action::CopyPaths),
             (KeyCode::F(7), KeyModifiers::ALT, Action::Find),
+            (KeyCode::Char('s'), ctrl, Action::QuickFilter),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -269,6 +273,38 @@ impl Keymap {
             return Some(a);
         }
         text_char(event).map(|c| Action::Results(FindAction::Char(c)))
+    }
+
+    /// Make the keymap of the quick filter line.
+    ///
+    /// [`Keymap::filter_action`] adds the text keys.
+    pub fn quick_filter() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Up, FilterAction::Up),
+            (KeyCode::Down, FilterAction::Down),
+            (KeyCode::PageUp, FilterAction::PageUp),
+            (KeyCode::PageDown, FilterAction::PageDown),
+            (KeyCode::Home, FilterAction::Home),
+            (KeyCode::End, FilterAction::End),
+            (KeyCode::Backspace, FilterAction::Backspace),
+            (KeyCode::Enter, FilterAction::Keep),
+            (KeyCode::Esc, FilterAction::Clear),
+        ];
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::Filter(action));
+        }
+        k
+    }
+
+    /// Find the action of a key in the quick filter line. A text key
+    /// gives a character for the filter.
+    pub fn filter_action(&self, event: &KeyEvent) -> Option<Action> {
+        if let Some(a) = self.action(event) {
+            return Some(a);
+        }
+        text_char(event).map(|c| Action::Filter(FilterAction::Char(c)))
     }
 
     /// Make the keymap of the theme menu.
@@ -434,6 +470,28 @@ mod tests {
         assert_eq!(
             k.action(&key(KeyCode::F(7), KeyModifiers::ALT)),
             Some(Action::Find)
+        );
+        let none = KeyModifiers::NONE;
+        let q = Keymap::quick_filter();
+        assert_eq!(
+            Keymap::double_commander().action(&key(KeyCode::Char('s'), KeyModifiers::CONTROL)),
+            Some(Action::QuickFilter)
+        );
+        assert_eq!(
+            q.filter_action(&key(KeyCode::Esc, none)),
+            Some(Action::Filter(FilterAction::Clear))
+        );
+        assert_eq!(
+            q.filter_action(&key(KeyCode::Enter, none)),
+            Some(Action::Filter(FilterAction::Keep))
+        );
+        assert_eq!(
+            q.filter_action(&key(KeyCode::Char('x'), none)),
+            Some(Action::Filter(FilterAction::Char('x')))
+        );
+        assert_eq!(
+            q.filter_action(&key(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+            None
         );
         let r = Keymap::results();
         let none = KeyModifiers::NONE;

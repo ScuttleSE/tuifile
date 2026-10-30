@@ -21,7 +21,7 @@ use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
 
 use crate::{
-    action::Action,
+    action::{Action, FilterAction},
     clipboard,
     dialog::{
         CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, FIND_BUTTONS, Field,
@@ -443,6 +443,7 @@ pub struct App {
     /// The result window of the file search, when it is open. It covers the panels.
     pub find: Option<FindWindow>,
     find_keys: Keymap,
+    filter_keys: Keymap,
     find_generation: u64,
     clicks: ClickTracker,
     mark_drag: Option<mouse::MarkDrag>,
@@ -547,6 +548,7 @@ impl App {
             view_generation: 0,
             find: None,
             find_keys: Keymap::results(),
+            filter_keys: Keymap::quick_filter(),
             find_generation: 0,
             quit_pending: false,
             dialog_keys: Keymap::dialog(),
@@ -737,6 +739,8 @@ impl App {
             Action::Open => self.open_cursor(),
             Action::Find => self.open_find(),
             Action::Results(a) => self.handle_find_action(a),
+            Action::QuickFilter => self.panels[id].tab_mut().open_filter(),
+            Action::Filter(a) => self.handle_filter_action(a, page),
             Action::Parent => {
                 let target = self.panels[id].tab().parent_target();
                 self.navigate(target);
@@ -924,10 +928,29 @@ impl App {
             Action::OpenWith => self.open_with_menu(),
             Action::Dialog(_) => {}
         }
+        if self.active != id {
+            self.panels[id].tab_mut().keep_filter();
+        }
         self.update_watch();
         self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
+    }
+
+    fn handle_filter_action(&mut self, action: FilterAction, page: isize) {
+        let tab = self.panels[self.active].tab_mut();
+        match action {
+            FilterAction::Up => tab.move_cursor(-1),
+            FilterAction::Down => tab.move_cursor(1),
+            FilterAction::PageUp => tab.move_cursor(-page),
+            FilterAction::PageDown => tab.move_cursor(page),
+            FilterAction::Home => tab.cursor_home(),
+            FilterAction::End => tab.cursor_end(),
+            FilterAction::Char(c) => tab.push_filter(c),
+            FilterAction::Backspace => tab.pop_filter(),
+            FilterAction::Keep => tab.keep_filter(),
+            FilterAction::Clear => tab.clear_filter(),
+        }
     }
 
     fn handle_command_line(&mut self, action: DialogAction) {
@@ -2425,6 +2448,10 @@ impl App {
                     }
                 } else if self.find.is_some() {
                     if let Some(action) = self.find_keys.results_action(&key) {
+                        self.handle_action(action);
+                    }
+                } else if self.panels[self.active].tab().filter_open() {
+                    if let Some(action) = self.filter_keys.filter_action(&key) {
                         self.handle_action(action);
                     }
                 } else if !self.command.text().is_empty()
@@ -4079,6 +4106,53 @@ mod tests {
     fn alt_f7() -> Input {
         use crossterm::event::{KeyCode, KeyModifiers};
         Input::Key(KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT))
+    }
+
+    #[tokio::test]
+    async fn quick_filter_keys_draw_and_delete_target() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in ["a.txt", "b.txt", "c.md"] {
+            std::fs::write(dir.path().join(n), b"x").expect("write");
+        }
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::MarkAll);
+
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(app.panels[0].tab().filter_open());
+        // Text keys go to the filter, not to the command line.
+        type_text(&mut app, "md");
+        assert_eq!(app.panels[0].tab().filter(), "md");
+        assert!(app.command.text().is_empty());
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(text.contains("Filter: md"), "{text}");
+        assert!(!text.contains("a.txt"), "{text}");
+
+        // Enter keeps the filter. The delete dialog names only the shown entry.
+        app.handle_input(key(KeyCode::Enter));
+        assert!(!app.panels[0].tab().filter_open());
+        assert_eq!(app.panels[0].tab().filter(), "md");
+        let paths = app.target_paths();
+        assert_eq!(paths.len(), 1);
+        assert!(paths[0].ends_with("c.md"));
+
+        // Ctrl+S opens the line again. Esc removes the filter.
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(app.panels[0].tab().filter_open());
+        app.handle_input(key(KeyCode::Esc));
+        assert!(!app.panels[0].tab().has_filter());
+        assert_eq!(app.panels[0].tab().row_count(), 4);
     }
 
     #[tokio::test(flavor = "multi_thread")]

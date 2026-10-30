@@ -8,7 +8,9 @@ use std::{
 };
 
 use tokio::task::AbortHandle;
-use tuifile_core::{Entry, Location, SortCache, SortKey, SortOrder, sort_indices};
+use tuifile_core::{
+    Entry, Location, SortCache, SortKey, SortOrder, find::FuzzyFilter, sort_indices,
+};
 
 /// The number of a panel. The left panel is 0 and the right panel is 1.
 pub type PanelId = usize;
@@ -86,6 +88,15 @@ impl SortJob {
     }
 }
 
+/// The entries of `rows` that match the fuzzy `query`, in the order of `rows`.
+fn filter_indices(entries: &[Entry], rows: &[u32], query: &str) -> Vec<u32> {
+    let mut f = FuzzyFilter::new(query);
+    rows.iter()
+        .copied()
+        .filter(|&i| f.matches(&entries[i as usize].name().to_string_lossy()))
+        .collect()
+}
+
 fn build_view(
     entries: &[Entry],
     cache: &SortCache,
@@ -146,7 +157,10 @@ pub struct Tab {
     entries: Arc<Vec<Entry>>,
     cache: Arc<SortCache>,
     order: SortOrder,
+    base: Vec<u32>,
     view: Vec<u32>,
+    filter: String,
+    filter_open: bool,
     cursor: usize,
     scroll: usize,
     loading: bool,
@@ -181,7 +195,10 @@ impl Tab {
             entries: Arc::default(),
             cache: Arc::default(),
             order: SortOrder::default(),
+            base: Vec::new(),
             view: Vec::new(),
+            filter: String::new(),
+            filter_open: false,
             cursor: 0,
             scroll: 0,
             loading: false,
@@ -799,7 +816,89 @@ impl Tab {
             .select_name
             .clone()
             .or_else(|| self.cursor_entry().map(|e| e.name().to_os_string()));
-        self.view = view;
+        self.base = view;
+        self.view = if self.filter.trim().is_empty() {
+            self.base.clone()
+        } else {
+            filter_indices(&self.entries, &self.base, &self.filter)
+        };
+        self.place_cursor(keep, on_parent);
+    }
+
+    /// The text of the quick filter. It is empty when no filter is active.
+    pub fn filter(&self) -> &str {
+        &self.filter
+    }
+
+    /// True when the filter line is open. Then the filter gets the text keys.
+    pub fn filter_open(&self) -> bool {
+        self.filter_open
+    }
+
+    /// True when the tab has a filter text.
+    pub fn has_filter(&self) -> bool {
+        !self.filter.is_empty()
+    }
+
+    /// Open the filter line. The filter text stays.
+    pub fn open_filter(&mut self) {
+        self.filter_open = true;
+    }
+
+    /// Close the filter line. The filter stays.
+    pub fn keep_filter(&mut self) {
+        self.filter_open = false;
+    }
+
+    /// Remove the filter and close the filter line.
+    pub fn clear_filter(&mut self) {
+        self.filter_open = false;
+        self.set_filter(String::new());
+    }
+
+    /// Add a character to the filter text.
+    pub fn push_filter(&mut self, c: char) {
+        let mut text = self.filter.clone();
+        text.push(c);
+        self.set_filter(text);
+    }
+
+    /// Remove the last character of the filter text.
+    pub fn pop_filter(&mut self) {
+        let mut text = self.filter.clone();
+        text.pop();
+        self.set_filter(text);
+    }
+
+    /// Change the filter text and compute the rows again.
+    ///
+    /// A longer text matches a subset of the old matches. Then only the
+    /// rows that show are tested. The cursor stays on the same entry
+    /// when the entry shows. Otherwise it goes to the first entry.
+    fn set_filter(&mut self, text: String) {
+        let narrower = !self.filter.trim().is_empty() && text.starts_with(&self.filter);
+        let same = text == self.filter;
+        let on_parent = self.cursor == 0 && self.has_parent();
+        let keep = self.cursor_entry().map(|e| e.name().to_os_string());
+        if same {
+            return;
+        }
+        self.filter = text;
+        self.view = if self.filter.trim().is_empty() {
+            self.base.clone()
+        } else if narrower {
+            filter_indices(&self.entries, &self.view, &self.filter)
+        } else {
+            filter_indices(&self.entries, &self.base, &self.filter)
+        };
+        if !self.place_cursor(keep, on_parent) {
+            self.cursor = usize::from(self.has_parent());
+            self.clamp_cursor();
+        }
+    }
+
+    /// Put the cursor on the entry `keep`, or on `..`. Return false when it is not possible.
+    fn place_cursor(&mut self, keep: Option<OsString>, on_parent: bool) -> bool {
         let offset = usize::from(self.has_parent());
         let found = match (&keep, on_parent) {
             (Some(name), false) => self
@@ -808,15 +907,20 @@ impl Tab {
                 .position(|&i| self.entries[i as usize].name() == name.as_os_str()),
             _ => None,
         };
-        match found {
+        let placed = match found {
             Some(pos) => {
                 self.cursor = pos + offset;
                 self.select_name = None;
+                true
             }
-            None if on_parent => self.cursor = 0,
-            None => {}
-        }
+            None if on_parent => {
+                self.cursor = 0;
+                true
+            }
+            None => false,
+        };
         self.clamp_cursor();
+        placed
     }
 
     fn clamp_cursor(&mut self) {
@@ -839,6 +943,7 @@ impl Tab {
         self.hidden_stats = Stats::default();
         self.marks.clear();
         self.marked_stats = Stats::default();
+        self.base.clear();
         self.view.clear();
         self.clamp_cursor();
     }
@@ -849,6 +954,8 @@ impl Tab {
             self.clear_entries();
         }
         if let Some(i) = self.incoming.take() {
+            self.filter.clear();
+            self.filter_open = false;
             self.location = i.location;
             self.select_name = i.select;
             self.cursor = 0;
@@ -1400,5 +1507,195 @@ mod tests {
         // The pending cursor name of the failed read does not stay.
         t.resort(false);
         assert_eq!(cursor_name(&t), "g");
+    }
+
+    fn names(t: &Tab) -> Vec<String> {
+        (0..t.row_count())
+            .map(|i| match t.row(i) {
+                Some(Row::Parent) => "..".to_string(),
+                Some(Row::Entry(e)) => e.name().to_string_lossy().into_owned(),
+                None => String::new(),
+            })
+            .collect()
+    }
+
+    fn type_filter(t: &mut Tab, text: &str) {
+        t.open_filter();
+        for c in text.chars() {
+            t.push_filter(c);
+        }
+    }
+
+    #[test]
+    fn filter_shows_matches_in_sort_order_and_keeps_parent() {
+        let mut t = tab_at(
+            "/x",
+            vec![file("b.txt", 1), file("a.md", 1), file("ab.txt", 1)],
+        );
+        assert_eq!(names(&t), ["..", "a.md", "ab.txt", "b.txt"]);
+        type_filter(&mut t, "txt");
+        assert_eq!(names(&t), ["..", "ab.txt", "b.txt"]);
+        assert!(t.filter_open() && t.has_filter());
+        t.pop_filter();
+        t.pop_filter();
+        t.pop_filter();
+        assert_eq!(names(&t), ["..", "a.md", "ab.txt", "b.txt"]);
+        type_filter(&mut t, "zzz");
+        assert_eq!(names(&t), [".."]);
+        t.clear_filter();
+        assert!(!t.filter_open() && !t.has_filter());
+        assert_eq!(t.row_count(), 4);
+    }
+
+    #[test]
+    fn filter_keeps_cursor_entry_or_goes_to_first_entry() {
+        let mut t = tab_at(
+            "/x",
+            vec![file("a.md", 1), file("b.txt", 1), file("c.txt", 1)],
+        );
+        t.set_cursor(3);
+        assert_eq!(cursor_name(&t), "c.txt");
+        type_filter(&mut t, "t");
+        assert_eq!(cursor_name(&t), "c.txt");
+        t.push_filter('x');
+        t.push_filter('t');
+        assert_eq!(cursor_name(&t), "c.txt");
+        t.clear_filter();
+        t.set_cursor(1);
+        type_filter(&mut t, "c.t");
+        assert_eq!(names(&t), ["..", "c.txt"]);
+        assert_eq!(cursor_name(&t), "c.txt");
+        t.clear_filter();
+        t.set_cursor(1);
+        assert_eq!(cursor_name(&t), "a.md");
+        type_filter(&mut t, "txt");
+        assert_eq!(cursor_name(&t), "b.txt");
+        t.clear_filter();
+        assert_eq!(cursor_name(&t), "b.txt");
+    }
+
+    #[test]
+    fn filter_stays_on_reload_and_sort_and_clears_on_navigation() {
+        let mut t = tab_at("/x", sample());
+        type_filter(&mut t, "txt");
+        t.keep_filter();
+        assert_eq!(names(&t), ["..", "a.txt", "b.txt"]);
+        t.sort_by(SortKey::Size, false);
+        assert_eq!(names(&t), ["..", "b.txt", "a.txt"]);
+        let g = t.reload(None);
+        t.apply_batch(
+            g,
+            vec![file("a.txt", 9), file("c.txt", 1), file("d.md", 1)],
+            false,
+        );
+        t.finish_load(g);
+        assert_eq!(t.filter(), "txt");
+        assert_eq!(names(&t), ["..", "c.txt", "a.txt"]);
+        let g = t.begin_navigate(Location::local("/y"), None);
+        t.apply_batch(g, vec![file("q.md", 1), file("r.txt", 1)], false);
+        assert_eq!(t.filter(), "");
+        assert!(!t.filter_open());
+        assert_eq!(names(&t), ["..", "q.md", "r.txt"]);
+    }
+
+    #[test]
+    fn failed_navigation_keeps_the_filter() {
+        let mut t = tab_at("/x/y", vec![file("f", 1), file("g", 1)]);
+        type_filter(&mut t, "g");
+        let g = t.begin_navigate(Location::local("/x/z"), None);
+        assert_eq!(t.fail_load(g, "denied".into()), LoadFail::Kept);
+        assert_eq!(t.filter(), "g");
+        assert_eq!(names(&t), ["..", "g"]);
+    }
+
+    #[test]
+    fn marks_apply_only_to_shown_entries() {
+        let mut t = tab_at(
+            "/x",
+            vec![
+                file("a.txt", 1),
+                file("b.txt", 2),
+                file("c.md", 4),
+                dir("d"),
+            ],
+        );
+        type_filter(&mut t, "txt");
+        t.keep_filter();
+        t.mark_all(true);
+        assert_eq!(t.marked_stats().count(), 2);
+        t.invert_marks();
+        assert_eq!(t.marked_stats().count(), 0);
+        t.mark_matching(true, |_| true);
+        assert_eq!(t.marked_stats().count(), 2);
+        t.mark_all(false);
+        assert_eq!(t.marked_stats().count(), 0);
+        t.clear_filter();
+        assert_eq!(t.marked_stats().count(), 0);
+        assert!(t.marked_entries().is_empty());
+    }
+
+    #[test]
+    fn targets_exclude_marked_entries_that_do_not_show() {
+        let mut t = tab_at(
+            "/x",
+            vec![file("a.txt", 1), file("b.txt", 2), file("c.md", 4)],
+        );
+        t.mark_all(true);
+        type_filter(&mut t, "md");
+        t.keep_filter();
+        let targets: Vec<_> = t.target_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(targets, ["c.md"]);
+        t.clear_filter();
+        t.set_cursor(1);
+        type_filter(&mut t, "a.t");
+        t.keep_filter();
+        t.mark_all(false);
+        t.clear_filter();
+        t.mark_all(false);
+        t.set_cursor(1);
+        t.toggle_mark_cursor();
+        type_filter(&mut t, "c.m");
+        t.keep_filter();
+        assert_eq!(t.marked_entries().len(), 0);
+        let targets: Vec<_> = t.target_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(targets, ["c.md"]);
+    }
+
+    #[test]
+    fn filter_on_a_large_tab_uses_the_background_sort_view() {
+        let mut t = Tab::new(Location::local("/"));
+        let g = t.begin_load(false);
+        t.apply_batch(g, many(SYNC_SORT_LIMIT + 10), false);
+        t.run_sort_jobs(false);
+        type_filter(&mut t, "f0000");
+        assert!(t.row_count() > 10 && t.row_count() < SYNC_SORT_LIMIT);
+        assert!(names(&t).contains(&"f00000".to_string()));
+        t.clear_filter();
+        assert_eq!(t.row_count(), SYNC_SORT_LIMIT + 10);
+    }
+
+    #[test]
+    #[ignore = "timing; run with --release"]
+    fn filter_100k_timing() {
+        let mut t = Tab::new(Location::local("/"));
+        let g = t.begin_load(false);
+        t.apply_batch(g, many(100_000), false);
+        t.run_sort_jobs(false);
+        for text in ["f", "f0", "f01", "f012"] {
+            let start = Instant::now();
+            t.clear_filter();
+            let mut elapsed = std::time::Duration::ZERO;
+            for c in text.chars() {
+                let s = Instant::now();
+                t.push_filter(c);
+                elapsed += s.elapsed();
+            }
+            eprintln!("{text}: total {elapsed:?}, rows {}", t.row_count());
+            let _ = start;
+        }
+        let s = Instant::now();
+        t.clear_filter();
+        t.push_filter('9');
+        eprintln!("single '9' from full: {:?}", s.elapsed());
     }
 }

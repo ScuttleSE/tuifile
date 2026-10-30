@@ -7,6 +7,31 @@ use crate::{
     viewer::ViewerAction,
 };
 
+/// An action of the quick filter line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilterAction {
+    /// Move the cursor one row up.
+    Up,
+    /// Move the cursor one row down.
+    Down,
+    /// Move the cursor one page up.
+    PageUp,
+    /// Move the cursor one page down.
+    PageDown,
+    /// Move the cursor to the first row.
+    Home,
+    /// Move the cursor to the last row.
+    End,
+    /// Add a character to the filter text.
+    Char(char),
+    /// Remove the last character of the filter text.
+    Backspace,
+    /// Keep the filter and close the filter line.
+    Keep,
+    /// Remove the filter and close the filter line.
+    Clear,
+}
+
 /// A command that the user can start with a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -174,10 +199,14 @@ pub enum Action {
     Find,
     /// An action in the result window of the search.
     Results(FindAction),
+    /// Open the quick filter line of the active panel.
+    QuickFilter,
+    /// An action in the quick filter line.
+    Filter(FilterAction),
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 50] = [
+const NAMED: [(&str, Action); 51] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -228,6 +257,7 @@ const NAMED: [(&str, Action); 50] = [
     ("clip_paste", Action::ClipPaste),
     ("copy_paths", Action::CopyPaths),
     ("find", Action::Find),
+    ("quick_filter", Action::QuickFilter),
 ];
 
 impl Action {
@@ -258,5 +288,6 @@ mod tests {
         assert_eq!(Action::from_name("copy"), Some(Action::Copy));
         assert_eq!(Action::from_name("Copy"), None);
         assert_eq!(Action::from_name("find"), Some(Action::Find));
+        assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
     }
 }
