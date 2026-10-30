@@ -41,7 +41,15 @@ use". The tool `doclint` finds these words.
 | **viewer** | The program `tuifile-view`. It shows files in a Wayland window. | "lister", "preview app" |
 | **terminal viewer** | The view in the TUI that shows a file as text or hex (F3). | |
 | **previewer** | The part of the viewer that shows one file type, for example images. The user can add a previewer with a command in the config. | |
-| **placeholder** | A code in a command line of the config that the program replaces. `%f` is the path of the file. | |
+| **placeholder** | A code in a command line of the config or in a name pattern that the program replaces. `%f` is the path of the file. `[N]` is the old name. | |
+| **fuzzy match** | A match where the characters of the filter occur in the name in the same order, but not always next to each other. | |
+| **find dialog** | The dialog that Alt+F7 opens. It starts a search for files. | |
+| **result window** | The window that shows the results of a search. It covers the panels. | |
+| **quick filter** | A filter of the entries of the active panel. Ctrl+S opens it. | |
+| **name pattern** | The pattern of the new names in the multi-rename dialog, for example `[N].[E]`. | |
+| **multi-rename dialog** | The dialog that Ctrl+M opens. It gives new names to many entries. | |
+| **directory compare** | The compare of the entries of the two panels. Shift+F2 starts it. | |
+| **preview panel** | The panel that shows the cursor entry of the active panel. It replaces the inactive panel. | "quick view" |
 | **follow mode** | A mode where the viewer shows the cursor entry of the active panel. The viewer does not get the keyboard focus. | |
 | **focused mode** | A mode where the viewer shows one file and gets the keyboard focus. | |
 | **theme** | A set of colors for the TUI and the viewer. | "skin", "color scheme" |

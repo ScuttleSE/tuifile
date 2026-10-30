@@ -160,6 +160,9 @@ The default keymap is the keymap of Double Commander.
 | Alt+C | Put the full paths of the marked entries in the clipboard as text. |
 | Alt+F7 | Find files. |
 | Ctrl+M | Open the multi-rename dialog. |
+| Ctrl+S | Open the quick filter of the active panel. |
+| Shift+F2 | Compare the directories of the two panels. |
+| Alt+Q | Show or hide the preview panel. |
 | Ctrl+T / Ctrl+W | Open a tab. Close the tab. |
 | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next tab. Go to the previous tab. |
 | Ctrl+Page Down / Ctrl+Page Up | Go to the next tab. Go to the previous tab. Many terminals do not send Ctrl+Tab. |
@@ -199,7 +202,8 @@ invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
 back forward history hotlist pack follow view_focused clip_copy
-clip_cut clip_paste copy_paths open_with
+clip_cut clip_paste copy_paths open_with find multi_rename
+quick_filter compare preview_panel
 ```
 
 Example:
@@ -618,6 +622,167 @@ On Sway, the user can use a rule for the window, for example:
 
 The rule `no_focus` is necessary for follow mode. Without it, Sway gives
 the keyboard focus to the new viewer window.
+
+## Search
+
+### Find files
+
+Alt+F7 opens the find dialog. The search starts in the directory of the
+active panel. The dialog has these fields:
+
+| Field | Function | Default |
+|---|---|---|
+| Name | The patterns of the file names. The syntax is the syntax of `+` and `-`. | `*` |
+| Text | Text in the content of the file. Lower-case text ignores the case. Empty text finds all files. | Empty |
+
+Tab and Shift+Tab move between the fields and the buttons. Enter starts
+the search.
+
+The module `find` of `tuifile-core` does the search in a background
+thread. These rules apply:
+
+- The search goes into each subdirectory. It does not follow symbolic
+  links to directories.
+- The name patterns apply to files and to directories. The text search
+  applies only to regular files.
+- The text search reads each file in blocks. A match can cross the end
+  of a block. The search stops at the first match in a file.
+- The search sends the results in batches. A stop flag stops the
+  search immediately.
+- An error on a directory or a file does not stop the search. The
+  result window shows the number of errors.
+- The search operates only on local directories. In an archive, the
+  dialog shows an error.
+
+The result window covers the panels. It shows the results while the
+search continues. The top line shows the filter, the number of results
+and the state of the search.
+
+| Key | Action |
+|---|---|
+| Text keys, Backspace | Change the filter. The filter uses a fuzzy match with `nucleo-matcher`. The best matches show first. |
+| Up / Down / Page Up / Page Down / Home / End | Select a result. |
+| Enter | Close the window. Go to the result in the active panel. |
+| F3 | Show the result in the terminal viewer. |
+| Esc / F10 | Stop the search and close the window. |
+
+### Quick filter
+
+Ctrl+S opens the quick filter of the active panel. A line in the bottom
+border of the panel shows the filter text. Text keys and Backspace
+change the filter. The panel shows only the entries that match the
+filter, with a fuzzy match. The entry `..` always shows. The order of
+the entries does not change.
+
+| Key | Action |
+|---|---|
+| Up / Down / Page Up / Page Down / Home / End | Move the cursor in the filtered list. |
+| Enter | Keep the filter and close the filter line. The other keys of the panel then operate on the filtered list. |
+| Esc | Remove the filter and close the filter line. |
+
+The filter stays until the user removes it or opens a different
+directory. Ctrl+S on a panel with a filter opens the filter line again.
+Marks apply only to the entries that show.
+
+## Multi-rename
+
+Ctrl+M opens the multi-rename dialog for the marked entries. When no
+entry has a mark, the dialog uses the cursor entry. The dialog covers
+the panels. The top part has the fields. The bottom part shows each old
+name and its new name.
+
+| Field | Function | Default |
+|---|---|---|
+| Name pattern | The pattern of the new name. | `[N].[E]` |
+| Search | Text to find in the new name. | Empty |
+| Replace | The text that replaces each match of Search. | Empty |
+| Regex | When it is on, Search is a regular expression. Replace can use `$1`. | Off |
+| Case | Keep, lower, upper or first letter upper. | Keep |
+| Counter | The start, the step and the number of digits of `[C]`. | `1`, `1`, `1` |
+
+The name pattern can have these placeholders:
+
+| Placeholder | Value |
+|---|---|
+| `[N]` | The name without the extension. |
+| `[N2-5]` | The characters 2 to 5 of the name without the extension. The first character is 1. |
+| `[E]` | The extension, without the dot. |
+| `[C]` | The counter. |
+| `[P]` | The name of the parent directory. |
+| `[D]` | The modification date, `YYYY-MM-DD`. |
+| `[[` / `]]` | The characters `[` and `]`. |
+
+When the extension is empty, the default name pattern removes the dot. The
+program applies the name pattern, then Search and Replace, then Case. Each
+change of a field updates the list immediately.
+
+The list shows a new name in the Crit color in these cases:
+
+- The name is empty, is `.` or `..`, or has `/` or a null character.
+- Two entries get the same new name.
+- The new name is the name of an entry that the dialog does not
+  rename.
+
+When one of these problems occurs, the button "Rename" is disabled.
+Tab and Shift+Tab move between the fields and the buttons. Space
+changes Regex and Case. Up and Down scroll the list. Esc closes the
+dialog. The multi-rename dialog does not operate in an archive.
+
+The rename is a job in the job queue. These rules apply:
+
+- Each rename uses `renameat2` with `RENAME_NOREPLACE`. A rename never
+  replaces a file.
+- When a new name is the old name of a different entry, the job renames
+  that entry first. A cycle of names uses a temporary name
+  `.tuifile-<random>.rename` in the same directory.
+- An error shows the error dialog: retry, skip, skip all or stop.
+- After a stop or an error, the job gives each temporary name its old
+  name again.
+- The job calls `fsync` on the directory one time, at the end.
+
+## Directory compare
+
+Shift+F2 compares the active tabs of the two panels. A dialog asks for
+the method of the compare.
+
+| Button | A file gets a mark when |
+|---|---|
+| Time | It is not in the other panel, or it is newer by more than 2 seconds. |
+| Size | It is not in the other panel, or the size is different. |
+| Content | It is not in the other panel, or the size is different, or the BLAKE3 hash is different. |
+
+The compare uses the names of the entries. It does not go into
+subdirectories. A directory gets a mark only when it is not in the
+other panel. The compare removes all old marks in the two panels.
+
+The compare of the names, the times and the sizes occurs in a
+background task. The method Content reads the files in a job. The
+progress dialog shows the job. The job reads the files through the VFS.
+Thus the compare also operates in archives.
+
+At the end, the status bar shows the number of marked entries in each
+panel. When no file is different, the status bar shows "The directories
+are equal".
+
+## Preview panel
+
+Alt+Q shows or hides the preview panel. The preview panel replaces the
+inactive panel. It shows the cursor entry of the active panel. Tab
+makes the other panel the active panel. Then the preview panel moves to
+the other side.
+
+| Entry | Preview |
+|---|---|
+| Text file | The first lines of the text. Long lines do not wrap. |
+| Binary file | The hex view. |
+| Directory | The names of the first entries. |
+| `..` | No preview. |
+
+The top lines of the preview show the name, the size, the modification
+time and the permissions. The preview reads a maximum of 1 MiB of a
+file. The read occurs in a background task. A fast change of the
+cursor does not show an old result. The mouse wheel scrolls the
+preview. The state file keeps the state of the preview panel.
 
 ## Milestones
 
