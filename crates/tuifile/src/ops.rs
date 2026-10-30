@@ -108,7 +108,34 @@ pub enum Question {
         src: PathBuf,
         /// The target that exists.
         dst: PathBuf,
+        /// The size and the time of the source, as text.
+        src_info: String,
+        /// The size and the time of the target, as text.
+        dst_info: String,
     },
+}
+
+/// The size and the modification time of an entry as text. The job
+/// thread makes the text, thus the UI thread does not read the disk.
+fn entry_info(p: &Path) -> String {
+    match fs::symlink_metadata(p) {
+        Ok(m) => {
+            let time = m
+                .modified()
+                .map(|t| {
+                    chrono::DateTime::<chrono::Local>::from(t)
+                        .format("%Y-%m-%d %H:%M:%S")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            if m.is_dir() {
+                format!("directory, {time}")
+            } else {
+                format!("{} bytes, {time}", crate::ui::group_thousands(m.len()))
+            }
+        }
+        Err(e) => e.to_string(),
+    }
 }
 
 /// The answer to a [`Question`].
@@ -197,6 +224,8 @@ impl Handler for ChannelHandler {
         let q = Question::Conflict {
             src: src.to_path_buf(),
             dst: dst.to_path_buf(),
+            src_info: entry_info(src),
+            dst_info: entry_info(dst),
         };
         match self.ask(q) {
             Some(Answer::Conflict(c)) => c,

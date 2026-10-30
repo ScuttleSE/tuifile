@@ -4,6 +4,7 @@
 
 pub mod action;
 pub mod app;
+pub mod dialog;
 pub mod keymap;
 pub mod ops;
 pub mod panel;

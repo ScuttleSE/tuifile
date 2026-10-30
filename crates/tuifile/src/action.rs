@@ -1,5 +1,7 @@
 //! Actions that the keymap sends to the application.
 
+use crate::dialog::DialogAction;
+
 /// A command that the user can start with a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -41,4 +43,6 @@ pub enum Action {
     InvertMarks,
     /// Set the mark of all visible entries.
     MarkAll,
+    /// An action in the open dialog.
+    Dialog(DialogAction),
 }

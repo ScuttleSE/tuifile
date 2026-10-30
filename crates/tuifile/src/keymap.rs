@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::action::Action;
+use crate::{action::Action, dialog::DialogAction};
 
 /// A key and its modifiers, in a normalized form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -85,6 +85,48 @@ impl Keymap {
             k.bind(KeyChord::new(code, modifiers), action);
         }
         k
+    }
+
+    /// Make the keymap of the dialogs.
+    ///
+    /// [`Keymap::dialog_action`] adds the text keys.
+    pub fn dialog() -> Self {
+        let none = KeyModifiers::NONE;
+        let shift = KeyModifiers::SHIFT;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Enter, none, DialogAction::Confirm),
+            (KeyCode::Esc, none, DialogAction::Cancel),
+            (KeyCode::Tab, none, DialogAction::NextButton),
+            (KeyCode::Tab, shift, DialogAction::PrevButton),
+            (KeyCode::Left, none, DialogAction::Left),
+            (KeyCode::Right, none, DialogAction::Right),
+            (KeyCode::Home, none, DialogAction::Home),
+            (KeyCode::End, none, DialogAction::End),
+            (KeyCode::Backspace, none, DialogAction::Backspace),
+            (KeyCode::Delete, none, DialogAction::Delete),
+            (KeyCode::F(10), none, DialogAction::Cancel),
+        ];
+        for (code, modifiers, action) in table {
+            k.bind(KeyChord::new(code, modifiers), Action::Dialog(action));
+        }
+        k
+    }
+
+    /// Find the action of a key in a dialog. A text key gives a character.
+    pub fn dialog_action(&self, event: &KeyEvent) -> Option<Action> {
+        if let Some(a) = self.action(event) {
+            return Some(a);
+        }
+        let plain = !event
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match event.code {
+            KeyCode::Char(c) if plain && event.kind != KeyEventKind::Release => {
+                Some(Action::Dialog(DialogAction::Char(c)))
+            }
+            _ => None,
+        }
     }
 
     /// Bind a chord to an action. An older binding is replaced.
@@ -177,6 +219,23 @@ mod tests {
         assert_eq!(
             k.action(&key(KeyCode::Char('a'), KeyModifiers::CONTROL)),
             Some(Action::MarkAll)
+        );
+    }
+
+    #[test]
+    fn dialog_keys() {
+        let k = Keymap::dialog();
+        assert_eq!(
+            k.dialog_action(&key(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(Action::Dialog(DialogAction::Cancel))
+        );
+        assert_eq!(
+            k.dialog_action(&key(KeyCode::Char('A'), KeyModifiers::SHIFT)),
+            Some(Action::Dialog(DialogAction::Char('A')))
+        );
+        assert_eq!(
+            k.dialog_action(&key(KeyCode::Char('a'), KeyModifiers::CONTROL)),
+            None
         );
     }
 

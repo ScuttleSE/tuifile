@@ -6,13 +6,15 @@ use ratatui::{
     layout::{Constraint, Layout, Rect},
     style::{Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Paragraph},
+    widgets::{Block, Borders, Clear, Paragraph},
 };
 use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
     app::{App, Severity},
+    dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
+    ops::Running,
     panel::{Row, Tab},
     theme::Theme,
 };
@@ -82,6 +84,222 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     draw_status(frame, status, app);
     draw_key_bar(frame, keys, t);
+    if let Some(d) = app.dialogs.last() {
+        draw_dialog(frame, area, d, t);
+    } else if app.progress_visible()
+        && let Some(r) = app.jobs.running()
+    {
+        let d = progress_dialog(r, app.jobs.waiting(), app.progress_selected);
+        draw_dialog(frame, area, &d, t);
+    }
+}
+
+/// The largest width of a dialog.
+const DIALOG_MAX_WIDTH: u16 = 76;
+/// The smallest width of a dialog.
+const DIALOG_MIN_WIDTH: u16 = 44;
+
+/// Make the progress dialog of the running job.
+pub fn progress_dialog(r: &Running, waiting: usize, selected: usize) -> Dialog {
+    let p = &r.progress;
+    let secs = r.started.elapsed().as_secs_f64();
+    let speed = if secs > 0.0 {
+        (p.bytes_done as f64 / secs) as u64
+    } else {
+        0
+    };
+    let mut lines = vec![
+        p.current
+            .file_name()
+            .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+    ];
+    let mut info = format!("{} of {} files", p.files_done, p.files_total);
+    if p.bytes_total > 0 {
+        info.push_str(&format!(
+            "  ·  {} of {}  ·  {}/s",
+            human_size(p.bytes_done),
+            human_size(p.bytes_total),
+            human_size(speed)
+        ));
+    }
+    lines.push(info);
+    if waiting > 0 {
+        lines.push(format!("{waiting} more jobs wait"));
+    }
+    let fraction = if p.bytes_total > 0 {
+        p.bytes_done as f64 / p.bytes_total as f64
+    } else if p.files_total > 0 {
+        p.files_done as f64 / p.files_total as f64
+    } else {
+        0.0
+    };
+    let mut d = Dialog::confirm(
+        r.job.spec.title(),
+        lines,
+        &PROGRESS_BUTTONS,
+        Tone::Normal,
+        Purpose::Progress,
+    );
+    d.gauge = Some(fraction.clamp(0.0, 1.0));
+    d.selected = selected;
+    d
+}
+
+/// The text of the progress of the running job for the status bar.
+fn job_status(app: &App) -> Option<String> {
+    let r = app.jobs.running()?;
+    let p = &r.progress;
+    let percent = p
+        .bytes_done
+        .saturating_mul(100)
+        .checked_div(p.bytes_total)
+        .or_else(|| {
+            (p.files_done * 100)
+                .checked_div(p.files_total)
+                .map(|n| n as u64)
+        })
+        .unwrap_or(0);
+    let mut s = format!("{} {percent}%", r.job.spec.title());
+    if r.question.is_some() {
+        s.push_str(" (waits)");
+    }
+    let waiting = app.jobs.waiting();
+    if waiting > 0 {
+        s.push_str(&format!(" +{waiting}"));
+    }
+    Some(s)
+}
+
+/// Draw a dialog in the center of `area`. All dialogs use this layout.
+pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
+    let buttons_width: usize = d.buttons.iter().map(|b| b.label.width() + 6).sum();
+    let text_width = d.lines.iter().map(|l| l.width()).max().unwrap_or(0);
+    let want = (text_width.max(buttons_width) + 4) as u16;
+    let width = want
+        .clamp(DIALOG_MIN_WIDTH, DIALOG_MAX_WIDTH)
+        .min(area.width.saturating_sub(2));
+    let body =
+        d.lines.len() + usize::from(d.gauge.is_some()) + if d.input.is_some() { 1 } else { 0 } + 2;
+    let height = (body as u16 + 2).min(area.height);
+    let rect = Rect::new(
+        area.x + (area.width - width) / 2,
+        area.y + (area.height - height) / 2,
+        width,
+        height,
+    );
+    let border = match d.tone {
+        Tone::Normal => t.accent,
+        Tone::Warn => t.warn,
+        Tone::Danger => t.crit,
+    };
+    let base = base_style(t);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border))
+        .title(Span::styled(
+            format!(" {} ", d.title),
+            Style::default().fg(border).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    let inner = block.inner(rect);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block, rect);
+    let w = usize::from(inner.width.saturating_sub(2));
+    let mut lines: Vec<Line> = d
+        .lines
+        .iter()
+        .map(|l| Line::from(Span::styled(format!(" {}", fit(l, w)), base)))
+        .collect();
+    if let Some(g) = d.gauge {
+        lines.push(gauge_line(g, w, t));
+    }
+    if let Some(input) = &d.input {
+        lines.push(input_line(input, w, t));
+    }
+    lines.push(Line::default());
+    lines.push(buttons_line(d, usize::from(inner.width), t));
+    frame.render_widget(Paragraph::new(lines).style(base), inner);
+}
+
+fn gauge_line(fraction: f64, width: usize, t: &Theme) -> Line<'static> {
+    let label = format!(" {:>3}%", (fraction * 100.0).floor() as u32);
+    let bar = width.saturating_sub(label.width());
+    let full = ((bar as f64) * fraction).round() as usize;
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled("█".repeat(full), Style::default().fg(t.accent)),
+        Span::styled("░".repeat(bar - full), Style::default().fg(t.dim)),
+        Span::styled(label, Style::default().fg(t.fg)),
+    ])
+}
+
+fn input_line(input: &crate::dialog::TextInput, width: usize, t: &Theme) -> Line<'static> {
+    let field = Style::default().fg(t.fg).bg(t.border);
+    let chars: Vec<char> = input.text().chars().collect();
+    let cursor = input.cursor();
+    // Scroll the text so that the cursor is visible.
+    let mut start = 0;
+    let mut used: usize = chars[..cursor].iter().map(|c| c.width().unwrap_or(0)).sum();
+    while used + 1 > width && start < cursor {
+        used -= chars[start].width().unwrap_or(0);
+        start += 1;
+    }
+    let before: String = chars[start..cursor].iter().collect();
+    let at = chars.get(cursor).map_or(" ".to_string(), |c| c.to_string());
+    let after: String = chars
+        .get(cursor + 1..)
+        .map_or_else(String::new, |s| s.iter().collect());
+    let rest = width.saturating_sub(used + at.width());
+    Line::from(vec![
+        Span::raw(" "),
+        Span::styled(before, field),
+        Span::styled(at, field.add_modifier(Modifier::REVERSED)),
+        Span::styled(fit(&after, rest), field),
+    ])
+}
+
+fn buttons_line(d: &Dialog, width: usize, t: &Theme) -> Line<'static> {
+    let mut spans = Vec::new();
+    let total: usize = d.buttons.iter().map(|b| b.label.width() + 4).sum::<usize>()
+        + 2 * d.buttons.len().saturating_sub(1);
+    spans.push(Span::raw(" ".repeat(width.saturating_sub(total) / 2)));
+    for (i, b) in d.buttons.iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw("  "));
+        }
+        let style = if i == d.selected {
+            Style::default()
+                .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
+                .bg(t.accent)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().fg(t.fg)
+        };
+        spans.push(Span::styled("[ ", style));
+        // Underline the hotkey in a dialog without input.
+        let hot = if d.input.is_none() {
+            b.label
+                .char_indices()
+                .find(|(_, c)| c.to_ascii_lowercase() == b.hotkey)
+                .map(|(i, _)| i)
+        } else {
+            None
+        };
+        match hot {
+            Some(k) => {
+                let next = k + b.hotkey.len_utf8();
+                spans.push(Span::styled(b.label[..k].to_string(), style));
+                spans.push(Span::styled(
+                    b.label[k..next].to_string(),
+                    style.add_modifier(Modifier::UNDERLINED),
+                ));
+                spans.push(Span::styled(b.label[next..].to_string(), style));
+            }
+            None => spans.push(Span::styled(b.label.to_string(), style)),
+        }
+        spans.push(Span::styled(" ]", style));
+    }
+    Line::from(spans)
 }
 
 /// The labels of the function key bar and the state of each action.
@@ -127,7 +345,9 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
     let t = &app.theme;
     let tab = app.panels[app.active].tab();
     let base = base_style(t);
-    let right = if tab.error().is_some() {
+    let right = if let Some(s) = job_status(app) {
+        Span::styled(s, base.fg(t.accent2))
+    } else if tab.error().is_some() {
         Span::styled("Read error", base.fg(t.crit))
     } else if tab.is_loading() {
         Span::styled(format!("Loading… {}", tab.entry_count()), base.fg(t.warn))

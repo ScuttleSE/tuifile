@@ -10,13 +10,17 @@ use futures::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend};
 use std::{io, pin::Pin};
 use tokio::sync::mpsc;
-use tuifile_core::ops::Report;
+use tuifile_core::ops::{ConflictChoice, ErrorChoice, Report};
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, VfsError};
 
 use crate::{
     action::Action,
+    dialog::{
+        CONFLICT_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, Outcome, PROGRESS_BUTTONS, Purpose,
+        Tone,
+    },
     keymap::Keymap,
-    ops::{Job, JobEvent, JobQueue},
+    ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId},
     state::{SavedState, Side, StartPlan},
     theme::Theme,
@@ -156,6 +160,14 @@ pub struct App {
     pub dirty: bool,
     /// The job queue.
     pub jobs: JobQueue,
+    /// The open dialogs. The last dialog gets the keys.
+    pub dialogs: Vec<Dialog>,
+    /// The selected button of the progress dialog.
+    pub progress_selected: usize,
+    /// True when the user sent the progress dialog to the background.
+    pub progress_hidden: bool,
+    quit_pending: bool,
+    dialog_keys: Keymap,
     keymap: Keymap,
     first_frame_logged: bool,
     tx: mpsc::UnboundedSender<AppEvent>,
@@ -199,6 +211,11 @@ impl App {
             quit: false,
             dirty: true,
             jobs: JobQueue::default(),
+            dialogs: Vec::new(),
+            progress_selected: 0,
+            progress_hidden: false,
+            quit_pending: false,
+            dialog_keys: Keymap::dialog(),
             keymap: Keymap::double_commander(),
             first_frame_logged: false,
             tx,
@@ -318,7 +335,7 @@ impl App {
         let page = self.list_rows.saturating_sub(1).max(1) as isize;
         let id = self.active;
         match action {
-            Action::Quit => self.quit = true,
+            Action::Quit => self.request_quit(),
             Action::CursorUp => self.panels[id].tab_mut().move_cursor(-1),
             Action::CursorDown => self.panels[id].tab_mut().move_cursor(1),
             Action::PageUp => self.panels[id].tab_mut().move_cursor(-page),
@@ -363,6 +380,7 @@ impl App {
             Action::ToggleMark => self.panels[id].tab_mut().toggle_mark_cursor(),
             Action::InvertMarks => self.panels[id].tab_mut().invert_marks(),
             Action::MarkAll => self.panels[id].tab_mut().mark_all(true),
+            Action::Dialog(_) => {}
         }
         self.dispatch_sorts();
         self.fix_scroll();
@@ -411,6 +429,10 @@ impl App {
                 if let Some((job, report)) = self.jobs.handle(event, &self.tx) {
                     self.job_done(job, report);
                 }
+                self.show_question();
+                if self.quit_pending && self.jobs.is_idle() {
+                    self.quit = true;
+                }
             }
         }
         self.dispatch_sorts();
@@ -420,8 +442,186 @@ impl App {
 
     /// Add a job to the job queue.
     pub fn push_job(&mut self, job: Job) {
+        if self.jobs.is_idle() {
+            self.progress_hidden = false;
+            self.progress_selected = 0;
+        }
         self.jobs.push(job, &self.tx);
         self.dirty = true;
+    }
+
+    /// Open a dialog on top of the other dialogs.
+    pub fn open_dialog(&mut self, dialog: Dialog) {
+        self.dialogs.push(dialog);
+        self.dirty = true;
+    }
+
+    /// Quit, or ask first when jobs run.
+    fn request_quit(&mut self) {
+        if self.jobs.is_idle() {
+            self.quit = true;
+            return;
+        }
+        if self.dialogs.iter().any(|d| d.purpose == Purpose::Quit) {
+            return;
+        }
+        let waiting = self.jobs.waiting();
+        let mut lines = vec!["A job runs. Stop it and quit?".to_string()];
+        if waiting > 0 {
+            lines.push(format!("{waiting} more jobs wait. They do not start."));
+        }
+        lines.push("The files of a stopped job stay complete or do not change.".to_string());
+        self.open_dialog(Dialog::confirm(
+            "Quit",
+            lines,
+            &crate::dialog::OK_CANCEL,
+            Tone::Warn,
+            Purpose::Quit,
+        ));
+    }
+
+    /// True when the progress dialog shows and gets the keys.
+    pub fn progress_visible(&self) -> bool {
+        self.dialogs.is_empty()
+            && !self.progress_hidden
+            && self.jobs.running().is_some_and(|r| r.show_progress())
+    }
+
+    /// Open a dialog for the question of the running job, if it has no dialog yet.
+    fn show_question(&mut self) {
+        let Some(r) = self.jobs.running() else {
+            return;
+        };
+        let Some(q) = &r.question else {
+            return;
+        };
+        let id = r.id;
+        let title = r.job.spec.title();
+        let shown = self.dialogs.iter().any(
+            |d| matches!(d.purpose, Purpose::JobError(i) | Purpose::JobConflict(i) if i == id),
+        );
+        if shown {
+            return;
+        }
+        let dialog = match q {
+            Question::Error(message) => Dialog::confirm(
+                format!("{title}: error"),
+                vec![message.clone()],
+                &ERROR_BUTTONS,
+                Tone::Danger,
+                Purpose::JobError(id),
+            ),
+            Question::Conflict {
+                src,
+                dst,
+                src_info,
+                dst_info,
+            } => Dialog::confirm(
+                format!("{title}: the target exists"),
+                vec![
+                    format!("Target: {}", dst.display()),
+                    format!("        {dst_info}"),
+                    format!("Source: {}", src.display()),
+                    format!("        {src_info}"),
+                ],
+                &CONFLICT_BUTTONS,
+                Tone::Warn,
+                Purpose::JobConflict(id),
+            ),
+        };
+        self.open_dialog(dialog);
+    }
+
+    /// Change the state for a dialog action.
+    fn handle_dialog_action(&mut self, action: DialogAction) {
+        if let Some(top) = self.dialogs.last_mut() {
+            let outcome = top.handle(action);
+            let button = match outcome {
+                Outcome::Open => return,
+                Outcome::Pushed(i) => Some(i),
+                Outcome::Cancelled => None,
+            };
+            if let Some(d) = self.dialogs.pop() {
+                self.finish_dialog(d, button);
+            }
+        } else if self.progress_visible() {
+            let mut d = self.progress_dialog_state();
+            match d.handle(action) {
+                Outcome::Open => self.progress_selected = d.selected,
+                // Esc only hides the dialog. The job continues.
+                Outcome::Pushed(0) | Outcome::Cancelled => self.progress_hidden = true,
+                Outcome::Pushed(_) => self.jobs.stop(),
+            }
+        }
+    }
+
+    /// The state of the buttons of the progress dialog.
+    fn progress_dialog_state(&self) -> Dialog {
+        let mut d = Dialog::confirm(
+            "",
+            Vec::new(),
+            &PROGRESS_BUTTONS,
+            Tone::Normal,
+            Purpose::Progress,
+        );
+        d.selected = self.progress_selected;
+        d
+    }
+
+    /// Do the work of a closed dialog. `button` is `None` after Esc.
+    fn finish_dialog(&mut self, dialog: Dialog, button: Option<usize>) {
+        let text = dialog.text().to_string();
+        match dialog.purpose {
+            Purpose::JobError(id) => {
+                let choice = match button {
+                    Some(0) => ErrorChoice::Retry,
+                    Some(1) => ErrorChoice::Skip,
+                    Some(2) => ErrorChoice::SkipAll,
+                    _ => ErrorChoice::Stop,
+                };
+                if self.jobs.running().is_some_and(|r| r.id == id) {
+                    self.jobs.answer(Answer::Error(choice));
+                }
+            }
+            Purpose::JobConflict(id) => {
+                let choice = match button {
+                    Some(0) => ConflictChoice::Overwrite,
+                    Some(1) => ConflictChoice::OverwriteAll,
+                    Some(2) => ConflictChoice::Skip,
+                    Some(3) => ConflictChoice::SkipAll,
+                    _ => ConflictChoice::Stop,
+                };
+                if self.jobs.running().is_some_and(|r| r.id == id) {
+                    self.jobs.answer(Answer::Conflict(choice));
+                }
+            }
+            Purpose::Quit => {
+                if button == Some(0) {
+                    self.jobs.stop_all();
+                    self.quit_pending = true;
+                    self.status_message = Some(("Stopping the jobs…".into(), Severity::Warn));
+                }
+            }
+            Purpose::Progress => {}
+            other => self.finish_command_dialog(other, button, &text),
+        }
+    }
+
+    /// Do the work of a dialog that starts a command. Later steps add the commands.
+    fn finish_command_dialog(&mut self, purpose: Purpose, button: Option<usize>, _text: &str) {
+        if button != Some(0) {
+            return;
+        }
+        let spec = match purpose {
+            Purpose::Delete { paths } => JobSpec::Delete { paths },
+            Purpose::Trash { paths } => JobSpec::Trash { paths },
+            _ => return,
+        };
+        self.push_job(Job {
+            spec,
+            source_panel: Some(self.active),
+            select: None,
+        });
     }
 
     /// Show the result of a job and read the directories again.
@@ -458,13 +658,19 @@ impl App {
     pub fn handle_input(&mut self, input: Input) {
         match input {
             Input::Key(key) => {
-                if let Some(action) = self.keymap.action(&key) {
+                if !self.dialogs.is_empty() || self.progress_visible() {
+                    if let Some(Action::Dialog(a)) = self.dialog_keys.dialog_action(&key) {
+                        self.status_message = None;
+                        self.handle_dialog_action(a);
+                        self.dirty = true;
+                    }
+                } else if let Some(action) = self.keymap.action(&key) {
                     self.handle_action(action);
                 }
             }
             Input::Resize { rows, .. } => self.set_terminal_height(rows),
             Input::Close => {
-                self.quit = true;
+                self.request_quit();
                 self.dirty = true;
             }
         }
@@ -502,6 +708,9 @@ impl App {
                     None => break,
                 },
                 Some(msg) = rx.recv() => self.handle_app_event(msg),
+                // While a job runs, wake for the delay of the progress dialog.
+                () = tokio::time::sleep(crate::ops::PROGRESS_DELAY / 2),
+                    if self.jobs.running().is_some() => self.dirty = true,
             }
         }
         Ok(())
@@ -550,6 +759,79 @@ mod tests {
         assert!(text.contains("Marked: 0 dirs, 1 files"), "{text}");
         app.handle_action(Action::InvertMarks);
         assert_eq!(app.panels[0].tab().marked_entries()[0].name(), "b.txt");
+    }
+
+    fn key(c: crossterm::event::KeyCode) -> Input {
+        Input::Key(KeyEvent::new(c, crossterm::event::KeyModifiers::NONE))
+    }
+
+    /// Handle job messages until the job queue is idle.
+    async fn run_jobs(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while !app.jobs.is_idle() {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn conflict_question_shows_dialog_and_hotkey_answers() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (src, dst) = (dir.path().join("a"), dir.path().join("t"));
+        std::fs::create_dir(&dst).expect("mkdir");
+        std::fs::write(&src, b"new").expect("write");
+        std::fs::write(dst.join("a"), b"old").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.push_job(Job {
+            spec: JobSpec::Transfer {
+                mode: tuifile_core::ops::Mode::Copy,
+                sources: vec![src],
+                dest: dst.clone(),
+                check_content: false,
+            },
+            source_panel: Some(0),
+            select: None,
+        });
+        while app.dialogs.is_empty() {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        assert!(matches!(app.dialogs[0].purpose, Purpose::JobConflict(_)));
+        let mut term = Terminal::new(TestBackend::new(100, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(text.contains("Copy: the target exists"), "{text}");
+        assert!(text.contains("[ Overwrite ]"), "{text}");
+        // Keys go to the dialog, not to the panels.
+        app.handle_input(key(KeyCode::Down));
+        app.handle_input(key(KeyCode::Char('o')));
+        assert!(app.dialogs.is_empty());
+        run_jobs(&mut app, &mut rx).await;
+        assert_eq!(std::fs::read(dst.join("a")).expect("read"), b"new");
+        assert!(matches!(&app.status_message, Some((m, _)) if m == "Copy: complete"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quit_with_running_job_asks_and_esc_keeps_running() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.push_job(Job {
+            spec: JobSpec::MakeDir {
+                path: dir.path().join("x"),
+            },
+            source_panel: Some(0),
+            select: None,
+        });
+        app.handle_action(Action::Quit);
+        assert!(!app.quit);
+        assert!(matches!(app.dialogs[0].purpose, Purpose::Quit));
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.dialogs.is_empty());
+        run_jobs(&mut app, &mut rx).await;
+        assert!(!app.quit);
+        app.handle_action(Action::Quit);
+        assert!(app.quit);
     }
 
     #[test]
