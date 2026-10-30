@@ -1,0 +1,67 @@
+# UAT 07: the viewer, version 1
+
+| Subject | Value |
+|---|---|
+| Milestone | 7: the viewer, version 1 |
+| Commit | `b252fc3` |
+| Result | Open |
+
+The result is one of these values: Open, Approved, Changes necessary.
+
+## Preparation
+
+Run these commands:
+
+    cargo build --release
+    cargo xtask demo-dir /tmp/tuifile-uat
+    target/release/tuifile /tmp/tuifile-uat
+
+Use Sway or another compositor with the protocol `wlr-data-control`
+or `ext-data-control`. GNOME does not support the clipboard tests.
+
+## Tests
+
+Do each test. Write OK or a note in the column "Result".
+
+| No. | Do this | Expected result | Result |
+|---|---|---|---|
+| 1 | Go to `src`. Put the cursor on `main.rs`. Push F9. | A window with the title "tuifile-view" opens in less than 1 second. It shows the code with colors and line numbers. The status bar of tuifile shows "Follow". The function key bar shows "9 Follow". | |
+| 2 | Push Down and Up in tuifile. | The viewer shows each cursor entry immediately. tuifile keeps the keyboard focus. | |
+| 3 | Go to `view`. Move the cursor to `gradient.bmp` and `shapes.svg`. | The viewer shows a gradient from blue-black to yellow, and a green rectangle and a red circle. The top bar shows the type and the size. | |
+| 4 | Move the cursor to `binary.dat`, `latin1.txt` and `big.log`. | `binary.dat` shows in hex: offset, 16 bytes, ASCII. `latin1.txt` shows "café". `big.log` shows 100,000 lines and scrolls smoothly. | |
+| 5 | Move the cursor to a directory, then to `..`. | A directory shows the number of entries and the total size. `..` gives an empty window. | |
+| 6 | Go to `archives`. Move the cursor to a zip file. Then push Enter and move the cursor to a text file in the archive. | The viewer lists the entries of the archive. A file in the archive shows as text. | |
+| 7 | Push Alt+T and select a light theme. | The viewer changes its colors to the colors of the theme. | |
+| 8 | Push F9 again. Move the cursor. | The status bar shows "Follow mode is off". The viewer does not change. | |
+| 9 | Put the cursor on `big.log`. Push Shift+F3. | The viewer shows the file and gets the keyboard focus. Your compositor can ignore the focus request. | |
+| 10 | In the viewer, push `/`, write `request 500`, push Enter. Then push `n`, `p`, `w`, `h`, End and Home. | The match shows in the accent color. `n` and `p` go to the next and previous match. `w` wraps lines. `h` shows hex. | |
+| 11 | Open `gradient.bmp` with Shift+F3. Push `+`, `-` and `0`. | The image zooms in, zooms out and fits the window again. | |
+| 12 | Push Esc in the viewer. Then push F9 in tuifile, and close the viewer window. | Esc closes the viewer. When the viewer closes in follow mode, tuifile shows "The viewer stopped. Follow mode is off". | |
+| 13 | Mark two files. Push Ctrl+C. Go to the other panel and to an empty directory. Push Ctrl+V. | The status bar shows "Copied 2 entries to the clipboard". Ctrl+V opens the copy dialog with the directory of the active panel. Enter copies the files. | |
+| 14 | Push Ctrl+X on a file. Push Ctrl+V in another directory. | The move dialog opens. Enter moves the file. | |
+| 15 | Push Alt+C on a file. Paste in another program. | The other program gets the full path of the file. | |
+| 16 | Copy a file in another file manager. Push Ctrl+V in tuifile. | The copy dialog opens with that file. | |
+| 17 | Put the cursor on `docs/notes.txt`. Push Alt+O. | The menu "Open with" shows the associations, the system default with its desktop file, "Other command…" and "Edit associations…". | |
+| 18 | Select "Other command…". Write `gedit` or another program. | The file opens in that program. | |
+| 19 | Push Alt+O. Select "Edit associations…". Push Insert. Accept `*.txt`. Write `mousepad` or another program. | The new line shows in the accent color. The status bar shows "Saved the file associations". `~/.config/tuifile/config.toml` has the line. Your comments in the file stay. | |
+| 20 | Push Enter on `notes.txt`. Then change the line with `e` and remove it with `d`. | Enter opens the file with the new program. The changes show at once and go to the config file. | |
+| 21 | Push F10 in tuifile while the viewer is open. | tuifile stops. The viewer stops too. | |
+
+## Look and feel
+
+Give your opinion on these subjects. Write a note in the column "Note".
+
+| Subject | Question | Note |
+|---|---|---|
+| Speed | Does the viewer show each file immediately in follow mode? | |
+| Layout | Are the bars of the viewer, the menu and the editor clear? | |
+| Colors | Do the viewer colors agree with the theme of tuifile? | |
+| Keys | Are F9, Shift+F3, Alt+O and the clipboard keys easy to use? | |
+
+## Other notes
+
+<The user writes other notes here.>
+
+## Changes from this UAT
+
+<The agent writes the changes and their commits here.>
