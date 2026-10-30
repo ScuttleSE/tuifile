@@ -1,0 +1,54 @@
+# Glossary
+
+This document gives the terms of the project. Each term has one meaning.
+All documents use these terms. Do not use the words in the column "Do not
+use". The tool `doclint` finds these words.
+
+## Terms
+
+| Term | Meaning | Do not use |
+|---|---|---|
+| **panel** | One of the two file lists in the main window. Each panel has one or more tabs. | "pane" |
+| **active panel** | The panel that gets the keys. The other panel is the inactive panel. | "focused pane" |
+| **tab** | One directory view in a panel. A tab has a VFS, a path, a cursor, marks and a sort order. | |
+| **entry** | One item in a directory: a file, a directory, a link or a special file. | "item", "node" |
+| **cursor** | The highlighted entry in a tab. Commands use the cursor when no entries have a mark. | |
+| **mark** | A selection of an entry for a command, for example a copy. The user sets a mark with Insert or Space. | |
+| **marked entries** | All entries in a tab that have a mark. | |
+| **command line** | The input line at the bottom of the main window. It runs shell commands in the directory of the active panel. | |
+| **function key bar** | The line at the bottom of the main window that shows the functions of the keys F1 to F10. | "button bar" |
+| **status bar** | The line that shows data about the cursor entry and the marked entries. | |
+| **dialog** | A small window in the TUI that asks the user for data or for a decision. | "popup", "modal" |
+| **action** | One operation that the user can start, for example `Copy`. A key, a menu or the command palette starts an action. | |
+| **keymap** | The table that gives an action for each key. | "key bindings" |
+| **command palette** | A dialog that lists all actions. The user finds an action by name. | |
+| **job** | A file operation that runs in the background, for example a copy or an extraction. | "task" |
+| **job queue** | The part of the program that runs the jobs and sends progress data to the TUI. | |
+| **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
+| **trash** | The trash directory of the desktop (freedesktop.org standard). Delete moves entries to the trash. | "recycle bin" |
+| **VFS** | Virtual file system. The interface that gives the same functions for local directories, archives and remote systems. | |
+| **location** | A VFS and a path together. Each path in the program is a location. | |
+| **archive** | A file that holds other files, for example a zip file. The user opens an archive as a directory. | |
+| **external tool** | A program that is not part of tuifile, for example `unrar`. tuifile uses an external tool only when no Rust crate can do the work. | |
+| **viewer** | The program `tuifile-view`. It shows files in a Wayland window. | "lister", "preview app" |
+| **terminal viewer** | The view in the TUI that shows a file as text or hex (F3). | |
+| **previewer** | The part of the viewer that shows one file type, for example images. | |
+| **follow mode** | A mode where the viewer shows the cursor entry of the active panel. The viewer does not get the keyboard focus. | |
+| **focused mode** | A mode where the viewer shows one file and gets the keyboard focus. | |
+| **theme** | A set of colors for the TUI and the viewer. | "skin", "color scheme" |
+| **config** | The settings file `~/.config/tuifile/config.toml`. | |
+| **hotlist** | The list of directories that the user saved for fast access. | "bookmarks", "favorites" |
+| **milestone** | One part of the plan in `docs/PLAN.md`. | |
+| **step** | One part of a milestone. One session of an agent does one step. | |
+| **handoff** | A document that records the result of one step. The next agent reads it first. | |
+
+## Words with a special use
+
+- **show**: the program shows data. Do not use "display" as a verb.
+- **start** and **stop**: for programs and jobs. Do not use "launch" or
+  "kill".
+- **open**: the user opens a directory, an archive or a file.
+- **check**: to examine a thing and find errors. Do not use "verify" or
+  "validate".
+- **mark** and **unmark**: for entries. Do not use "select" for entries.
+  Use "select" only for a choice in a dialog or a list.

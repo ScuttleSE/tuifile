@@ -1,0 +1,188 @@
+# Plan
+
+This document gives the architecture and the milestones of tuifile.
+`docs/STATUS.md` tells which milestone is the current milestone.
+
+## Goal
+
+tuifile is a terminal file manager for Linux. It has two panels, like
+Midnight Commander and Double Commander. The default keymap is the keymap
+of Double Commander. A second program, `tuifile-view`, shows files in a
+Wayland window.
+
+## Decisions
+
+| Subject | Decision |
+|---|---|
+| Language | Rust, stable toolchain, edition 2024. |
+| Platform | Linux only. Wayland first. |
+| TUI | `ratatui` and `crossterm`. Use the keyboard enhancement flags when the terminal supports them. |
+| Async code | `tokio`. Jobs and directory reads send results to the TUI through channels. |
+| Viewer | `eframe` and `egui`, with only the Wayland backend of `winit`. The app_id is `tuifile-view`. |
+| Archives | Use pure Rust crates for zip, tar, 7z, gz, bz2 and xz. Use external tools for other formats. |
+| Licenses | Do not use crates with an AGPL or GPL license. For example, do not use `mupdf`. |
+| Logs | `tracing`, to a file in `$XDG_STATE_HOME/tuifile/`. |
+
+## Workspace
+
+| Path | Function |
+|---|---|
+| `crates/tuifile-core` | Shared code: VFS, file type detection, syntax highlight, themes, IPC protocol, config types. |
+| `crates/tuifile` | The TUI file manager. |
+| `crates/tuifile-view` | The viewer. |
+| `xtask` | Tools for development, for example `cargo xtask doclint`. |
+
+### Modules of `tuifile`
+
+| Module | Function |
+|---|---|
+| `app` | The state of the program and the event loop. The loop gets keys, timer events and job events. |
+| `action` | The `Action` enum. Each key, menu entry and palette entry gives an action. |
+| `keymap` | The Double Commander keymap and the changes from the config. |
+| `panel` | Panels, tabs, entries, the cursor, marks and sort orders. |
+| `ops` | The job queue. Copy, move, delete, extract and pack. |
+| `dialog` | The dialogs: confirm, input, conflict, progress and multi-rename. |
+| `ui` | The drawing code. It reads the state. It does not change the state. |
+| `viewer` | The terminal viewer (F3). |
+
+## Rules of the design
+
+1. Each path is a location: a VFS and a path. Thus a copy from an archive
+   to a local directory uses the same code as a local copy.
+2. Do not do file system operations in the UI thread. Jobs and directory
+   reads run in tokio tasks. They send messages to the event loop.
+3. Each key goes through the keymap and gives an action. Widgets do not
+   read keys directly.
+4. The drawing code does not change the state.
+5. A `notify` watcher reads a directory again when its content changes.
+
+## Keymap
+
+The default keymap is the keymap of Double Commander.
+
+| Key | Action |
+|---|---|
+| Tab | Make the other panel the active panel. |
+| Enter | Open the cursor entry. |
+| Backspace | Open the parent directory. |
+| Insert | Set or remove the mark of the cursor entry. Move the cursor down. |
+| Space | Set or remove the mark. Calculate the size of a directory. |
+| `+` / `-` / `*` | Mark with a pattern. Unmark with a pattern. Invert the marks. |
+| F3 | Open the terminal viewer. |
+| Shift+F3 | Open the file in the viewer in focused mode. |
+| F4 | Edit the file with `$EDITOR`. |
+| F5 / F6 | Copy or move to the inactive panel. |
+| Shift+F6 | Rename the cursor entry. |
+| F7 | Make a directory. |
+| F8 / Shift+F8 | Move to the trash. Delete permanently. |
+| F9 | Start or stop follow mode of the viewer. |
+| F10 / Ctrl+Q | Quit. |
+| Alt+F5 | Pack the marked entries into an archive. |
+| Alt+F7 | Find files. |
+| Ctrl+M | Open the multi-rename dialog. |
+| Ctrl+T / Ctrl+W / Ctrl+Tab | Open a tab. Close the tab. Go to the next tab. |
+| Ctrl+D | Open the hotlist. |
+| Ctrl+U | Swap the panels. |
+| Ctrl+Left / Ctrl+Right | Open the cursor directory in the other panel. |
+| Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
+| Other text keys | Write in the command line. |
+
+## Themes
+
+The default theme is `phosphor`. These themes are built in:
+
+| Name | FG | Muted | Dim | Border | Accent | Accent2 | OK | Warn | Crit | BG |
+|---|---|---|---|---|---|---|---|---|---|---|
+| phosphor | #c4f5d2 | #7fb592 | #3c6a4c | #1e5a37 | #39ff88 | #00d0ff | #39ff88 | #ffb000 | #ff3860 | |
+| amber | #ffd99a | #c4975a | #6b4e25 | #5a3c12 | #ffb000 | #ff5f1f | #c8e05a | #ffb000 | #ff3d3d | |
+| tokyo | #c0caf5 | #8a93c2 | #454b6e | #2f3561 | #7aa2f7 | #bb9af7 | #9ece6a | #e0af68 | #f7768e | |
+| matrix | #b6ffb6 | #5fbf5f | #2a5a2a | #164016 | #00ff41 | #c6ff00 | #00ff41 | #e5ff00 | #ff2a2a | |
+| mocha | #cdd6f4 | #a6adc8 | #6c7086 | #45475a | #cba6f7 | #74c7ec | #a6e3a1 | #f9e2af | #f38ba8 | #1e1e2e |
+| macchiato | #cad3f5 | #a5adcb | #6e738d | #494d64 | #c6a0f6 | #7dc4e4 | #a6da95 | #eed49f | #ed8796 | #24273a |
+| frappe | #c6d0f5 | #a5adce | #737994 | #51576d | #ca9ee6 | #85c1dc | #a6d189 | #e5c890 | #e78284 | #303446 |
+| latte | #4c4f69 | #6c6f85 | #9ca0b0 | #bcc0cc | #8839ef | #209fb5 | #40a02b | #df8e1d | #d20f39 | #eff1f5 |
+
+When BG is empty, the program uses the background of the terminal.
+
+A theme can also set these colors. Each color has a default.
+
+| Color | Use | Default |
+|---|---|---|
+| `cursor` | The background of the cursor line. | Border |
+| `marked` | Marked entries. | Warn |
+| `dir` | Directories. | Accent |
+| `exec` | Executable files. | OK |
+| `symlink` | Symbolic links. | Accent2 |
+| `panel_inactive` | The border of the inactive panel. | Dim |
+
+The user can add themes as TOML files in `~/.config/tuifile/themes/`.
+
+## Archives
+
+| Format | Crate or external tool | Read | Write |
+|---|---|---|---|
+| zip, jar, apk | `zip` | yes | yes |
+| tar, tar.gz, tgz | `tar`, `flate2` (pure Rust backend) | yes | yes |
+| tar.bz2 | `tar`, `bzip2` (pure Rust backend) | yes | yes |
+| tar.xz, tar.lzma | `tar`, `lzma-rust2` or `lzma-rs` | yes | yes |
+| tar.zst | `tar`, `ruzstd` to read; external `zstd` to write | yes | external |
+| 7z | `sevenz-rust2` | yes | yes |
+| gz, bz2, xz (one file) | as above, shown as an archive with one entry | yes | yes |
+| rar | external `unrar` or `7z` | yes | no |
+| iso, cpio, cab, deb, rpm and others | external `7z` or `bsdtar` | yes | no |
+
+The program finds the format from the magic bytes first, then from the
+extension. When an external tool is necessary and is not installed, show
+a message that gives the name of the tool.
+
+## Viewer
+
+The viewer is one program for all file types. tuifile starts it when
+necessary. The two programs communicate through a Unix socket at
+`$XDG_RUNTIME_DIR/tuifile-<pid>.sock`. Each message is one line of JSON,
+for example `show`, `clear` or `quit`. The viewer stops when the socket
+closes.
+
+The viewer reads files through the VFS of `tuifile-core`. Thus it can
+show files in archives without extraction.
+
+| Type | Previewer | External tool |
+|---|---|---|
+| Text and code | `syntect`, line numbers, search, `chardetng` | |
+| Markdown | `egui_commonmark` | |
+| JSON, TOML, YAML | Formatted text | |
+| Images | `image`, `resvg` for SVG, EXIF data | `libheif` for HEIC and AVIF |
+| PDF | `hayro` | `pdftoppm` |
+| Video | Thumbnails and metadata | `ffmpegthumbnailer`, `ffprobe`, `mpv` to play |
+| Audio | Tags and cover art with `lofty` | |
+| Fonts | Sample text with `ab_glyph` | |
+| Archives | List of entries | |
+| Directory | Number of entries, total size | |
+| Other files | Hex view | |
+
+The user can add previewers in the config. A previewer of this type runs
+a command and shows its text or image output.
+
+Load each file in a background thread. A new `show` message stops the
+load of the previous file. Read large text files with `memmap2` and an
+index of the lines.
+
+On Sway, the user can use a rule for the window, for example:
+
+    for_window [app_id="tuifile-view"] floating enable
+
+## Milestones
+
+| No. | Milestone |
+|---|---|
+| 0 | Prepare the repository: workspace, documents, `doclint`, Git hook. |
+| 1 | Make the TUI skeleton: two panels, navigation, sort orders, hidden files, the phosphor theme, the status bar and the function key bar. |
+| 2 | Add marks and the file operations: copy, move, delete, make directory and rename. Add the job queue, the progress dialog, the conflict dialog and the trash. |
+| 3 | Add the terminal viewer (F3), the editor (F4) and the command line. |
+| 4 | Add the config, the keymap changes, all themes and a theme menu. |
+| 5 | Add tabs, the hotlist, the history and the swap of the panels. |
+| 6 | Add archives to the VFS. First the pure Rust formats, then the external tools. Add Alt+F5. |
+| 7 | Add the viewer, version 1: the window, IPC, follow mode, focused mode, text, images, hex and archives. Add the clipboard (`wl-clipboard-rs`) and "open with". |
+| 8 | Add the viewer, version 2: PDF, Markdown, audio, video, fonts and previewers from the config. |
+| 9 | Add the search (`nucleo`), multi-rename, the directory compare and the preview panel. |
+| 10 | Add SFTP, then FTP. |

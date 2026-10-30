@@ -1,0 +1,5 @@
+# Files that doclint checks. One glob pattern on each line.
+AGENTS.md
+README.md
+docs/*.md
+docs/handoff/*.md
