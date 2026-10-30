@@ -124,6 +124,7 @@ pub fn open(bytes: Arc<Vec<u8>>, cancel: &AtomicBool) -> Result<ImageDoc, LoadEr
             page: 0,
             tx,
         }),
+        mask: false,
     })
 }
 

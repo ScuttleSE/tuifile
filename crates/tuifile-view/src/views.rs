@@ -187,7 +187,7 @@ pub fn show(
         Content::Hex => hex_view(ui, &loaded.bytes, sc, p, generation),
         Content::Image(doc) => {
             if let Some(texture) = &ready.texture {
-                image_view(ui, doc, texture, view);
+                image_view(ui, doc, texture, view, p);
             }
         }
         Content::Audio(doc) => audio_view(ui, doc, ready.texture.as_ref(), sc, p, generation),
@@ -519,6 +519,7 @@ fn image_view(
     doc: &ImageDoc,
     texture: &egui::TextureHandle,
     view: &mut ViewState,
+    p: Palette,
 ) {
     let avail = ui.available_size();
     let (rect, response) = ui.allocate_exact_size(avail, Sense::drag());
@@ -536,7 +537,7 @@ fn image_view(
         texture.id(),
         target,
         Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-        Color32::WHITE,
+        if doc.mask { p.fg } else { Color32::WHITE },
     );
 }
 

@@ -4,6 +4,7 @@
 //! background thread. It checks a cancel flag between its stages.
 
 pub mod audio;
+pub mod font;
 mod hex;
 mod images;
 mod list;
@@ -114,6 +115,8 @@ pub enum Kind {
     Pdf,
     /// An audio file.
     Audio,
+    /// A TrueType or OpenType font.
+    Font,
     /// Text.
     Text,
     /// Other data.
@@ -142,6 +145,9 @@ pub fn classify(head: &[u8], name: &OsStr) -> Kind {
     }
     if audio::is_audio(head, name) {
         return Kind::Audio;
+    }
+    if font::has_magic(head, name) {
+        return Kind::Font;
     }
     if extension_lower(name) == "svg" {
         return Kind::Svg;
@@ -248,6 +254,7 @@ pub async fn load(
         Kind::Raster(_) | Kind::Svg => MAX_IMAGE,
         Kind::Pdf => pdf::MAX_PDF,
         Kind::Audio => audio::MAX_AUDIO,
+        Kind::Font => font::MAX_FONT,
         Kind::Text => MAX_TEXT,
         Kind::Binary => MAX_HEX,
     };
@@ -342,6 +349,29 @@ pub async fn load(
                 )
             }
         },
+        Kind::Font if !truncated => match font::render_sample(&bytes, cancel) {
+            Ok((doc, info)) => {
+                let kind = format!("font {}", info.format);
+                bytes.truncate(MAX_HEX);
+                Ok(Loaded {
+                    kind,
+                    size: Some(size),
+                    note: Some(info.summary()),
+                    bytes: Arc::new(bytes),
+                    content: Content::Image(doc),
+                })
+            }
+            Err(LoadError::Cancelled) => Err(LoadError::Cancelled),
+            Err(LoadError::Failed(e)) => {
+                tracing::warn!("cannot show font: {e}");
+                hex_loaded(
+                    bytes,
+                    size,
+                    Some(format!("The font has an error: {e}")),
+                    "hex",
+                )
+            }
+        },
         Kind::Text => {
             let mut loaded = text::load_text(bytes, name, size, truncated, note, options, cancel)?;
             if is_markdown(name)
@@ -428,6 +458,39 @@ mod tests {
         let l = run(&Location::local(&q)).unwrap();
         assert_eq!(l.kind, "hex");
         assert!(l.note.unwrap().contains("audio file has an error"));
+    }
+
+    #[test]
+    fn load_font_file() {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        let Some(data) = db
+            .faces()
+            .find(|f| f.index == 0)
+            .and_then(|f| db.with_face_data(f.id, |d, _| d.to_vec()))
+        else {
+            eprintln!("skipped: no font found");
+            return;
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let ext = if data.starts_with(b"OTTO") {
+            "otf"
+        } else {
+            "ttf"
+        };
+        if !font::has_magic(&data, OsStr::new(&format!("a.{ext}"))) {
+            eprintln!("skipped: the font has an unusual format");
+            return;
+        }
+        let p = dir.path().join(format!("a.{ext}"));
+        std::fs::write(&p, &data).unwrap();
+        let l = run(&Location::local(&p)).unwrap();
+        assert!(l.kind.starts_with("font "), "{}", l.kind);
+        assert!(l.note.unwrap().contains("glyphs"));
+        let Content::Image(doc) = l.content else {
+            panic!("not an image");
+        };
+        assert!(doc.mask);
     }
 
     #[test]

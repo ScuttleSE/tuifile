@@ -23,6 +23,9 @@ pub struct ImageDoc {
     pub exif: Vec<(String, String)>,
     /// The link to the PDF worker, when the image is a PDF page.
     pub pdf: Option<super::pdf::PdfHandle>,
+    /// True when the pixels are a mask. The alpha value is the
+    /// coverage. The viewer tints it with the text color.
+    pub mask: bool,
 }
 
 impl std::fmt::Debug for ImageDoc {
@@ -57,6 +60,7 @@ pub fn decode_image(bytes: &[u8], kind: Kind) -> Result<ImageDoc, String> {
                 height,
                 exif,
                 pdf: None,
+                mask: false,
             })
         }
         _ => Err("not an image".to_string()),
@@ -89,6 +93,7 @@ fn decode_svg(bytes: &[u8]) -> Result<ImageDoc, String> {
         height: h.round() as u32,
         exif: Vec::new(),
         pdf: None,
+        mask: false,
     })
 }
 

@@ -27,6 +27,8 @@ encoding_rs = "0.8"
 egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark"] }
 hayro = "0.8"
 lofty = "0.25.5"
+ab_glyph = "0.2.32"
+ttf-parser = "0.25.1"
 
 [dev-dependencies]
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
