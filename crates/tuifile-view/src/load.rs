@@ -317,8 +317,9 @@ fn check(cancel: &AtomicBool) -> Result<(), LoadError> {
     }
 }
 
-/// Read up to `limit` bytes more into `buf`. Return true when the reader
-/// has more data after the limit.
+/// Read into `buf` until it has more than `limit` bytes or the data
+/// ends. Return true when `buf` has more than `limit` bytes. The caller
+/// must remove the bytes after the limit.
 async fn read_more(
     reader: &mut (dyn AsyncRead + Send + Unpin),
     buf: &mut Vec<u8>,
@@ -339,7 +340,7 @@ async fn read_more(
         }
         buf.extend_from_slice(&chunk[..n]);
     }
-    buf.truncate(limit);
+    // Keep the bytes after the limit. A next call continues after them.
     Ok(true)
 }
 
@@ -380,6 +381,7 @@ pub async fn load(
     let mut truncated = false;
     if more {
         truncated = read_more(&mut reader, &mut bytes, limit, path, cancel).await?;
+        bytes.truncate(limit);
     }
     check(cancel)?;
     let mut note = None;
@@ -767,6 +769,27 @@ mod tests {
             panic!("not an image");
         };
         assert_eq!(doc.pixels.size, [7, 5]);
+    }
+
+    #[test]
+    fn large_files_load_without_lost_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let data: Vec<u8> = (0..HEAD * 3 + 17).map(|i| (i % 251) as u8).collect();
+        let b = dir.path().join("a.bin");
+        std::fs::write(&b, &data).unwrap();
+        let l = run(&Location::local(&b)).unwrap();
+        assert_eq!(*l.bytes, data);
+        let mut img = image::RgbImage::new(300, 200);
+        for (x, y, p) in img.enumerate_pixels_mut() {
+            *p = image::Rgb([x as u8, y as u8, 7]);
+        }
+        let mut bmp = Vec::new();
+        img.write_to(&mut Cursor::new(&mut bmp), image::ImageFormat::Bmp)
+            .unwrap();
+        let p = dir.path().join("a.bmp");
+        std::fs::write(&p, &bmp).unwrap();
+        let l = run(&Location::local(&p)).unwrap();
+        assert_eq!(l.kind, "image 300x200 bmp");
     }
 
     #[test]
