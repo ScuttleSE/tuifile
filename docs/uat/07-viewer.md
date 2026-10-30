@@ -53,7 +53,7 @@ Do each test. Write OK or a note in the column "Result".
 | 16 | Copy a file in another file manager. Push Ctrl+V in tuifile. | The copy dialog opens with that file. | |
 | 17 | Go to `/tmp/tuifile-uat/docs`. Put the cursor on `notes.txt`. Push Alt+O. | The menu "Open with" shows the associations, the system default with its desktop file, "Other command…" and "Edit associations…". | |
 | 18 | Select "Other command…". Write `gedit` or another program. | The file opens in that program. | |
-| 19 | Push Alt+O. Select "Edit associations…". Push Insert. Accept `*.txt`. Write `mousepad` or another program. | The new line shows in the accent color. The status bar shows "Saved the file associations". `~/.config/tuifile/config.toml` has the line. Your comments in the file stay. | |
+| 19 | Push Alt+O. Select "Edit associations…". Push Insert. Accept `*.txt`. Write `mousepad` or another program. | The new line shows in the accent color. The status bar shows "Saved the file associations". The config file has the line: `$XDG_CONFIG_HOME/tuifile/config.toml`, or `~/.config/tuifile/config.toml` when the variable is not set. Your comments in the file stay. | |
 | 20 | Push Enter on `notes.txt`. Then change the line with `e` and remove it with `d`. | Enter opens the file with the new program. The changes show at once and go to the config file. | |
 | 21 | Push F10 in tuifile while the viewer is open. | tuifile stops. The viewer stops too. | |
 
