@@ -1,8 +1,9 @@
 //! Shared code for tuifile and tuifile-view.
 //!
 //! This crate has the entry type, the location type, the sort code and
-//! the VFS trait with its local implementation and the themes.
+//! the VFS trait with its local implementation, the themes and the config.
 
+pub mod config;
 pub mod entry;
 pub mod location;
 pub mod ops;
