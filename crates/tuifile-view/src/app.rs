@@ -55,6 +55,8 @@ enum Action {
     Page(isize),
     /// Go to the first or the last page of the PDF.
     PageEdge(bool),
+    /// Play the video with `mpv`.
+    Play,
 }
 
 /// The state of the view of the current file.
@@ -280,6 +282,9 @@ impl ViewerApp {
             if k(Key::Escape) || k(Key::Q) || k(Key::F3) || k(Key::F10) {
                 out.push(Action::Close);
             }
+            if self.is_video() && (k(Key::Enter) || k(Key::F5)) {
+                out.push(Action::Play);
+            }
             if k(Key::W) || k(Key::F2) {
                 out.push(Action::Wrap);
             }
@@ -300,7 +305,7 @@ impl ViewerApp {
                 if k(Key::End) {
                     out.push(Action::PageEdge(true));
                 }
-            } else if k(Key::M) || k(Key::F5) {
+            } else if k(Key::M) || (k(Key::F5) && !self.is_video()) {
                 out.push(Action::Source);
             }
             if k(Key::Slash) || k(Key::F7) {
@@ -349,6 +354,7 @@ impl ViewerApp {
             Action::Wrap => self.view.wrap = !self.view.wrap,
             Action::Hex => self.view.hex = !self.view.hex,
             Action::Source => self.view.source = !self.view.source,
+            Action::Play => self.play(),
             Action::Search => {
                 if self.is_text_view() {
                     self.view.search_open = true;
@@ -425,6 +431,38 @@ impl ViewerApp {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    fn video(&self) -> Option<&load::VideoDoc> {
+        match &self.state {
+            State::Ready(r) => match &r.loaded.content {
+                Content::Video(doc) => Some(doc),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn is_video(&self) -> bool {
+        self.video().is_some()
+    }
+
+    /// Start `mpv` for the video. A message tells when it is not possible.
+    fn play(&mut self) {
+        let Some(video) = self.video() else {
+            return;
+        };
+        let Some(path) = video.play.clone() else {
+            self.view.status = load::video::ARCHIVE_PLAY_MESSAGE.into();
+            return;
+        };
+        match load::video::play(&path) {
+            Ok(()) => self.view.status = "Playing in mpv.".into(),
+            Err(e) => {
+                tracing::warn!("cannot play {}: {e}", path.display());
+                self.view.status = e;
+            }
         }
     }
 
@@ -560,6 +598,7 @@ impl ViewerApp {
                     if self.view.source { "Render" } else { "Source" }
                 }
                 _ if self.is_pdf() => "Next",
+                _ if self.is_video() => "Play",
                 _ => "",
             },
             if self.is_pdf() { "Prev" } else { "" },
@@ -589,6 +628,7 @@ impl ViewerApp {
                         Some(3) => Some(Action::Hex),
                         Some(4) if self.is_pdf() => Some(Action::Page(1)),
                         Some(5) if self.is_pdf() => Some(Action::Page(-1)),
+                        Some(4) if self.is_video() => Some(Action::Play),
                         Some(4) => Some(Action::Source),
                         Some(6) => Some(Action::Search),
                         _ => None,

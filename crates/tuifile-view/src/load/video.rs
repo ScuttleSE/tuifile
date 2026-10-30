@@ -7,7 +7,7 @@
 
 use std::ffi::OsStr;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -43,6 +43,8 @@ pub struct VideoDoc {
     pub info: Vec<(String, String)>,
     /// The thumbnail, when a tool made one.
     pub thumb: Option<ImageDoc>,
+    /// The local path that `mpv` plays. A file in an archive has none.
+    pub play: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for VideoDoc {
@@ -364,6 +366,43 @@ async fn spill(
     Ok(Some(file))
 }
 
+/// The message for the user about a video in an archive.
+pub const ARCHIVE_PLAY_MESSAGE: &str =
+    "Playback of a file in an archive is not available. Copy the file out first.";
+
+/// Start `mpv` for the file. Return at once. `mpv` does not use the
+/// standard streams of the viewer. It runs in its own process group.
+///
+/// A thread waits for the end of `mpv`. Thus no zombie process stays.
+pub fn play(path: &Path) -> Result<(), String> {
+    use std::os::unix::process::CommandExt;
+    use std::process::Stdio;
+    let mut child = Command::new("mpv")
+        .arg("--")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                missing_message("mpv", "mpv", "play this video")
+            } else {
+                format!("cannot start mpv: {e}")
+            }
+        })?;
+    let waiter = std::thread::Builder::new()
+        .name("mpv".into())
+        .spawn(move || {
+            let _ = child.wait();
+        });
+    if let Err(e) = waiter {
+        tracing::warn!("cannot start the mpv waiter: {e}");
+    }
+    Ok(())
+}
+
 /// Load a video file. `head` has the first bytes that the loader read.
 /// `reader` continues after them.
 pub async fn load(
@@ -376,8 +415,9 @@ pub async fn load(
     let name = location.path.file_name().unwrap_or_default();
     let mut notes = Vec::new();
     let mut temp = None;
-    let path = if location.is_local() {
-        Some(location.path.to_path_buf())
+    let (path, play) = if location.is_local() {
+        let path = location.path.to_path_buf();
+        (Some(path.clone()), Some(path))
     } else {
         temp = spill(&head, reader, &extension_lower(name), cancel).await?;
         if temp.is_none() {
@@ -386,7 +426,7 @@ pub async fn load(
                 format_size(MAX_VIDEO_TEMP)
             ));
         }
-        temp.as_ref().map(|t| t.path().to_path_buf())
+        (temp.as_ref().map(|t| t.path().to_path_buf()), None)
     };
     check(cancel)?;
 
@@ -423,7 +463,7 @@ pub async fn load(
         size: Some(size),
         note: (!notes.is_empty()).then(|| notes.join(" ")),
         bytes: std::sync::Arc::new(head),
-        content: Content::Video(VideoDoc { info, thumb }),
+        content: Content::Video(VideoDoc { info, thumb, play }),
     })
 }
 
@@ -508,6 +548,20 @@ mod tests {
         assert_eq!(format_fps("24000/1001").as_deref(), Some("23.98 fps"));
         assert_eq!(format_fps("0/0"), None);
         assert_eq!(format_fps("x"), None);
+    }
+
+    #[test]
+    fn play_message_for_missing_mpv() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.mp4");
+        if Command::new("mpv").arg("--version").output().is_ok() {
+            eprintln!("skipped: mpv is installed");
+            return;
+        }
+        assert_eq!(
+            play(&p).unwrap_err(),
+            "mpv is not installed. Install mpv to play this video"
+        );
     }
 
     #[test]
@@ -596,6 +650,7 @@ mod tests {
         let Content::Video(doc) = l.content else {
             panic!("not a video");
         };
+        assert_eq!(doc.play.as_deref(), Some(p.as_path()));
         assert!(doc.info.iter().any(|(k, _)| k == "Container"));
     }
 }
