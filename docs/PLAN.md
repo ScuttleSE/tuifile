@@ -751,8 +751,23 @@ The list shows a new name in the Crit color in these cases:
 
 When one of these problems occurs, the button "Rename" is disabled.
 Tab and Shift+Tab move between the fields and the buttons. Space
-changes Regex and Case. Up and Down scroll the list. Esc closes the
-dialog. The multi-rename dialog does not operate in an archive.
+changes Regex and Case. In a text field, Space is a character. Up, Down,
+Page Up and Page Down scroll the list. Esc and F10 close the dialog.
+Enter pushes the button "Rename" when it is enabled. The button
+"Rename" is also disabled when no name changes or when a field of the
+counter is not a number. A pattern error shows in the Crit color under
+the fields. The multi-rename dialog does not operate in an archive. In
+an archive, the program shows an error dialog.
+
+The targets are the marked entries that show in the panel. When no
+marked entry shows, the target is the cursor entry. The entry `..` is
+never a target. After a job without a skip or a stop, the panel loses
+all marks. The cursor goes to the new name of the cursor entry. When a
+job leaves an entry under a temporary name, a dialog shows its path.
+
+Ctrl+M and Enter send the same code in a terminal without the kitty
+keyboard protocol. In such a terminal, Ctrl+M does not open the dialog.
+Bind the action `multi_rename` to another key in the section `[keys]`.
 
 The rename is a job in the job queue. These rules apply:
 
