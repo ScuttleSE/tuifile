@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 3: terminal viewer, editor and command line |
-| Latest handoff | `docs/handoff/0006-file-operations.md` |
+| Latest handoff | `docs/handoff/0007-uat-02.md` |
 
 ## Milestones
 
