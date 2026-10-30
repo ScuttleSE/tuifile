@@ -164,6 +164,21 @@ The default keymap is the keymap of Double Commander.
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
 | Other text keys | Write in the command line. |
 
+### Keys of the terminal viewer
+
+| Key | Action |
+|---|---|
+| Esc / F3 / F10 / `q` | Close the terminal viewer. |
+| Up / Down / Page Up / Page Down / Space | Scroll. |
+| Home / End | Go to the start or the end of the file. |
+| Left / Right | Scroll the text horizontally when the wrap is off. |
+| F2 / `w` | Start or stop the wrap of long lines. |
+| F4 / `h` | Change between text and hex. |
+| F7 / `/` | Search. Lower-case text ignores the case. |
+| `n` / Shift+F7 / `p` | Find the next match. Find the previous match. |
+
+The terminal viewer reads a maximum of 16 MiB of a file.
+
 ## Mouse
 
 The user can operate the program with the mouse, as in Midnight
