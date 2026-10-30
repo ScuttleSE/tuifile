@@ -35,4 +35,10 @@ pub enum Action {
     SortByTime,
     /// Read the directory again.
     Refresh,
+    /// Set or remove the mark of the cursor entry. Move the cursor down.
+    ToggleMark,
+    /// Invert the marks of all visible entries.
+    InvertMarks,
+    /// Set the mark of all visible entries.
+    MarkAll,
 }

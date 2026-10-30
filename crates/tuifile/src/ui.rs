@@ -131,6 +131,17 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
         Span::styled("Read error", base.fg(t.crit))
     } else if tab.is_loading() {
         Span::styled(format!("Loading… {}", tab.entry_count()), base.fg(t.warn))
+    } else if tab.marked_stats().count() > 0 {
+        let s = tab.marked_stats();
+        Span::styled(
+            format!(
+                "Marked: {} dirs, {} files, {}",
+                s.dirs,
+                s.files,
+                status_size(s.bytes)
+            ),
+            base.fg(t.marked),
+        )
     } else {
         let s = tab.visible_stats(app.show_hidden);
         Span::styled(
@@ -304,7 +315,7 @@ fn draw_panel(frame: &mut Frame, rect: Rect, tab: &Tab, active: bool, t: &Theme)
                 let bg = if active { t.cursor } else { t.dim };
                 Style::default().bg(bg)
             });
-            Some(row_line(row, width, t, cursor_style))
+            Some(row_line(row, width, t, cursor_style, tab.is_marked(i)))
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
@@ -368,7 +379,13 @@ fn header_line(width: usize, order: SortOrder, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
-fn row_line(row: Row<'_>, width: usize, t: &Theme, cursor: Option<Style>) -> Line<'static> {
+fn row_line(
+    row: Row<'_>,
+    width: usize,
+    t: &Theme,
+    cursor: Option<Style>,
+    marked: bool,
+) -> Line<'static> {
     let cols = Columns::new(width);
     let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
     let name_width = cols.name;
@@ -401,6 +418,9 @@ fn row_line(row: Row<'_>, width: usize, t: &Theme, cursor: Option<Style>) -> Lin
         text.push_str(&fit(&date, DATE_WIDTH));
     }
     let mut line_style = style;
+    if marked {
+        line_style = line_style.fg(t.marked).add_modifier(Modifier::BOLD);
+    }
     if let Some(c) = cursor {
         line_style = line_style.patch(c);
     }

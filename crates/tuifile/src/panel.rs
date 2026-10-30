@@ -1,6 +1,7 @@
 //! Panels and tabs. A tab holds one directory view.
 
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     sync::Arc,
     time::Instant,
@@ -43,6 +44,20 @@ impl Stats {
             self.files += 1;
             self.bytes += e.size();
         }
+    }
+
+    fn sub(&mut self, e: &Entry) {
+        if e.is_dir_like() {
+            self.dirs -= 1;
+        } else {
+            self.files -= 1;
+            self.bytes -= e.size();
+        }
+    }
+
+    /// The number of entries.
+    pub fn count(&self) -> usize {
+        self.dirs + self.files
     }
 }
 
@@ -136,6 +151,9 @@ pub struct Tab {
     hidden_stats: Stats,
     load_started: Option<Instant>,
     first_batch_seen: bool,
+    marks: Vec<bool>,
+    marked_stats: Stats,
+    restore_marks: Option<HashSet<OsString>>,
 }
 
 impl Tab {
@@ -165,7 +183,87 @@ impl Tab {
             hidden_stats: Stats::default(),
             load_started: None,
             first_batch_seen: false,
+            marks: Vec::new(),
+            marked_stats: Stats::default(),
+            restore_marks: None,
         }
+    }
+
+    /// The count and the size of the marked entries.
+    pub fn marked_stats(&self) -> Stats {
+        self.marked_stats
+    }
+
+    /// True when the row has a mark. The row `..` never has a mark.
+    pub fn is_marked(&self, index: usize) -> bool {
+        self.entry_index(index)
+            .is_some_and(|i| self.marks.get(i).copied().unwrap_or(false))
+    }
+
+    /// The marked entries in the order of the rows.
+    pub fn marked_entries(&self) -> Vec<&Entry> {
+        if self.marked_stats.count() == 0 {
+            return Vec::new();
+        }
+        self.view
+            .iter()
+            .map(|&i| i as usize)
+            .filter(|&i| self.marks[i])
+            .map(|i| &self.entries[i])
+            .collect()
+    }
+
+    /// The entries for a command: the marked entries, or else the cursor entry.
+    pub fn target_entries(&self) -> Vec<&Entry> {
+        let marked = self.marked_entries();
+        if marked.is_empty() {
+            self.cursor_entry().into_iter().collect()
+        } else {
+            marked
+        }
+    }
+
+    /// Set or remove the mark of the cursor entry. Then move the cursor down.
+    pub fn toggle_mark_cursor(&mut self) {
+        if let Some(i) = self.entry_index(self.cursor) {
+            self.set_mark(i, !self.marks[i]);
+        }
+        self.move_cursor(1);
+    }
+
+    /// Invert the marks of all visible entries.
+    pub fn invert_marks(&mut self) {
+        for k in 0..self.view.len() {
+            let i = self.view[k] as usize;
+            self.set_mark(i, !self.marks[i]);
+        }
+    }
+
+    /// Set (`on` is true) or remove the marks of all visible entries.
+    pub fn mark_all(&mut self, on: bool) {
+        for k in 0..self.view.len() {
+            let i = self.view[k] as usize;
+            self.set_mark(i, on);
+        }
+    }
+
+    fn set_mark(&mut self, i: usize, on: bool) {
+        if self.marks[i] == on {
+            return;
+        }
+        self.marks[i] = on;
+        if on {
+            self.marked_stats.add(&self.entries[i]);
+        } else {
+            self.marked_stats.sub(&self.entries[i]);
+        }
+    }
+
+    /// The index in `entries` of a row. The row `..` gives `None`.
+    fn entry_index(&self, index: usize) -> Option<usize> {
+        let offset = usize::from(self.has_parent());
+        let k = index.checked_sub(offset)?;
+        self.view.get(k).map(|&i| i as usize)
     }
 
     /// The location of the tab.
@@ -265,6 +363,7 @@ impl Tab {
         self.generation += 1;
         self.loading = true;
         self.error = None;
+        self.restore_marks = None;
         self.reset_sort_state();
         self.incoming = None;
         self.load_started = Some(Instant::now());
@@ -299,8 +398,14 @@ impl Tab {
     ///
     /// The tab puts the cursor on `select` when the entry exists.
     pub fn reload(&mut self, select: Option<OsString>) -> u64 {
+        let marked: HashSet<OsString> = self
+            .marked_entries()
+            .iter()
+            .map(|e| e.name().to_os_string())
+            .collect();
         let generation = self.begin_load(true);
         self.select_name = select;
+        self.restore_marks = (!marked.is_empty()).then_some(marked);
         generation
     }
 
@@ -371,6 +476,7 @@ impl Tab {
         self.loading = false;
         self.abort = None;
         self.select_name = None;
+        self.restore_marks = None;
         if let Some(t) = self.load_started.take() {
             tracing::info!(
                 "load complete {} entries in {} ms: {}",
@@ -394,6 +500,7 @@ impl Tab {
         self.loading = false;
         self.abort = None;
         self.load_started = None;
+        self.restore_marks = None;
         if self.incoming.take().is_some() {
             self.clear_pending = false;
             return LoadFail::Kept;
@@ -410,6 +517,13 @@ impl Tab {
     /// [`Tab::take_sort_job`]. The cursor stays on the same entry when
     /// the entry is visible.
     pub fn resort(&mut self, show_hidden: bool) {
+        if !show_hidden && self.marked_stats.count() > 0 {
+            for i in 0..self.entries.len() {
+                if self.entries[i].is_hidden() {
+                    self.set_mark(i, false);
+                }
+            }
+        }
         self.request_sort(show_hidden);
     }
 
@@ -507,6 +621,16 @@ impl Tab {
             }
         }
         Arc::make_mut(&mut self.cache).push_batch(&batch);
+        for e in &batch {
+            let on = self
+                .restore_marks
+                .as_ref()
+                .is_some_and(|m| m.contains(e.name()));
+            self.marks.push(on);
+            if on {
+                self.marked_stats.add(e);
+            }
+        }
         Arc::make_mut(&mut self.entries).extend(batch);
     }
 
@@ -577,6 +701,8 @@ impl Tab {
         self.cache = Arc::default();
         self.all_stats = Stats::default();
         self.hidden_stats = Stats::default();
+        self.marks.clear();
+        self.marked_stats = Stats::default();
         self.view.clear();
         self.clamp_cursor();
     }
@@ -683,6 +809,61 @@ mod tests {
             file(".hidden", 1),
             file("a.txt", 9),
         ]
+    }
+
+    #[test]
+    fn marks_toggle_invert_and_stats() {
+        let mut t = tab_at("/x", sample());
+        // Row 0 is `..`. It never gets a mark.
+        t.toggle_mark_cursor();
+        assert_eq!(t.marked_stats().count(), 0);
+        assert_eq!(cursor_name(&t), "sub");
+        t.toggle_mark_cursor();
+        t.toggle_mark_cursor();
+        assert!(t.is_marked(1) && t.is_marked(2) && !t.is_marked(3));
+        let s = t.marked_stats();
+        assert_eq!((s.dirs, s.files, s.bytes), (1, 1, 9));
+        let names: Vec<_> = t.marked_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(names, ["sub", "a.txt"]);
+        t.invert_marks();
+        let names: Vec<_> = t.target_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(names, ["b.txt"]);
+        t.mark_all(false);
+        assert_eq!(t.marked_stats(), Stats::default());
+        // Without marks, the command uses the cursor entry.
+        let names: Vec<_> = t.target_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(names, ["b.txt"]);
+        t.mark_all(true);
+        assert_eq!(t.marked_stats().count(), 3);
+    }
+
+    #[test]
+    fn marks_survive_sort_and_reload_but_not_navigation() {
+        let mut t = tab_at("/x", sample());
+        t.move_cursor(2);
+        t.toggle_mark_cursor();
+        assert_eq!(t.marked_entries()[0].name(), "a.txt");
+        t.sort_by(SortKey::Size, false);
+        assert_eq!(t.marked_entries()[0].name(), "a.txt");
+        let g = t.reload(None);
+        t.apply_batch(g, vec![file("a.txt", 9), file("new", 1)], false);
+        t.finish_load(g);
+        assert_eq!(t.marked_stats().count(), 1);
+        assert_eq!(t.marked_entries()[0].name(), "a.txt");
+        let g = t.begin_navigate(Location::local("/y"), None);
+        t.apply_batch(g, vec![file("a.txt", 9)], false);
+        assert_eq!(t.marked_stats().count(), 0);
+    }
+
+    #[test]
+    fn hiding_entries_removes_their_marks() {
+        let mut t = tab_at("/", sample());
+        t.resort(true);
+        t.mark_all(true);
+        assert_eq!(t.marked_stats().count(), 4);
+        t.resort(false);
+        assert_eq!(t.marked_stats().count(), 3);
+        assert!(t.marked_entries().iter().all(|e| !e.is_hidden()));
     }
 
     #[test]

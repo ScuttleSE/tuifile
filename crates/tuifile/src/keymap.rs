@@ -76,6 +76,10 @@ impl Keymap {
             (KeyCode::F(5), ctrl, Action::SortByTime),
             (KeyCode::F(6), ctrl, Action::SortBySize),
             (KeyCode::Char('r'), ctrl, Action::Refresh),
+            (KeyCode::Insert, none, Action::ToggleMark),
+            (KeyCode::Char(' '), none, Action::ToggleMark),
+            (KeyCode::Char('*'), none, Action::InvertMarks),
+            (KeyCode::Char('a'), ctrl, Action::MarkAll),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -151,6 +155,28 @@ mod tests {
         assert_eq!(
             k.action(&key(KeyCode::Char('q'), KeyModifiers::CONTROL)),
             Some(Action::Quit)
+        );
+    }
+
+    #[test]
+    fn mark_keys() {
+        let k = Keymap::double_commander();
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            k.action(&key(KeyCode::Insert, none)),
+            Some(Action::ToggleMark)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Char(' '), none)),
+            Some(Action::ToggleMark)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Char('*'), KeyModifiers::SHIFT)),
+            Some(Action::InvertMarks)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Char('a'), KeyModifiers::CONTROL)),
+            Some(Action::MarkAll)
         );
     }
 

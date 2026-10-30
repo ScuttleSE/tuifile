@@ -353,6 +353,9 @@ impl App {
                 let generation = self.panels[id].tab_mut().reload(name);
                 self.spawn_read(id, generation);
             }
+            Action::ToggleMark => self.panels[id].tab_mut().toggle_mark_cursor(),
+            Action::InvertMarks => self.panels[id].tab_mut().invert_marks(),
+            Action::MarkAll => self.panels[id].tab_mut().mark_all(true),
         }
         self.dispatch_sorts();
         self.fix_scroll();
@@ -481,6 +484,24 @@ mod tests {
         app.handle_action(Action::Quit);
         assert!(app.quit);
         assert!(app.dirty);
+    }
+
+    #[tokio::test]
+    async fn marks_show_in_status_bar() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"hello").expect("write");
+        std::fs::write(dir.path().join("b.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::CursorDown);
+        app.handle_action(Action::ToggleMark);
+        let mut term = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(text.contains("Marked: 0 dirs, 1 files"), "{text}");
+        app.handle_action(Action::InvertMarks);
+        assert_eq!(app.panels[0].tab().marked_entries()[0].name(), "b.txt");
     }
 
     #[test]
