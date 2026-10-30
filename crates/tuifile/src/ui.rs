@@ -270,8 +270,10 @@ impl DialogLayout {
             .iter()
             .flat_map(|l| wrap(l, usize::from(width.saturating_sub(4)).max(1)))
             .collect();
-        let text_lines =
-            wrapped.len() + usize::from(d.gauge.is_some()) + usize::from(d.input.is_some());
+        let text_lines = wrapped.len()
+            + usize::from(d.gauge.is_some())
+            + usize::from(d.input.is_some())
+            + 2 * d.fields.len();
         let body = text_lines + 2;
         let height = (body as u16 + 2).min(area.height);
         let rect = Rect::new(
@@ -374,7 +376,14 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
         lines.push(gauge_line(g, w, t));
     }
     if let Some(input) = &d.input {
-        lines.push(input_line(input, w, t));
+        lines.push(input_line(input, w, t, true));
+    }
+    for (i, f) in d.fields.iter().enumerate() {
+        lines.push(Line::from(Span::styled(
+            format!(" {}", fit(&f.label, w)),
+            Style::default().fg(t.muted),
+        )));
+        lines.push(input_line(&f.input, w, t, d.focused_field() == Some(i)));
     }
     lines.push(Line::default());
     lines.push(buttons_line(d, usize::from(inner.width), t));
@@ -719,7 +728,12 @@ fn gauge_line(fraction: f64, width: usize, t: &Theme) -> Line<'static> {
     ])
 }
 
-fn input_line(input: &crate::dialog::TextInput, width: usize, t: &Theme) -> Line<'static> {
+fn input_line(
+    input: &crate::dialog::TextInput,
+    width: usize,
+    t: &Theme,
+    focused: bool,
+) -> Line<'static> {
     let field = Style::default().fg(t.fg).bg(t.border);
     let chars: Vec<char> = input.text().chars().collect();
     let cursor = input.cursor();
@@ -739,7 +753,14 @@ fn input_line(input: &crate::dialog::TextInput, width: usize, t: &Theme) -> Line
     Line::from(vec![
         Span::raw(" "),
         Span::styled(before, field),
-        Span::styled(at, field.add_modifier(Modifier::REVERSED)),
+        Span::styled(
+            at,
+            if focused {
+                field.add_modifier(Modifier::REVERSED)
+            } else {
+                field
+            },
+        ),
         Span::styled(fit(&after, rest), field),
     ])
 }
@@ -753,7 +774,7 @@ fn buttons_line(d: &Dialog, width: usize, t: &Theme) -> Line<'static> {
         if i > 0 {
             spans.push(Span::raw("  "));
         }
-        let style = if i == d.selected {
+        let style = if d.button_focused(i) {
             Style::default()
                 .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
                 .bg(t.accent)
@@ -763,7 +784,7 @@ fn buttons_line(d: &Dialog, width: usize, t: &Theme) -> Line<'static> {
         };
         spans.push(Span::styled("[ ", style));
         // Underline the hotkey in a dialog without input.
-        let hot = if d.input.is_none() {
+        let hot = if d.input.is_none() && d.fields.is_empty() {
             b.label
                 .char_indices()
                 .find(|(_, c)| c.to_ascii_lowercase() == b.hotkey)
@@ -1034,7 +1055,7 @@ fn draw_command_line(frame: &mut Frame, rect: Rect, app: &App) {
     let prompt = format!("{}$ ", fit_left(&dir, (width / 3).max(4)));
     let mut spans = vec![Span::styled(prompt.clone(), base_style(t).fg(t.muted))];
     let rest = width.saturating_sub(prompt.width());
-    let field = input_line(&app.command, rest.saturating_sub(1), t).spans;
+    let field = input_line(&app.command, rest.saturating_sub(1), t, true).spans;
     // The input line starts with a space and has a field color. The
     // command line uses the base color.
     spans.extend(field.into_iter().skip(1).map(|s| {
@@ -1568,6 +1589,32 @@ mod tests {
         assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
         assert_eq!(wrap("", 4), [""]);
         assert_eq!(wrap("  ab cd", 5), ["  ab", "  cd"]);
+    }
+
+    #[test]
+    fn form_layout_has_room_for_fields_and_buttons() {
+        use crate::dialog::{Button, Field, Purpose};
+        let d = Dialog::form(
+            "Find",
+            vec![],
+            vec![Field::new("Name", "*"), Field::new("Text", "")],
+            &[
+                Button {
+                    label: "Find",
+                    hotkey: 'f',
+                },
+                Button {
+                    label: "Cancel",
+                    hotkey: 'c',
+                },
+            ],
+            Purpose::Notice,
+        );
+        let l = DialogLayout::new(Rect::new(0, 0, 80, 24), &d);
+        // The border, two lines for each field, one empty line, the buttons.
+        assert_eq!(l.rect.height, 2 + 4 + 2);
+        assert_eq!(l.button_at(l.buttons[0].x, l.buttons[0].y), Some(0));
+        assert!(l.buttons[1].y < l.rect.bottom());
     }
 
     #[test]

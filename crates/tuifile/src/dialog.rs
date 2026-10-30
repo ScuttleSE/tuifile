@@ -216,6 +216,25 @@ impl TextInput {
     }
 }
 
+/// A labeled input line of a form dialog.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Field {
+    /// The text above the input line.
+    pub label: String,
+    /// The input line.
+    pub input: TextInput,
+}
+
+impl Field {
+    /// Make a field with a label and a start text.
+    pub fn new(label: impl Into<String>, text: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            input: TextInput::new(text),
+        }
+    }
+}
+
 /// How important a dialog is. It sets the color of the border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tone {
@@ -236,6 +255,11 @@ pub struct Dialog {
     pub lines: Vec<String>,
     /// The input line, if the dialog has one.
     pub input: Option<TextInput>,
+    /// The fields of a form dialog. A form has no `input`. The keyboard
+    /// focus moves through the fields and then through the buttons.
+    pub fields: Vec<Field>,
+    /// The index of the focus in a form: the fields first, then the buttons.
+    pub focus: usize,
     /// The buttons.
     pub buttons: Vec<Button>,
     /// The index of the selected button.
@@ -272,6 +296,8 @@ impl Dialog {
             title: title.into(),
             lines,
             input: None,
+            fields: Vec::new(),
+            focus: 0,
             buttons: buttons.to_vec(),
             selected: 0,
             tone,
@@ -291,12 +317,117 @@ impl Dialog {
             title: title.into(),
             lines: vec![prompt.into()],
             input: Some(TextInput::new(text)),
+            fields: Vec::new(),
+            focus: 0,
             buttons: OK_CANCEL.to_vec(),
             selected: 0,
             tone: Tone::Normal,
             gauge: None,
             purpose,
         }
+    }
+
+    /// Make a form dialog with labeled fields. The focus starts in the
+    /// first field. Enter in a field pushes the first button.
+    pub fn form(
+        title: impl Into<String>,
+        lines: Vec<String>,
+        fields: Vec<Field>,
+        buttons: &[Button],
+        purpose: Purpose,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            lines,
+            input: None,
+            fields,
+            focus: 0,
+            buttons: buttons.to_vec(),
+            selected: 0,
+            tone: Tone::Normal,
+            gauge: None,
+            purpose,
+        }
+    }
+
+    /// The text of a field of a form. An unknown index gives "".
+    pub fn field_text(&self, index: usize) -> &str {
+        self.fields.get(index).map_or("", |f| f.input.text())
+    }
+
+    /// The index of the field that has the focus, if a field has it.
+    pub fn focused_field(&self) -> Option<usize> {
+        (self.focus < self.fields.len()).then_some(self.focus)
+    }
+
+    /// True when the button with this index shows the focus.
+    pub fn button_focused(&self, index: usize) -> bool {
+        index == self.selected && (self.fields.is_empty() || self.focused_field().is_none())
+    }
+
+    fn handle_form(&mut self, action: DialogAction) -> Outcome {
+        let nf = self.fields.len();
+        let ring = nf + self.buttons.len();
+        let field = self.focused_field();
+        match action {
+            DialogAction::Confirm => {
+                return Outcome::Pushed(if field.is_some() { 0 } else { self.selected });
+            }
+            DialogAction::Cancel => return Outcome::Cancelled,
+            DialogAction::NextButton | DialogAction::PrevButton => {
+                self.focus = if action == DialogAction::NextButton {
+                    (self.focus + 1) % ring
+                } else {
+                    (self.focus + ring - 1) % ring
+                };
+                if self.focus >= nf {
+                    self.selected = self.focus - nf;
+                }
+            }
+            DialogAction::Left | DialogAction::Right => {
+                let d = if action == DialogAction::Left { -1 } else { 1 };
+                match field {
+                    Some(i) => self.fields[i].input.move_cursor(d),
+                    None => {
+                        let n = self.buttons.len();
+                        self.selected = (self.selected + n).saturating_add_signed(d) % n;
+                        self.focus = nf + self.selected;
+                    }
+                }
+            }
+            DialogAction::Home | DialogAction::End => {
+                if let Some(i) = field {
+                    self.fields[i].input.home_end(action == DialogAction::End);
+                }
+            }
+            DialogAction::Backspace => {
+                if let Some(i) = field {
+                    self.fields[i].input.backspace();
+                }
+            }
+            DialogAction::Delete => {
+                if let Some(i) = field {
+                    self.fields[i].input.delete();
+                }
+            }
+            DialogAction::Push(k) if k < self.buttons.len() => {
+                self.selected = k;
+                self.focus = nf + k;
+                return Outcome::Pushed(k);
+            }
+            DialogAction::Push(_) => {}
+            DialogAction::Char(c) => match field {
+                Some(i) => self.fields[i].input.insert(c),
+                None => {
+                    let lower = c.to_ascii_lowercase();
+                    if let Some(k) = self.buttons.iter().position(|b| b.hotkey == lower) {
+                        self.selected = k;
+                        return Outcome::Pushed(k);
+                    }
+                }
+            },
+        }
+        Outcome::Open
     }
 
     /// The text of the input line. A dialog without input gives "".
@@ -306,6 +437,9 @@ impl Dialog {
 
     /// Change the state for a dialog action.
     pub fn handle(&mut self, action: DialogAction) -> Outcome {
+        if !self.fields.is_empty() {
+            return self.handle_form(action);
+        }
         let n = self.buttons.len().max(1);
         match action {
             DialogAction::Confirm => return Outcome::Pushed(self.selected),
@@ -419,6 +553,50 @@ mod tests {
         assert_eq!(d.selected, 0);
         assert_eq!(d.handle(DialogAction::Char('S')), Outcome::Pushed(2));
         assert_eq!(d.handle(DialogAction::Char('z')), Outcome::Open);
+        assert_eq!(d.handle(DialogAction::Cancel), Outcome::Cancelled);
+    }
+
+    fn find_form() -> Dialog {
+        Dialog::form(
+            "Find",
+            vec![],
+            vec![Field::new("Name", "*"), Field::new("Text", "")],
+            &[Button::new("Find", 'f'), Button::new("Cancel", 'c')],
+            Purpose::Notice,
+        )
+    }
+
+    #[test]
+    fn form_moves_focus_through_fields_and_buttons() {
+        let mut d = find_form();
+        assert_eq!(d.focused_field(), Some(0));
+        d.handle(DialogAction::NextButton);
+        assert_eq!(d.focused_field(), Some(1));
+        d.handle(DialogAction::Char('c'));
+        assert_eq!(d.field_text(1), "c");
+        assert_eq!(d.field_text(0), "*");
+        d.handle(DialogAction::NextButton);
+        assert_eq!(d.focused_field(), None);
+        assert!(d.button_focused(0));
+        // A letter on a button pushes the hotkey.
+        assert_eq!(d.handle(DialogAction::Char('c')), Outcome::Pushed(1));
+        d.handle(DialogAction::NextButton);
+        assert!(d.button_focused(1));
+        d.handle(DialogAction::NextButton);
+        assert_eq!(d.focused_field(), Some(0));
+        d.handle(DialogAction::PrevButton);
+        assert!(d.button_focused(1));
+        assert_eq!(d.handle(DialogAction::Confirm), Outcome::Pushed(1));
+    }
+
+    #[test]
+    fn form_enter_in_a_field_pushes_the_first_button() {
+        let mut d = find_form();
+        d.handle(DialogAction::Backspace);
+        assert_eq!(d.field_text(0), "");
+        assert_eq!(d.handle(DialogAction::Confirm), Outcome::Pushed(0));
+        assert_eq!(d.handle(DialogAction::Push(1)), Outcome::Pushed(1));
+        assert!(d.button_focused(1));
         assert_eq!(d.handle(DialogAction::Cancel), Outcome::Cancelled);
     }
 
