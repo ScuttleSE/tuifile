@@ -33,7 +33,7 @@ Stop and write a handoff when one of these conditions is true:
   a long search for a bug.
 
 Write the handoff in `docs/handoff/NNNN-<name>.md`. Use the next number.
-Use `docs/handoff/TEMPLATE.md`. Include these items:
+Use `docs/handoff/TEMPLATE.md`. Include this data:
 
 - The goal of the step.
 - The commits of the step.
@@ -70,6 +70,21 @@ Give searches and large reads to a subagent. Keep only its summary.
   a comment tells why the operation cannot fail.
 - Send logs to a file with `tracing`. Do not write to stdout or stderr
   while the TUI is active.
+
+## Speed and integrity
+
+The program must be fast and smooth. A file operation must never cause a
+loss of data. Integrity is more important than speed.
+
+- Obey the targets and rules in "Speed and response" in
+  `docs/PLAN.md`. Do not make a benchmark slower by more than 10
+  percent.
+- Obey all rules in "Integrity of files" in `docs/PLAN.md`. Write each
+  file to a temporary file first. Rename it only after `fsync`.
+- Do not remove a source file before the copy is complete.
+- Write a test for each integrity rule that a change touches.
+- Ask the Opus model to review each change to the job queue and to the
+  copy and move code.
 
 ## Checks
 

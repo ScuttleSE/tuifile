@@ -11,7 +11,7 @@ use". The tool `doclint` finds these words.
 | **panel** | One of the two file lists in the main window. Each panel has one or more tabs. | "pane" |
 | **active panel** | The panel that gets the keys. The other panel is the inactive panel. | "focused pane" |
 | **tab** | One directory view in a panel. A tab has a VFS, a path, a cursor, marks and a sort order. | |
-| **entry** | One item in a directory: a file, a directory, a link or a special file. | "item", "node" |
+| **entry** | One element of a directory: a file, a directory, a link or a special file. | "item", "node" |
 | **cursor** | The highlighted entry in a tab. Commands use the cursor when no entries have a mark. | |
 | **mark** | A selection of an entry for a command, for example a copy. The user sets a mark with Insert or Space. | |
 | **marked entries** | All entries in a tab that have a mark. | |
@@ -22,7 +22,7 @@ use". The tool `doclint` finds these words.
 | **action** | One operation that the user can start, for example `Copy`. A key, a menu or the command palette starts an action. | |
 | **keymap** | The table that gives an action for each key. | "key bindings" |
 | **command palette** | A dialog that lists all actions. The user finds an action by name. | |
-| **job** | A file operation that runs in the background, for example a copy or an extraction. | "task" |
+| **job** | A file operation that runs in the background, for example a copy or an extraction. | |
 | **job queue** | The part of the program that runs the jobs and sends progress data to the TUI. | |
 | **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
 | **trash** | The trash directory of the desktop (freedesktop.org standard). Delete moves entries to the trash. | "recycle bin" |

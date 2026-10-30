@@ -56,6 +56,71 @@ Wayland window.
 4. The drawing code does not change the state.
 5. A `notify` watcher reads a directory again when its content changes.
 
+## Speed and response
+
+The program must be fast and must respond immediately. Use these
+targets:
+
+| Subject | Target |
+|---|---|
+| Start to first frame | Less than 50 ms on a local directory. |
+| Key to frame | Less than 16 ms. |
+| Directory with 100,000 entries | The first entries show in less than 100 ms. Scroll and sort do not stop the TUI. |
+| Memory for each entry | Less than 200 bytes, without the name. |
+
+Rules:
+
+1. Draw a frame only when the state changes. Do not draw on a fixed
+   timer when no change occurs.
+2. Read directories in a background task. Send the entries in batches.
+   Show the first batch immediately.
+3. Sort and filter with a cache of keys. Do not sort the full list
+   again for each change of the cursor.
+4. Draw only the visible lines of a list.
+5. Keep the entries compact. Do not keep a copy of a full path in each
+   entry.
+6. Show a progress indicator when an operation takes more than 200 ms.
+7. Use `criterion` benchmarks for the directory read, the sort and the
+   frame draw. A change must not make a benchmark slower by more than
+   10 percent.
+
+The TUI must look smooth: no flicker, no jumps of the cursor, no
+partial frames. The dialogs have the same layout and the same keys.
+
+## Integrity of files
+
+A copy or a move must never cause a loss of data. This rule is more
+important than speed.
+
+1. Write each target file to a temporary file in the target directory.
+   Use the name `.tuifile-<random>.part`.
+2. When the write is complete, call `fsync` on the file. Then rename the
+   file to its final name. Then call `fsync` on the directory.
+3. Do not remove or overwrite an existing file before the new file is
+   complete. An overwrite after a conflict also uses rule 1 and rule 2.
+4. A move in one file system uses `rename`. A move to a different file
+   system is a copy, then a check, then the removal of the source. Remove
+   the source only after the copy of all of its content is complete.
+5. Use the fast kernel functions when they are available: `FICLONE`
+   (reflink), then `copy_file_range`. If they fail, use a normal copy
+   with a large buffer.
+6. Keep the metadata: permissions, owner when possible, modification
+   time, extended attributes and ACLs. Copy a symbolic link as a link.
+   Do not follow it.
+7. Never follow a symbolic link when you delete a directory tree.
+8. Do not copy or move a directory into itself.
+9. When a job fails or the user stops it, remove the temporary files.
+   The source must not change.
+10. Check the free space before a large copy. Show an error if the
+    space is not sufficient.
+11. The user can enable a check of the content after the copy. The check
+    compares a BLAKE3 hash of the source and of the target.
+12. Show each error to the user. Do not ignore an error. The user can
+    select retry, skip, skip all or stop.
+
+Test these rules. Use tests that cause errors, for example a full disk,
+a file without read permission and a stop in the middle of a copy.
+
 ## Keymap
 
 The default keymap is the keymap of Double Commander.
@@ -125,7 +190,7 @@ The user can add themes as TOML files in `~/.config/tuifile/themes/`.
 | tar, tar.gz, tgz | `tar`, `flate2` (pure Rust backend) | yes | yes |
 | tar.bz2 | `tar`, `bzip2` (pure Rust backend) | yes | yes |
 | tar.xz, tar.lzma | `tar`, `lzma-rust2` or `lzma-rs` | yes | yes |
-| tar.zst | `tar`, `ruzstd` to read; external `zstd` to write | yes | external |
+| tar.zst | `tar`, `ruzstd` to read, external `zstd` to write | yes | external |
 | 7z | `sevenz-rust2` | yes | yes |
 | gz, bz2, xz (one file) | as above, shown as an archive with one entry | yes | yes |
 | rar | external `unrar` or `7z` | yes | no |
