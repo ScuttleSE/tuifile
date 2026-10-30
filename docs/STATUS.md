@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 9: search, multi-rename, compare, preview panel |
-| Latest handoff | `docs/handoff/0041-milestone-9-uat-09.md` |
+| Latest handoff | `docs/handoff/0042-uat-09-result-tab.md` |
 
 ## Milestones
 
@@ -29,13 +29,13 @@ Read the sections "Search", "Multi-rename", "Directory compare" and
 | Step | Content | State |
 |---|---|---|
 | 9.1 | `tuifile-core`: the module `find`. The walk, the name patterns, the text search, the stop flag and the batches. The fuzzy match with `nucleo-matcher`. Tests. | Complete |
-| 9.2 | `tuifile`: Alt+F7. The find dialog and the result window with the fuzzy filter. Enter goes to the result. F3 shows it. | Complete |
+| 9.2 | `tuifile`: Alt+F7. The find dialog and the result window with the fuzzy filter. Enter goes to the result. F3 shows it. UAT 09 replaced the window with a result tab. | Complete |
 | 9.3 | `tuifile`: Ctrl+S. The quick filter of the panel. | Complete |
 | 9.4 | `tuifile-core`: the multi-rename name patterns, the check of the new names and the rename job with the order and the temporary names. Integrity tests. Review by Opus. | Complete |
 | 9.5 | `tuifile`: Ctrl+M. The multi-rename dialog with the list of the new names. | Complete |
 | 9.6 | `tuifile-core` and `tuifile`: Shift+F2. The directory compare with time, size and content. | Complete |
 | 9.7 | `tuifile`: Alt+Q. The preview panel. The state file keeps its state. | Complete |
-| UAT 09 | The user tests the look and feel of milestone 9. `docs/uat/09-search-rename-compare.md`. | Next |
+| UAT 09 | The user tests the look and feel of milestone 9. `docs/uat/09-search-rename-compare.md`. Change 1 (result tab) is done. The user tests R1 to R11 again. | Next |
 
 ## Steps of milestone 8
 
@@ -158,4 +158,4 @@ to 2.6.
 | 06 | 6 | Approved |
 | 07 | 7 | Approved |
 | 08 | 8 | Approved |
-| 09 | 9 | Open |
+| 09 | 9 | Changes necessary |
