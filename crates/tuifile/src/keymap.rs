@@ -176,6 +176,9 @@ impl Keymap {
             (KeyCode::Tab, ctrl | shift, Action::PrevTab),
             (KeyCode::PageDown, ctrl, Action::NextTab),
             (KeyCode::PageUp, ctrl, Action::PrevTab),
+            (KeyCode::Char('u'), ctrl, Action::SwapPanels),
+            (KeyCode::Left, ctrl, Action::OpenInOther),
+            (KeyCode::Right, ctrl, Action::OpenInOther),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);

@@ -26,7 +26,7 @@ use crate::{
     menu::{MenuAction, MenuLayout, MenuOutcome, ThemeMenu},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
-    panel::{LoadFail, Panel, PanelId, Tab},
+    panel::{LoadFail, Panel, PanelId, Row, Tab},
     state::{SavedState, Side, StartPlan},
     theme::Theme,
     ui,
@@ -466,8 +466,11 @@ impl App {
     }
 
     fn navigate(&mut self, target: Option<(Location, Option<OsString>)>) {
+        self.navigate_panel(self.active, target);
+    }
+
+    fn navigate_panel(&mut self, id: PanelId, target: Option<(Location, Option<OsString>)>) {
         if let Some((location, select)) = target {
-            let id = self.active;
             let generation = self.panels[id].tab_mut().begin_navigate(location, select);
             self.spawn_read(id, generation);
         }
@@ -649,6 +652,15 @@ impl App {
                 if self.panels[id].cycle_tab(delta) {
                     self.refresh_tab(id);
                 }
+            }
+            Action::SwapPanels => self.panels.swap(0, 1),
+            Action::OpenInOther => {
+                let tab = self.panels[id].tab();
+                let location = match tab.row(tab.cursor()) {
+                    Some(Row::Entry(e)) if e.is_dir_like() => tab.location().join(e.name()),
+                    _ => tab.location().clone(),
+                };
+                self.navigate_panel(1 - id, Some((location, None)));
             }
             Action::Dialog(_) => {}
         }
@@ -2092,6 +2104,32 @@ mod tests {
         app.handle_input(ctrl(KeyCode::Char('w')));
         assert_eq!(app.panels[0].tabs().len(), 1);
         assert!(app.status_message.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn swap_panels_and_open_in_other() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let ctrl = |c| Input::Key(KeyEvent::new(c, KeyModifiers::CONTROL));
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        std::fs::write(dir.path().join("f"), b"").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "sub");
+        app.handle_input(ctrl(KeyCode::Right));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[1].tab().location().path, dir.path().join("sub"));
+        assert_eq!(app.active, 0);
+        app.handle_input(ctrl(KeyCode::Char('u')));
+        assert_eq!(app.panels[0].tab().location().path, dir.path().join("sub"));
+        assert_eq!(app.panels[1].tab().location().path, dir.path());
+        assert_eq!(app.active, 0);
+        app.handle_input(key(KeyCode::Tab));
+        put_cursor_on(&mut app, "f");
+        app.handle_input(ctrl(KeyCode::Left));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tab().location().path, dir.path());
     }
 
     #[tokio::test(flavor = "multi_thread")]

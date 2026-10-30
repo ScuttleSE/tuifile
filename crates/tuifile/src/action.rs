@@ -138,10 +138,15 @@ pub enum Action {
     NextTab,
     /// Go to the previous tab.
     PrevTab,
+    /// Swap the left and the right panel.
+    SwapPanels,
+    /// Open the cursor directory in the other panel. On a file, open the
+    /// directory of the active panel.
+    OpenInOther,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 35] = [
+const NAMED: [(&str, Action); 37] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -177,6 +182,8 @@ const NAMED: [(&str, Action); 35] = [
     ("close_tab", Action::CloseTab),
     ("next_tab", Action::NextTab),
     ("prev_tab", Action::PrevTab),
+    ("swap_panels", Action::SwapPanels),
+    ("open_in_other", Action::OpenInOther),
 ];
 
 impl Action {

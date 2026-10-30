@@ -161,8 +161,8 @@ The default keymap is the keymap of Double Commander.
 | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next tab. Go to the previous tab. |
 | Ctrl+Page Down / Ctrl+Page Up | Go to the next tab. Go to the previous tab. Many terminals do not send Ctrl+Tab. |
 | Ctrl+D | Open the hotlist. |
-| Ctrl+U | Swap the panels. |
-| Ctrl+Left / Ctrl+Right | Open the cursor directory in the other panel. |
+| Ctrl+U | Swap the panels. The active side does not change. |
+| Ctrl+Left / Ctrl+Right | Open the cursor directory in the other panel. On a file or on `..`, open the directory of the active panel. |
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
 | Alt+T | Open the theme menu. |
 | Other text keys | Write in the command line. |
@@ -191,7 +191,7 @@ cursor_end open parent switch_panel toggle_hidden sort_by_name
 sort_by_extension sort_by_size sort_by_time refresh toggle_mark
 invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
-new_tab close_tab next_tab prev_tab
+new_tab close_tab next_tab prev_tab swap_panels open_in_other
 ```
 
 Example:
