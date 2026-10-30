@@ -28,11 +28,11 @@ Do each test. Write OK or a note in the column "Result".
 
 | No. | Do this | Expected result | Result |
 |---|---|---|---|
-| 1 | Start the program. | The program shows two panels immediately. Both panels show `/tmp/tuifile-uat`. The left panel is the active panel. Its border has the accent color (green). | |
-| 2 | Look at the panels. | Each panel has a header row: Name, Ext, Size, Date. "Name↑" has an arrow. The first row is `..`. Directories come first, in natural order. | |
-| 3 | Look at the two bottom lines. | The status bar shows the cursor entry and the totals of the panel. The function key bar shows `1 Help` to `10 Exit`. Only `Exit` has a bright label. | |
-| 4 | Push Down, Up, Page Down, Page Up, Home and End. | The cursor moves immediately. The cursor does not jump. The list scrolls without flicker. | |
-| 5 | Push Tab two times. | The active panel changes each time. The inactive panel has a dim border and a dim cursor. | |
+| 1 | Start the program. | The program shows two panels immediately. Both panels show `/tmp/tuifile-uat`. The left panel is the active panel. Its border has the accent color (green). | `474aab6` |
+| 2 | Look at the panels. | Each panel has a header row: Name, Ext, Size, Date. "Name↑" has an arrow. The first row is `..`. Directories come first, in natural order. | `2ffd962` |
+| 3 | Look at the two bottom lines. | The status bar shows the cursor entry and the totals of the panel. The function key bar shows `1 Help` to `10 Exit`. Only `Exit` has a bright label. | `bd1206b` |
+| 4 | Push Down, Up, Page Down, Page Up, Home and End. | The cursor moves immediately. The cursor does not jump. The list scrolls without flicker. | `dbd500c` |
+| 5 | Push Tab two times. | The active panel changes each time. The inactive panel has a dim border and a dim cursor. | `29f0ef8` |
 | 6 | Open `natural` with Enter. | The order is `file1.txt`, `file2.txt`, `file02.txt`, `File3.txt`, `file10.txt`, `file100.txt`. | |
 | 7 | Push Backspace. | The panel shows the parent directory. The cursor is on `natural`. | |
 | 8 | Open `..` with Enter. | The panel shows `/tmp`. The cursor is on `tuifile-uat`. Open `tuifile-uat` again. | |
