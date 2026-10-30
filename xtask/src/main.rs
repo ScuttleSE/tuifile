@@ -4,6 +4,7 @@
 
 mod demo;
 mod demo8;
+mod demo9;
 mod doclint;
 mod text;
 

@@ -271,6 +271,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
 
     let archives = make_archives(root, &mut put)?;
     let viewer2 = crate::demo8::make(root)?;
+    let search = crate::demo9::make(root)?;
 
     println!("Demo directory: {}", root.display());
     println!("Archives: {archives}");
@@ -278,7 +279,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     println!("Fifo: {}", if fifo { "yes" } else { "skipped" });
     println!("No access: noaccess/secret.txt, noaccess-dir/, ops/errors/unreadable.txt");
     println!("Size of ops/big.bin: {big_mib} MiB");
-    for line in viewer2 {
+    for line in viewer2.into_iter().chain(search) {
         println!("{line}");
     }
     Ok(())
@@ -428,6 +429,11 @@ mod tests {
         );
         assert!(root.join(MARKER).is_file());
         assert!(root.join("viewer2/sample.pdf").is_file());
+        assert!(root.join("compare/left/same.txt").is_file());
+        assert!(root.join("compare/right/mixed").is_dir());
+        assert!(root.join("rename/IMG_0001.JPG").is_file());
+        assert!(root.join("find/.hidden/secret.txt").is_file());
+        assert!(fs::metadata(root.join("find/big/large.log")).unwrap().len() > 1 << 20);
         assert!(
             fs::metadata(root.join("viewer2/large-40mb.txt"))
                 .unwrap()
