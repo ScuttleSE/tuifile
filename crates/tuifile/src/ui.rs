@@ -22,6 +22,7 @@ use crate::{
     multi_rename::{self as mr, MultiRename},
     ops::Running,
     panel::{Panel, Row},
+    preview::{Body, Preview},
     theme::Theme,
     viewer::{Content, HEX_WIDTH, ViewMode, Viewer, wrap_cells},
 };
@@ -141,7 +142,11 @@ pub fn draw(frame: &mut Frame, app: &App) {
         return;
     };
     for (id, rect) in areas.panels.into_iter().enumerate() {
-        draw_panel(frame, rect, &app.panels[id], id == app.active, t);
+        if app.preview.on && id != app.active {
+            draw_preview(frame, rect, &app.preview, t);
+        } else {
+            draw_panel(frame, rect, &app.panels[id], id == app.active, t);
+        }
     }
     draw_status(frame, areas.status, app);
     draw_command_line(frame, areas.command, app);
@@ -1709,6 +1714,79 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Th
             Some(row_line(row, width, t, cursor_style, tab.is_marked(i)))
         })
         .collect();
+    frame.render_widget(Paragraph::new(lines), body);
+}
+
+/// The number of lines above the body of the preview: the name, the
+/// size, the time and the permissions.
+const PREVIEW_HEADER: u16 = 4;
+
+/// Draw the preview panel. It has the border of an inactive panel.
+fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, t: &Theme) {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.panel_inactive))
+        .title(Span::styled(" Preview ", Style::default().fg(t.muted)))
+        .style(base_style(t));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    let Some(e) = &p.entry else {
+        return;
+    };
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+    let [header, body] =
+        Layout::vertical([Constraint::Length(PREVIEW_HEADER), Constraint::Min(0)]).areas(inner);
+    let width = usize::from(inner.width);
+    let base = base_style(t);
+    let field = |label: &str, value: String| {
+        Line::from(vec![
+            Span::styled(format!("{label:<6}"), base.fg(t.muted)),
+            Span::styled(truncate(&value, width.saturating_sub(6)), base),
+        ])
+    };
+    let size = if e.is_dir_like() {
+        "<DIR>".to_string()
+    } else {
+        group_thousands(e.size())
+    };
+    let lines = vec![
+        Line::from(Span::styled(
+            truncate(&e.name().to_string_lossy(), width),
+            entry_style(e, t),
+        )),
+        field("Size", size),
+        field("Time", date_text(e)),
+        field("Mode", mode_string(e.mode())),
+    ];
+    frame.render_widget(Paragraph::new(lines), header);
+    if body.width == 0 || body.height == 0 {
+        return;
+    }
+    let lines = match &p.body {
+        Body::Empty => return,
+        Body::Error(text) => vec![Line::from(Span::styled(
+            truncate(text, width),
+            base.fg(t.crit),
+        ))],
+        Body::File(v) => match (&v.content, v.mode) {
+            (Some(c), ViewMode::Text) => text_lines(v, c, body, t),
+            (Some(c), ViewMode::Hex) => hex_lines(v, c, body, t),
+            (None, _) => return,
+        },
+        Body::Dir(list) => list
+            .iter()
+            .skip(p.top)
+            .take(usize::from(body.height))
+            .map(|e| {
+                Line::from(Span::styled(
+                    truncate(&e.name().to_string_lossy(), width),
+                    entry_style(e, t),
+                ))
+            })
+            .collect(),
+    };
     frame.render_widget(Paragraph::new(lines), body);
 }
 

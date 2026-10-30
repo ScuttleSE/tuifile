@@ -289,6 +289,13 @@ mod tests {
     }
 
     #[test]
+    fn alt_q_keeps_the_alt_modifier() {
+        let e = key_event(&press(Key::Q, Modifiers::ALT)).unwrap();
+        assert_eq!(e.code, KeyCode::Char('q'));
+        assert_eq!(e.modifiers, KeyModifiers::ALT);
+    }
+
+    #[test]
     fn shift_tab_is_backtab() {
         let shift = Modifiers::SHIFT;
         let e = key_event(&press(Key::Tab, shift)).unwrap();

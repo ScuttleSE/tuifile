@@ -104,6 +104,8 @@ pub struct SavedState {
     pub right_tab: usize,
     /// The directories of the hotlist.
     pub hotlist: Vec<PathBuf>,
+    /// True when the preview panel is on.
+    pub preview_panel: bool,
 }
 
 /// What the program needs at the start: the directories and the settings.
@@ -128,6 +130,8 @@ pub struct StartPlan {
     pub tab_index: [usize; 2],
     /// The directories of the hotlist.
     pub hotlist: Vec<PathBuf>,
+    /// True when the preview panel is on.
+    pub preview_panel: bool,
 }
 
 /// The directory of the state file and of the log file.
@@ -247,6 +251,7 @@ pub fn plan_start(
         tabs,
         tab_index: [saved.left_tab, saved.right_tab],
         hotlist: saved.hotlist.clone(),
+        preview_panel: saved.preview_panel,
     }
 }
 
@@ -272,6 +277,7 @@ mod tests {
             right_tabs: Vec::new(),
             right_tab: 0,
             hotlist: vec!["/srv".into()],
+            preview_panel: true,
         }
     }
 
@@ -291,7 +297,26 @@ mod tests {
         assert_eq!(s.right, None);
         assert_eq!(s.active, Side::Left);
         assert!(!s.show_hidden);
+        assert!(!s.preview_panel);
         assert!(toml::from_str::<SavedState>("active = \"up\"").is_err());
+    }
+
+    #[test]
+    fn old_state_file_has_no_preview_panel() {
+        let old = "left = \"/x\"\nactive = \"right\"\nhotlist = [\"/h\"]\n";
+        let s: SavedState = toml::from_str(old).unwrap();
+        assert!(!s.preview_panel);
+        assert_eq!(s.hotlist.len(), 1);
+        let text = toml::to_string_pretty(&sample()).unwrap();
+        assert!(text.contains("preview_panel = true"), "{text}");
+    }
+
+    #[test]
+    fn plan_keeps_the_preview_panel() {
+        let plan = plan_start(Some(&sample()), None, Path::new("/cwd"), dirs(&[]));
+        assert!(plan.preview_panel);
+        let plan = plan_start(None, None, Path::new("/cwd"), dirs(&[]));
+        assert!(!plan.preview_panel);
     }
 
     #[test]

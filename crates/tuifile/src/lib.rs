@@ -15,6 +15,7 @@ pub mod mouse;
 pub mod multi_rename;
 pub mod ops;
 pub mod panel;
+pub mod preview;
 pub mod state;
 pub mod terminal;
 pub mod theme;

@@ -209,10 +209,14 @@ pub enum Action {
     MultiRenameDialog(RenameAction),
     /// Open the dialog that compares the directories of the two panels.
     Compare,
+    /// Show or hide the preview panel.
+    PreviewPanel,
+    /// Scroll the preview panel by a number of rows. A negative number scrolls up.
+    PreviewScroll(isize),
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 53] = [
+const NAMED: [(&str, Action); 54] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -266,6 +270,7 @@ const NAMED: [(&str, Action); 53] = [
     ("quick_filter", Action::QuickFilter),
     ("multi_rename", Action::MultiRename),
     ("compare", Action::Compare),
+    ("preview_panel", Action::PreviewPanel),
 ];
 
 impl Action {
@@ -299,5 +304,9 @@ mod tests {
         assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
         assert_eq!(Action::from_name("multi_rename"), Some(Action::MultiRename));
         assert_eq!(Action::from_name("compare"), Some(Action::Compare));
+        assert_eq!(
+            Action::from_name("preview_panel"),
+            Some(Action::PreviewPanel)
+        );
     }
 }

@@ -4,6 +4,7 @@ use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
     sync::{Arc, atomic::AtomicBool},
+    time::Duration,
 };
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyModifiers};
@@ -41,6 +42,7 @@ use crate::{
     multi_rename::{FOCUS_CANCEL, MultiRename, RenameAction},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId, Row, Tab},
+    preview::{self, Preview},
     state::{SavedState, Side, StartPlan},
     theme::Theme,
     ui,
@@ -87,6 +89,13 @@ pub enum AppEvent {
     },
     /// A message from a job of the job queue.
     Job(JobEvent),
+    /// The preview panel read its entry.
+    PreviewLoaded {
+        /// The number of the read. Older numbers are stale.
+        generation: u64,
+        /// The body of the preview.
+        body: preview::Body,
+    },
     /// The terminal viewer read its file.
     ViewLoaded {
         /// The number of the load.
@@ -448,6 +457,8 @@ pub struct App {
     pub external: Option<External>,
     /// The editor and terminal settings of the config.
     pub programs: Programs,
+    /// The preview panel. It replaces the inactive panel when it is on.
+    pub preview: Preview,
     /// The terminal viewer. It covers the panels when it is open.
     pub viewer: Option<Viewer>,
     viewer_keys: Keymap,
@@ -498,6 +509,7 @@ impl App {
             tabs: Default::default(),
             tab_index: [0; 2],
             hotlist: Vec::new(),
+            preview_panel: false,
         })
     }
 
@@ -560,6 +572,7 @@ impl App {
             command_keys: Keymap::command_line(),
             external: None,
             programs: Programs::default(),
+            preview: Preview::new(plan.preview_panel),
             viewer: None,
             viewer_keys: Keymap::viewer(),
             view_generation: 0,
@@ -607,6 +620,7 @@ impl App {
             right_tabs: tab_paths(r),
             right_tab: r.active_index(),
             hotlist: self.hotlist.clone(),
+            preview_panel: self.preview.on,
         }
     }
 
@@ -762,6 +776,11 @@ impl App {
             Action::Results(a) => self.handle_find_action(a),
             Action::MultiRename => self.open_multi_rename(),
             Action::Compare => self.open_compare(),
+            Action::PreviewPanel => {
+                self.preview.toggle();
+                self.sync_preview(Duration::ZERO);
+            }
+            Action::PreviewScroll(delta) => self.preview.scroll(delta),
             Action::MultiRenameDialog(a) => self.handle_multi_rename_action(a),
             Action::QuickFilter => self.panels[id].tab_mut().open_filter(),
             Action::Filter(a) => self.handle_filter_action(a, page),
@@ -2060,6 +2079,9 @@ impl App {
                     self.dirty = true;
                 }
             }
+            AppEvent::PreviewLoaded { generation, body } => {
+                self.preview.accept(generation, body);
+            }
             AppEvent::Notice { message } => self.status_message = Some(message),
             AppEvent::Pasted { result } => self.pasted(result),
             AppEvent::ViewerClosed { serial } => {
@@ -2076,6 +2098,7 @@ impl App {
             }
         }
         self.sync_follow();
+        self.sync_preview(preview::DEBOUNCE);
         self.update_watch();
         self.dispatch_sorts();
         self.fix_scroll();
@@ -2786,6 +2809,7 @@ impl App {
             }
         }
         self.sync_follow();
+        self.sync_preview(preview::DEBOUNCE);
     }
 
     /// The location of the cursor entry of the active panel. The row
@@ -2951,6 +2975,34 @@ impl App {
         }
     }
 
+    /// When the preview panel is on, show the cursor entry of the active
+    /// panel in it. A new entry starts a read in a background task after
+    /// `delay`. The task of an older entry stops.
+    fn sync_preview(&mut self, delay: Duration) {
+        if !self.preview.on || self.quit {
+            return;
+        }
+        let tab = self.panels[self.active].tab();
+        let entry = tab.cursor_entry();
+        let location = entry.map(|e| tab.location().join(e.name()));
+        let target = entry.zip(location.as_ref()).map(|(e, l)| (l, e));
+        let Some(generation) = self.preview.retarget(target) else {
+            return;
+        };
+        let (Some(location), Some(dir_like)) = (location, entry.map(Entry::is_dir_like)) else {
+            return;
+        };
+        let tx = self.tx.clone();
+        let handle = tokio::spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let body = preview::load(&location, dir_like, generation).await;
+            let _ = tx.send(AppEvent::PreviewLoaded { generation, body });
+        });
+        self.preview.set_task(handle.abort_handle());
+    }
+
     /// Show the cursor entry in the viewer and give it the keyboard focus.
     fn view_focused(&mut self) {
         let Some(location) = self.cursor_location() else {
@@ -3053,6 +3105,17 @@ impl App {
         let Some(areas) = ui::Areas::new(self.screen) else {
             return;
         };
+        if self.preview.on && areas.panels[1 - self.active].contains((m.col, m.row).into()) {
+            match m.kind {
+                MouseKind::WheelUp => self.handle_action(Action::PreviewScroll(-mouse::WHEEL_ROWS)),
+                MouseKind::WheelDown => {
+                    self.handle_action(Action::PreviewScroll(mouse::WHEEL_ROWS))
+                }
+                MouseKind::RightUp => self.mark_drag = None,
+                _ => {}
+            }
+            return;
+        }
         let double = m.kind == MouseKind::Left && self.clicks.click(m.col, m.row, now);
         let tabs = [self.panels[0].tab(), self.panels[1].tab()];
         let target = mouse::row_target(&areas, tabs, m);
@@ -4360,6 +4423,7 @@ mod tests {
             tabs: [vec!["/a".into(), "/b".into(), "/c".into()], Vec::new()],
             tab_index: [1, 0],
             hotlist: vec!["/h".into()],
+            preview_panel: true,
         };
         let (app, _rx) = App::from_plan(&plan);
         assert_eq!(app.active, 1);
@@ -4897,5 +4961,120 @@ mod tests {
         app.handle_app_event(ev);
         assert!(app.find.is_none());
         assert!(matches!(app.status_message, Some((_, Severity::Error))));
+    }
+
+    async fn wait_preview(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while matches!(app.preview.body, preview::Body::Empty) {
+            let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+                .await
+                .expect("preview event")
+                .expect("channel open");
+            app.handle_app_event(ev);
+        }
+    }
+
+    fn screen_text(app: &App) -> String {
+        let mut term = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, app)).expect("draw");
+        format!("{}", term.backend())
+    }
+
+    #[tokio::test]
+    async fn preview_panel_shows_the_cursor_entry() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"hello preview\nsecond").expect("write");
+        std::fs::create_dir(dir.path().join("sub")).expect("dir");
+        std::fs::write(dir.path().join("sub/inner.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        assert!(!screen_text(&app).contains("Preview"));
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(Input::Key(KeyEvent::new(
+            crossterm::event::KeyCode::Char('q'),
+            KeyModifiers::ALT,
+        )));
+        assert!(app.preview.on);
+        wait_preview(&mut app, &mut rx).await;
+        let text = screen_text(&app);
+        assert!(text.contains("Preview"), "{text}");
+        assert!(text.contains("hello preview"), "{text}");
+        assert!(text.contains("a.txt"), "{text}");
+        assert!(app.snapshot().preview_panel);
+        put_cursor_on(&mut app, "sub");
+        app.handle_input(Input::Key(KeyEvent::new(
+            crossterm::event::KeyCode::Null,
+            KeyModifiers::NONE,
+        )));
+        assert!(matches!(app.preview.body, preview::Body::Empty));
+        wait_preview(&mut app, &mut rx).await;
+        assert!(screen_text(&app).contains("inner.txt"));
+    }
+
+    #[tokio::test]
+    async fn preview_panel_moves_with_tab_and_keeps_the_hidden_panel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"hello").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_action(Action::PreviewPanel);
+        wait_preview(&mut app, &mut rx).await;
+        app.handle_action(Action::SwitchPanel);
+        assert_eq!(app.active, 1);
+        // The right panel is active now and the preview is on the left.
+        let target = app.panels[0].tab().location().clone();
+        assert_eq!(target.path, dir.path());
+        app.handle_action(Action::PreviewPanel);
+        assert!(!app.preview.on);
+        assert!(!app.snapshot().preview_panel);
+    }
+
+    #[tokio::test]
+    async fn mouse_on_the_preview_does_not_touch_the_hidden_panel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(n), b"x").expect("write");
+        }
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(120, 24);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::PreviewPanel);
+        let cursor = app.panels[1].tab().cursor();
+        let at = |kind, col, row| MouseInput { kind, col, row };
+        let now = std::time::Instant::now();
+        app.handle_mouse(at(MouseKind::Left, 100, 6), now);
+        app.handle_mouse(at(MouseKind::Right, 100, 6), now);
+        assert_eq!(app.active, 0);
+        assert_eq!(app.panels[1].tab().cursor(), cursor);
+        assert!(app.panels[1].tab().marked_entries().is_empty());
+        app.handle_mouse(at(MouseKind::WheelDown, 100, 6), now);
+        assert_eq!(app.panels[1].tab().scroll(), 0);
+    }
+
+    #[tokio::test]
+    async fn stale_preview_result_is_dropped() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a"), b"first").expect("write");
+        std::fs::write(dir.path().join("b"), b"second").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a");
+        app.handle_action(Action::PreviewPanel);
+        let old = app.preview.generation();
+        put_cursor_on(&mut app, "b");
+        app.sync_preview(Duration::ZERO);
+        assert_ne!(old, app.preview.generation());
+        app.handle_app_event(AppEvent::PreviewLoaded {
+            generation: old,
+            body: preview::Body::Error("old".into()),
+        });
+        assert!(matches!(app.preview.body, preview::Body::Empty));
+        wait_preview(&mut app, &mut rx).await;
+        let text = screen_text(&app);
+        assert!(text.contains("second") && !text.contains("first"), "{text}");
     }
 }
