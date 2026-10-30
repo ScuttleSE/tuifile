@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 8: the viewer, version 2 |
-| Latest handoff | `docs/handoff/0024-milestone-7-complete.md` |
+| Latest handoff | `docs/handoff/0025-milestone-7-approved.md` |
 
 ## Milestones
 

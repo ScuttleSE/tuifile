@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 7: the viewer, version 1 |
 | Commit | `b252fc3` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
