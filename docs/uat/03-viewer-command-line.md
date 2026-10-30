@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 3: mouse, terminal viewer, editor and command line |
 | Commit | `380fe38` |
-| Result | Changes necessary |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -69,7 +69,7 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-These decisions need your approval:
+The user approves these decisions:
 
 - In window mode, the command line cannot run interactive commands.
   The output shows in the terminal viewer after the command stops.
@@ -93,5 +93,5 @@ Do these tests again:
 
 | No. | Do this | Expected result | Result |
 |---|---|---|---|
-| 3a | Hold the right button on an entry without a mark. Move the mouse down over five entries. Release. Do it again from a marked entry. | The first drag marks all six entries. The second drag removes the marks. The cursor does not move. | |
+| 3a | Hold the right button on an entry without a mark. Move the mouse down over five entries. Release. Do it again from a marked entry. | The first drag marks all six entries. The second drag removes the marks. The cursor does not move. | OK |
 | 15a | Set `EDITOR=code`. In window mode and in terminal mode, push F4 on `docs/notes.txt`. | VS Code opens the file in the last window. The TUI does not flash. | OK |

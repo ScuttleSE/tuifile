@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 3: mouse, terminal viewer, editor and command line |
-| Latest handoff | `docs/handoff/0012-uat-03.md` |
+| Current milestone | 4: config, keymap changes, themes and theme menu |
+| Latest handoff | `docs/handoff/0013-milestone-3-complete.md` |
 
 ## Milestones
 
@@ -12,8 +12,14 @@
 | 0 | Complete |
 | 1 | Complete |
 | 2 | Complete |
-| 3 | UAT 03 |
-| 4 to 11 | Not started |
+| 3 | Complete |
+| 4 | Next |
+| 5 to 11 | Not started |
+
+## Steps of milestone 4
+
+The steps are not planned. The first session of milestone 4 writes the
+steps in this table.
 
 ## Steps of milestone 3
 
@@ -26,7 +32,7 @@ Read the section "Mouse" in `docs/PLAN.md` before steps 3.1 and 3.2.
 | 3.3 | `tuifile`: the terminal viewer (F3). Text and hex, wrap, search, scroll with keys and wheel. The file loads in a background task. | Complete |
 | 3.4 | `tuifile`: the editor (F4). Terminal mode stops the TUI and starts `$EDITOR`. Window mode starts `$EDITOR` in a terminal emulator. | Complete |
 | 3.5 | `tuifile`: the command line. Text keys write in it. Enter runs the command in the directory of the active panel. | Complete |
-| UAT 03 | The user tests the look and feel of milestone 3. `docs/uat/03-viewer-command-line.md`. | Next |
+| UAT 03 | The user tests the look and feel of milestone 3. `docs/uat/03-viewer-command-line.md`. | Approved |
 
 ## Steps of milestone 2
 
@@ -61,4 +67,4 @@ to 2.6.
 |---|---|---|
 | 01 | 1 | Approved |
 | 02 | 2 | Approved |
-| 03 | 3 | Open |
+| 03 | 3 | Approved |
