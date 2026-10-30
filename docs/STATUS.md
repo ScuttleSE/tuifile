@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 2: marks and file operations |
+| Current milestone | 3: terminal viewer, editor and command line |
 | Latest handoff | `docs/handoff/0006-file-operations.md` |
 
 ## Milestones
@@ -11,8 +11,15 @@
 |---|---|
 | 0 | Complete |
 | 1 | Complete |
-| 2 | In progress |
-| 3 to 10 | Not started |
+| 2 | Complete |
+| 3 | Next |
+| 4 to 10 | Not started |
+
+## Steps of milestone 3
+
+The steps are not planned. The first session of milestone 3 writes
+the steps in this table. Read the section "Mouse" in `docs/PLAN.md`.
+The user must decide where the mouse support goes.
 
 ## Steps of milestone 2
 
@@ -28,7 +35,7 @@ to 2.6.
 | 2.5 | `tuifile`: F5 copy and F6 move. A move in one file system uses `rename`. Other moves copy, check, then remove the source. The free space check. The BLAKE3 check. | Complete |
 | 2.6 | `tuifile`: F7 make directory, Shift+F6 rename, F8 trash, Shift+F8 delete. Delete does not follow links. | Complete |
 | 2.7 | `tuifile`: `+` and `-` mark and unmark with a pattern. The `notify` watcher reads a directory again after a change. | Complete |
-| UAT 02 | The user tests the look and feel of milestone 2. `docs/uat/02-file-operations.md`. | Next |
+| UAT 02 | The user tests the look and feel of milestone 2. `docs/uat/02-file-operations.md`. | Approved |
 
 ## Steps of milestone 1
 
@@ -46,4 +53,4 @@ to 2.6.
 | No. | Milestone | Result |
 |---|---|---|
 | 01 | 1 | Approved |
-| 02 | 2 | Open |
+| 02 | 2 | Approved |

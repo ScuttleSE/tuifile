@@ -164,6 +164,23 @@ The default keymap is the keymap of Double Commander.
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
 | Other text keys | Write in the command line. |
 
+## Mouse
+
+The user can operate the program with the mouse, as in Midnight
+Commander and Double Commander. The terminal mode and the window mode
+both support the mouse. Each mouse event goes through the keymap
+code as an action, as a key does.
+
+| Mouse event | Action |
+|---|---|
+| Click on an entry | Make the panel the active panel. Move the cursor to the entry. |
+| Double click on an entry | Open the entry. |
+| Right click on an entry | Set or remove the mark of the entry. |
+| Wheel | Scroll the list. |
+| Click on a column header | Sort by the column. A second click changes the direction. |
+| Click on the function key bar | Start the action of the key. |
+| Click on a dialog button | Push the button. |
+
 ## Themes
 
 The default theme is `phosphor`. These themes are built in:
