@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 2: marks and file operations |
-| Latest handoff | `docs/handoff/0005-marks.md` |
+| Latest handoff | `docs/handoff/0006-file-operations.md` |
 
 ## Milestones
 
@@ -22,13 +22,13 @@ to 2.6.
 | Step | Content | State |
 |---|---|---|
 | 2.1 | `tuifile`: marks. Insert, Space, `*` and Ctrl+A. The marked color. The marked entries in the status bar. | Complete |
-| 2.2 | `tuifile-core`: the copy engine for local files. Temporary file, `fsync`, rename, reflink, `copy_file_range`, metadata, links, the check for a directory into itself. Integrity tests. | Next |
-| 2.3 | `tuifile`: the job queue in the `ops` module. Jobs in tokio tasks, progress messages, stop, errors with retry, skip, skip all and stop. Review by Opus. | Not started |
-| 2.4 | `tuifile`: the dialogs. Confirm, input, progress and conflict. The same layout and keys for each dialog. | Not started |
-| 2.5 | `tuifile`: F5 copy and F6 move. A move in one file system uses `rename`. Other moves copy, check, then remove the source. The free space check. The BLAKE3 check. | Not started |
-| 2.6 | `tuifile`: F7 make directory, Shift+F6 rename, F8 trash, Shift+F8 delete. Delete does not follow links. | Not started |
-| 2.7 | `tuifile`: `+` and `-` mark and unmark with a pattern. The `notify` watcher reads a directory again after a change. | Not started |
-| UAT 02 | The user tests the look and feel of milestone 2. | Not started |
+| 2.2 | `tuifile-core`: the copy engine for local files. Temporary file, `fsync`, rename, reflink, `copy_file_range`, metadata, links, the check for a directory into itself. Integrity tests. | Complete |
+| 2.3 | `tuifile`: the job queue in the `ops` module. Jobs in tokio tasks, progress messages, stop, errors with retry, skip, skip all and stop. Review by Opus. | Complete |
+| 2.4 | `tuifile`: the dialogs. Confirm, input, progress and conflict. The same layout and keys for each dialog. | Complete |
+| 2.5 | `tuifile`: F5 copy and F6 move. A move in one file system uses `rename`. Other moves copy, check, then remove the source. The free space check. The BLAKE3 check. | Complete |
+| 2.6 | `tuifile`: F7 make directory, Shift+F6 rename, F8 trash, Shift+F8 delete. Delete does not follow links. | Complete |
+| 2.7 | `tuifile`: `+` and `-` mark and unmark with a pattern. The `notify` watcher reads a directory again after a change. | Complete |
+| UAT 02 | The user tests the look and feel of milestone 2. `docs/uat/02-file-operations.md`. | Next |
 
 ## Steps of milestone 1
 
@@ -46,3 +46,4 @@ to 2.6.
 | No. | Milestone | Result |
 |---|---|---|
 | 01 | 1 | Approved |
+| 02 | 2 | Open |

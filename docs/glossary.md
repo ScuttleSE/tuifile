@@ -25,6 +25,9 @@ use". The tool `doclint` finds these words.
 | **job** | A file operation that runs in the background, for example a copy or an extraction. | |
 | **job queue** | The part of the program that runs the jobs and sends progress data to the TUI. | |
 | **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
+| **temporary file** | A file with the name `.tuifile-<random>.part`. A job writes the data to it first. Then the job renames it to the final name. | |
+| **pattern** | A text with wildcards, for example `*.txt`, that selects names. A `;` separates patterns. | "mask" |
+| **progress dialog** | The dialog that shows the progress of the running job. | "progress bar window" |
 | **trash** | The trash directory of the desktop (freedesktop.org standard). Delete moves entries to the trash. | "recycle bin" |
 | **VFS** | Virtual file system. The interface that gives the same functions for local directories, archives and remote systems. | |
 | **location** | A VFS and a path together. Each path in the program is a location. | |

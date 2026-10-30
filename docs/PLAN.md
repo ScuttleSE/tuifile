@@ -96,7 +96,10 @@ important than speed.
 1. Write each target file to a temporary file in the target directory.
    Use the name `.tuifile-<random>.part`.
 2. When the write is complete, call `fsync` on the file. Then rename the
-   file to its final name. Then call `fsync` on the directory.
+   file to its final name. Then call `fsync` on the directory. A job
+   calls `fsync` on a directory one time, after the last file in it.
+   It calls `fsync` on each new directory up to the target directory
+   before it removes a source.
 3. Do not remove or overwrite an existing file before the new file is
    complete. An overwrite after a conflict also uses rule 1 and rule 2.
 4. A move in one file system uses `rename`. A move to a different file
@@ -118,6 +121,11 @@ important than speed.
     compares a BLAKE3 hash of the source and of the target.
 12. Show each error to the user. Do not ignore an error. The user can
     select retry, skip, skip all or stop.
+13. The move to the trash uses only `rename`. When the trash is on a
+    different file system, show an error. Do not copy to the trash.
+14. Never write to a link that another user can prepare. Before a
+    move to the trash, check that each trash directory belongs to the
+    user and is not a link.
 
 Test these rules. Use tests that cause errors, for example a full disk,
 a file without read permission and a stop in the middle of a copy.
@@ -139,9 +147,10 @@ The default keymap is the keymap of Double Commander.
 | Shift+F3 | Open the file in the viewer in focused mode. |
 | F4 | Edit the file with `$EDITOR`. |
 | F5 / F6 | Copy or move to the inactive panel. |
-| Shift+F6 | Rename the cursor entry. |
+| Shift+F6 / F2 | Rename the cursor entry. |
 | F7 | Make a directory. |
 | F8 / Shift+F8 | Move to the trash. Delete permanently. |
+| Delete / Shift+Delete | Move to the trash. Delete permanently. |
 | F9 | Start or stop follow mode of the viewer. |
 | F10 / Ctrl+Q | Quit. |
 | Alt+F5 | Pack the marked entries into an archive. |
