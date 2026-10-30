@@ -223,11 +223,6 @@ pub fn key_events(events: &[Event], modifiers: &Modifiers) -> Vec<KeyEvent> {
                         .map(|c| KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE)),
                 );
             }
-            // egui turns Ctrl+C, Ctrl+X and Ctrl+V into clipboard events.
-            // The keymap gets them as keys again.
-            Event::Copy => out.push(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
-            Event::Cut => out.push(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::CONTROL)),
-            Event::Paste(_) => out.push(KeyEvent::new(KeyCode::Char('v'), KeyModifiers::CONTROL)),
             other => out.extend(key_event(other)),
         }
     }
@@ -251,20 +246,6 @@ mod tests {
 
     const NONE: Modifiers = Modifiers::NONE;
     const CTRL: Modifiers = Modifiers::CTRL;
-
-    #[test]
-    fn clipboard_events_give_keys() {
-        let keys = key_events(&[Event::Copy, Event::Cut, Event::Paste("x".into())], &CTRL);
-        let codes: Vec<_> = keys.iter().map(|k| (k.code, k.modifiers)).collect();
-        assert_eq!(
-            codes,
-            [
-                (KeyCode::Char('c'), KeyModifiers::CONTROL),
-                (KeyCode::Char('x'), KeyModifiers::CONTROL),
-                (KeyCode::Char('v'), KeyModifiers::CONTROL),
-            ]
-        );
-    }
 
     #[test]
     fn named_keys() {

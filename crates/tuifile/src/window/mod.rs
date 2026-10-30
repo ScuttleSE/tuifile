@@ -114,6 +114,9 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
             .with_app_id("tuifile")
             .with_title("tuifile")
             .with_inner_size([1400.0, 900.0]),
+        // The keymap gets Ctrl+C, Ctrl+X and Ctrl+V as keys. egui does
+        // not read the clipboard.
+        clipboard_shortcuts: false,
         ..Default::default()
     };
     let result = eframe::run_native(
