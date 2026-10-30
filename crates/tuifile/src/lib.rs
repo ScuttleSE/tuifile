@@ -5,6 +5,7 @@
 pub mod action;
 pub mod app;
 pub mod dialog;
+pub mod external;
 pub mod keymap;
 pub mod mouse;
 pub mod ops;

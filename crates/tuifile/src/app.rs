@@ -19,6 +19,7 @@ use crate::{
         CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, Outcome,
         PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, Tone,
     },
+    external::{self, External},
     keymap::Keymap,
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
@@ -78,6 +79,11 @@ pub enum AppEvent {
         generation: u64,
         /// The content, or the text of the error.
         result: Result<Content, String>,
+    },
+    /// An external program stopped. The message goes to the status bar.
+    ExternalDone {
+        /// The message, if any.
+        message: Option<(String, Severity)>,
     },
     /// The directory of a panel changed on the disk.
     DirChanged {
@@ -197,6 +203,10 @@ pub struct App {
     pub progress_hidden: bool,
     /// The size of the screen in character cells.
     pub screen: Rect,
+    /// True in terminal mode. External programs then get the terminal.
+    pub terminal_mode: bool,
+    /// An external program that the event loop must run.
+    pub external: Option<External>,
     /// The terminal viewer. It covers the panels when it is open.
     pub viewer: Option<Viewer>,
     viewer_keys: Keymap,
@@ -253,6 +263,8 @@ impl App {
             progress_hidden: false,
             screen: Rect::new(0, 0, 80, 24),
             clicks: ClickTracker::default(),
+            terminal_mode: false,
+            external: None,
             viewer: None,
             viewer_keys: Keymap::viewer(),
             view_generation: 0,
@@ -476,6 +488,7 @@ impl App {
                 self.panels[panel].tab_mut().sort_by(key, show_hidden);
             }
             Action::View => self.open_viewer(),
+            Action::Edit => self.open_editor(),
             Action::Viewer(a) => self.handle_viewer_action(a),
             Action::FunctionKey(n) => {
                 let key = KeyEvent::new(crossterm::event::KeyCode::F(n), KeyModifiers::NONE);
@@ -494,6 +507,76 @@ impl App {
         self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
+    }
+
+    /// Ask the event loop to edit the cursor file.
+    fn open_editor(&mut self) {
+        let tab = self.panels[self.active].tab();
+        match tab.cursor_entry() {
+            Some(e) if !e.is_dir_like() => {
+                let path = tab.location().path.join(e.name());
+                self.external = Some(External::Edit { path });
+            }
+            Some(_) => {
+                self.status_message = Some(("F4 edits only files".into(), Severity::Warn));
+            }
+            None => {}
+        }
+    }
+
+    /// Read the directories of both panels again. The cursors stay on their entries.
+    fn reload_panels(&mut self) {
+        for id in 0..2 {
+            let tab = self.panels[id].tab_mut();
+            let name = tab.cursor_entry().map(|e| e.name().to_os_string());
+            let generation = tab.reload(name);
+            self.spawn_read(id, generation);
+        }
+    }
+
+    /// Start an external program in window mode. The TUI continues.
+    fn spawn_external(&mut self, ext: External) {
+        let tx = self.tx.clone();
+        match ext {
+            External::Edit { path } => {
+                tokio::task::spawn_blocking(move || {
+                    let message = match external::find_terminal() {
+                        None => Some((
+                            "No terminal emulator found. Set the variable TERMINAL.".to_string(),
+                            Severity::Error,
+                        )),
+                        Some(t) => {
+                            let argv =
+                                external::terminal_argv(&t, external::editor_from_env(&path));
+                            match external::run_detached(&argv, path.parent()) {
+                                Ok(_) => None,
+                                Err(e) => Some((format!("Cannot start {t}: {e}"), Severity::Error)),
+                            }
+                        }
+                    };
+                    let _ = tx.send(AppEvent::ExternalDone { message });
+                });
+            }
+            External::Shell { .. } => {}
+        }
+    }
+
+    /// Run an external program with the terminal. Call it after
+    /// [`crate::terminal::suspend`]. Return a message for the status bar.
+    async fn run_suspended(ext: External) -> Option<(String, Severity)> {
+        let result = tokio::task::spawn_blocking(move || match ext {
+            External::Edit { path } => {
+                let argv = external::editor_from_env(&path);
+                external::run_in_terminal(&argv, path.parent()).map(|_| None)
+            }
+            External::Shell { .. } => Ok(None),
+        })
+        .await;
+        match result {
+            Ok(Ok(message)) => message,
+            Ok(Err(e)) => Some((format!("Cannot start the program: {e}"), Severity::Error)),
+            Err(e) => Some((format!("The program failed: {e}"), Severity::Error)),
+        }
     }
 
     /// Open the cursor entry in the terminal viewer. A directory opens in the panel.
@@ -605,6 +688,12 @@ impl App {
                 {
                     v.loaded(result);
                 }
+            }
+            AppEvent::ExternalDone { message } => {
+                if message.is_some() {
+                    self.status_message = message;
+                }
+                self.reload_panels();
             }
             AppEvent::DirChanged { panel } => {
                 let tab = self.panels[panel].tab_mut();
@@ -1143,6 +1232,22 @@ impl App {
                 () = tokio::time::sleep(crate::ops::PROGRESS_DELAY / 2),
                     if self.jobs.running().is_some() => self.dirty = true,
             }
+            if let Some(ext) = self.external.take() {
+                if self.terminal_mode {
+                    // Drop the input stream first, so that it does not read
+                    // the keys of the program.
+                    drop(input);
+                    crate::terminal::suspend();
+                    let message = Self::run_suspended(ext).await;
+                    crate::terminal::resume()?;
+                    input = terminal_input();
+                    terminal.clear()?;
+                    let _ = self.tx.send(AppEvent::ExternalDone { message });
+                } else {
+                    self.spawn_external(ext);
+                }
+                self.dirty = true;
+            }
         }
         Ok(())
     }
@@ -1502,6 +1607,29 @@ mod tests {
         assert!(app.viewer.is_none());
         app.handle_input(key(KeyCode::Char('/')));
         assert!(app.dialogs.is_empty());
+    }
+
+    #[tokio::test]
+    async fn f4_asks_for_the_editor() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("d")).expect("mkdir");
+        std::fs::write(dir.path().join("f.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "d");
+        app.handle_input(key(KeyCode::F(4)));
+        assert_eq!(app.external, None);
+        assert!(matches!(&app.status_message, Some((_, Severity::Warn))));
+        put_cursor_on(&mut app, "f.txt");
+        app.handle_input(key(KeyCode::F(4)));
+        assert_eq!(
+            app.external,
+            Some(External::Edit {
+                path: dir.path().join("f.txt")
+            })
+        );
     }
 
     #[test]

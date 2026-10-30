@@ -103,6 +103,8 @@ pub enum Action {
     /// Start the action of the function key with this number, 1 to 10.
     /// A click on the function key bar gives it.
     FunctionKey(u8),
+    /// Edit the cursor file with the editor.
+    Edit,
     /// Open the cursor file in the terminal viewer.
     View,
     /// An action in the terminal viewer.

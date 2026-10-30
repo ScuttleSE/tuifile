@@ -1,0 +1,223 @@
+//! External programs: the editor and the commands of the command line.
+//!
+//! The functions in this module block. Call them in `spawn_blocking`.
+
+use std::{
+    ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
+    process::{Command, ExitStatus, Stdio},
+};
+
+/// The editor when `VISUAL` and `EDITOR` are not set.
+const DEFAULT_EDITOR: &str = "vi";
+
+/// The largest output of a command that the program keeps.
+pub const MAX_OUTPUT: usize = 16 * 1024 * 1024;
+
+/// A request to run an external program. The event loop runs it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum External {
+    /// Edit a file with the editor.
+    Edit {
+        /// The file.
+        path: PathBuf,
+    },
+    /// Run a command of the command line with `sh -c`.
+    Shell {
+        /// The command.
+        command: String,
+        /// The directory where the command runs.
+        dir: PathBuf,
+    },
+}
+
+/// The command line of the editor for a file.
+///
+/// `visual` and `editor` are the values of `VISUAL` and `EDITOR`. The
+/// first value that is not empty wins. The value can have arguments,
+/// for example `code -w`.
+pub fn editor_argv(visual: Option<&OsStr>, editor: Option<&OsStr>, path: &Path) -> Vec<OsString> {
+    let value = [visual, editor]
+        .into_iter()
+        .flatten()
+        .map(|v| v.to_string_lossy().into_owned())
+        .find(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| DEFAULT_EDITOR.to_string());
+    let mut argv: Vec<OsString> = value.split_whitespace().map(OsString::from).collect();
+    argv.push(path.as_os_str().to_os_string());
+    argv
+}
+
+/// The editor command line from the environment.
+pub fn editor_from_env(path: &Path) -> Vec<OsString> {
+    editor_argv(
+        std::env::var_os("VISUAL").as_deref(),
+        std::env::var_os("EDITOR").as_deref(),
+        path,
+    )
+}
+
+/// The terminal emulators that window mode tries, in this order.
+const TERMINALS: [&str; 8] = [
+    "xdg-terminal-exec",
+    "foot",
+    "kitty",
+    "alacritty",
+    "wezterm",
+    "konsole",
+    "gnome-terminal",
+    "xterm",
+];
+
+/// The command line that runs `argv` in the terminal emulator `terminal`.
+///
+/// Each emulator has its own syntax. An unknown emulator gets `-e`.
+pub fn terminal_argv(terminal: &str, argv: Vec<OsString>) -> Vec<OsString> {
+    let name = Path::new(terminal)
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let prefix: &[&str] = match name.as_str() {
+        "xdg-terminal-exec" | "foot" | "kitty" => &[],
+        "wezterm" => &["start", "--"],
+        "gnome-terminal" => &["--"],
+        _ => &["-e"],
+    };
+    let mut out = vec![OsString::from(terminal)];
+    out.extend(prefix.iter().map(OsString::from));
+    out.extend(argv);
+    out
+}
+
+/// The path of `name` when it is an executable file in a directory of `path`.
+fn in_path(name: &str, path: &OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    if name.contains('/') {
+        return Some(PathBuf::from(name));
+    }
+    std::env::split_paths(path).map(|d| d.join(name)).find(|p| {
+        p.metadata()
+            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+    })
+}
+
+/// Find a terminal emulator. `TERMINAL` comes first, then [`TERMINALS`].
+pub fn find_terminal() -> Option<String> {
+    let path = std::env::var_os("PATH")?;
+    let from_env = std::env::var("TERMINAL")
+        .ok()
+        .filter(|t| !t.trim().is_empty());
+    from_env
+        .into_iter()
+        .chain(TERMINALS.iter().map(|s| (*s).to_string()))
+        .find(|t| in_path(t, &path).is_some())
+}
+
+fn command(argv: &[OsString], dir: Option<&Path>) -> std::io::Result<Command> {
+    let Some((program, args)) = argv.split_first() else {
+        return Err(std::io::Error::other("The command is empty"));
+    };
+    let mut c = Command::new(program);
+    c.args(args);
+    if let Some(d) = dir {
+        c.current_dir(d);
+    }
+    Ok(c)
+}
+
+/// Run a program with the terminal as its input and output. Wait for it.
+pub fn run_in_terminal(argv: &[OsString], dir: Option<&Path>) -> std::io::Result<ExitStatus> {
+    command(argv, dir)?.status()
+}
+
+/// Start a program that has no input and output. Wait for it, so that
+/// no zombie process stays.
+pub fn run_detached(argv: &[OsString], dir: Option<&Path>) -> std::io::Result<ExitStatus> {
+    command(argv, dir)?
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+}
+
+/// The result of a command with captured output.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Captured {
+    /// The standard output and the standard error, in this order.
+    pub output: Vec<u8>,
+    /// The exit code. A signal gives `None`.
+    pub code: Option<i32>,
+}
+
+/// Run a shell command in `dir` and keep its output. The input is empty.
+pub fn capture(command_text: &str, dir: &Path) -> std::io::Result<Captured> {
+    let out = Command::new("sh")
+        .arg("-c")
+        .arg(command_text)
+        .current_dir(dir)
+        .stdin(Stdio::null())
+        .output()?;
+    let mut output = out.stdout;
+    output.extend_from_slice(&out.stderr);
+    output.truncate(MAX_OUTPUT);
+    Ok(Captured {
+        output,
+        code: out.status.code(),
+    })
+}
+
+/// The command line of `sh -c` for a command.
+pub fn shell_argv(command_text: &str) -> Vec<OsString> {
+    vec!["sh".into(), "-c".into(), command_text.into()]
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn strs(v: &[OsString]) -> Vec<&str> {
+        v.iter().map(|s| s.to_str().unwrap()).collect()
+    }
+
+    #[test]
+    fn editor_from_variables() {
+        let p = Path::new("/a b/f.txt");
+        let v = editor_argv(Some(OsStr::new("code -w")), Some(OsStr::new("vim")), p);
+        assert_eq!(strs(&v), ["code", "-w", "/a b/f.txt"]);
+        let v = editor_argv(Some(OsStr::new(" ")), Some(OsStr::new("hx")), p);
+        assert_eq!(strs(&v), ["hx", "/a b/f.txt"]);
+        let v = editor_argv(None, None, p);
+        assert_eq!(strs(&v), ["vi", "/a b/f.txt"]);
+    }
+
+    #[test]
+    fn terminal_syntax() {
+        let cmd = || vec![OsString::from("vi"), OsString::from("f")];
+        assert_eq!(strs(&terminal_argv("foot", cmd())), ["foot", "vi", "f"]);
+        assert_eq!(
+            strs(&terminal_argv("/usr/bin/wezterm", cmd())),
+            ["/usr/bin/wezterm", "start", "--", "vi", "f"]
+        );
+        assert_eq!(strs(&terminal_argv("st", cmd())), ["st", "-e", "vi", "f"]);
+    }
+
+    #[test]
+    fn capture_keeps_output_and_code() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("x"), b"").unwrap();
+        let c = capture("ls; echo err >&2; exit 3", dir.path()).unwrap();
+        assert_eq!(c.output, b"x\nerr\n");
+        assert_eq!(c.code, Some(3));
+    }
+
+    #[test]
+    fn programs_run() {
+        let dir = tempfile::tempdir().unwrap();
+        let argv = shell_argv("touch made");
+        assert!(run_detached(&argv, Some(dir.path())).unwrap().success());
+        assert!(dir.path().join("made").exists());
+        assert!(run_detached(&[], None).is_err());
+        assert!(in_path("sh", &std::env::var_os("PATH").unwrap()).is_some());
+        assert!(in_path("no-such-program-x", OsStr::new("/usr/bin")).is_none());
+    }
+}

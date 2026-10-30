@@ -472,7 +472,7 @@ const FUNCTION_KEYS: [(&str, bool); 10] = [
     ("Help", false),
     ("Rename", true),
     ("View", true),
-    ("Edit", false),
+    ("Edit", true),
     ("Copy", true),
     ("Move", true),
     ("MkDir", true),

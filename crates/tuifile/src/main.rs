@@ -119,6 +119,7 @@ fn run_terminal(plan: &StartPlan, state_path: Option<&Path>) -> anyhow::Result<(
     let guard = terminal::TerminalGuard::new()?;
     let mut tui = guard.terminal()?;
     let (mut app, rx) = app::App::from_plan(plan);
+    app.terminal_mode = true;
     let result = runtime.block_on(app.run(&mut tui, app::terminal_input(), rx));
     drop(guard);
     if let Some(path) = state_path

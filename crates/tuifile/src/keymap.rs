@@ -94,6 +94,7 @@ impl Keymap {
             (KeyCode::Delete, shift, Action::Delete),
             (KeyCode::F(12), none, Action::ShowJobs),
             (KeyCode::F(3), none, Action::View),
+            (KeyCode::F(4), none, Action::Edit),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);

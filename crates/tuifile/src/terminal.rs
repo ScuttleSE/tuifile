@@ -61,6 +61,26 @@ fn restore(enhanced: bool) {
     let _ = disable_raw_mode();
 }
 
+/// Give the terminal to another program: leave TUI mode.
+pub fn suspend() {
+    // Pop is harmless when the flags were not pushed.
+    restore(supports_keyboard_enhancement().unwrap_or(false));
+}
+
+/// Take the terminal back after [`suspend`]: enter TUI mode again.
+pub fn resume() -> io::Result<()> {
+    enable_raw_mode()?;
+    let mut out = stdout();
+    execute!(out, EnterAlternateScreen, EnableMouseCapture, Hide)?;
+    if supports_keyboard_enhancement().unwrap_or(false) {
+        execute!(
+            out,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+    }
+    Ok(())
+}
+
 /// Install a panic hook. It restores the terminal, logs the panic and
 /// calls the previous hook.
 pub fn install_panic_hook() {
