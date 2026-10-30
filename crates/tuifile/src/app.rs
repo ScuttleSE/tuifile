@@ -28,7 +28,10 @@ use crate::{
     },
     external::{self, External, Programs},
     keymap::{self, Keymap},
-    menu::{DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome, ThemeMenu},
+    menu::{
+        AssocMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome, OpenKind, OpenMenu,
+        ThemeMenu, open_items,
+    },
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId, Row, Tab},
@@ -106,6 +109,15 @@ pub enum AppEvent {
     Extracted {
         /// The temporary file.
         path: PathBuf,
+        /// The command to open it with. `None` uses the file associations.
+        command: Option<String>,
+    },
+    /// The desktop file of the default program of the system.
+    DefaultApp {
+        /// The file that the query was for.
+        path: PathBuf,
+        /// The name of the desktop file.
+        desktop: String,
     },
     /// A background task has a message for the status bar.
     Notice {
@@ -319,6 +331,20 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// The pattern for a new association: `*.ext` of a file name. A name
+/// without an extension is the pattern.
+fn suggest_pattern(name: &str) -> String {
+    match Path::new(name).extension() {
+        Some(ext) if Path::new(name).file_stem().is_some_and(|s| !s.is_empty()) => {
+            format!("*.{}", ext.to_string_lossy())
+        }
+        _ => name.to_string(),
+    }
+}
+
+/// The newest list of associations that a write must save.
+type PendingPairs = Arc<std::sync::Mutex<Option<Vec<(String, String)>>>>;
+
 /// A function that gets each new theme.
 pub type ThemeListener = Box<dyn Fn(&Theme) + Send>;
 
@@ -346,6 +372,14 @@ pub struct App {
     pub dir_menu: Option<DirMenu>,
     /// The directories of the hotlist.
     pub hotlist: Vec<PathBuf>,
+    /// The menu "Open with", when it is open.
+    pub open_menu: Option<OpenMenu>,
+    /// The association editor, when it is open.
+    pub assoc_menu: Option<AssocMenu>,
+    /// The lines of `[open]` in the config: a pattern and a command.
+    pub open_pairs: Vec<(String, String)>,
+    /// The config file. The association editor writes to it.
+    pub config_path: Option<PathBuf>,
     menu_keys: Keymap,
     /// A function that the app calls after each change of the theme.
     /// Window mode uses it to change the background of the window.
@@ -392,6 +426,7 @@ pub struct App {
     /// The key of the location that the viewer shows in follow mode.
     followed: Option<(String, PathBuf)>,
     viewer_colors: ViewerColors,
+    assoc_pending: PendingPairs,
 }
 
 impl App {
@@ -452,6 +487,10 @@ impl App {
             theme_menu: None,
             dir_menu: None,
             hotlist: plan.hotlist.clone(),
+            open_menu: None,
+            assoc_menu: None,
+            open_pairs: Vec::new(),
+            config_path: None,
             menu_keys: Keymap::menu(),
             quit: false,
             dirty: true,
@@ -480,6 +519,7 @@ impl App {
             follow: false,
             followed: None,
             viewer_colors: ViewerColors::from_theme(&CoreTheme::phosphor()),
+            assoc_pending: Arc::default(),
         };
         (app, rx)
     }
@@ -514,6 +554,8 @@ impl App {
         self.set_theme(&theme);
         let (programs, errors) = Programs::new(&settings.config);
         self.programs = programs;
+        self.open_pairs = settings.config.open.clone();
+        self.config_path = tuifile_core::config::config_dir().map(|d| d.join("config.toml"));
         settings.errors.extend(errors);
         let mut keymap = Keymap::double_commander();
         settings.errors.extend(keymap.apply(&settings.config.keys));
@@ -835,6 +877,7 @@ impl App {
                     selected,
                 ));
             }
+            Action::OpenWith => self.open_with_menu(),
             Action::Dialog(_) => {}
         }
         self.update_watch();
@@ -915,18 +958,221 @@ impl App {
                 path: location.path,
             });
         } else {
-            self.extract_and_open(location, e.mode());
+            self.extract_and_open(location, e.mode(), None);
         }
+    }
+
+    /// Open the menu "Open with" for the cursor file of the active panel.
+    fn open_with_menu(&mut self) {
+        let tab = self.panels[self.active].tab();
+        let Some(e) = tab.cursor_entry().filter(|e| !e.is_dir_like()) else {
+            self.status_message = Some(("Alt+O opens only files".into(), Severity::Warn));
+            return;
+        };
+        let location = tab.location().join(e.name());
+        let items = open_items(&self.open_pairs, &e.name().to_string_lossy());
+        if location.is_local() {
+            let path = location.path.clone();
+            let tx = self.tx.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Some(desktop) = external::default_desktop_file(&path) {
+                    let _ = tx.send(AppEvent::DefaultApp { path, desktop });
+                }
+            });
+        }
+        self.open_menu = Some(OpenMenu::new(location, e.mode(), items));
+    }
+
+    /// Open a file with a command line. A file in an archive goes to a
+    /// temporary directory first.
+    fn open_with(&mut self, location: Location, mode: u32, command: String) {
+        if location.is_local() {
+            self.external = Some(External::OpenWith {
+                path: location.path,
+                command,
+            });
+        } else {
+            self.extract_and_open(location, mode, Some(command));
+        }
+    }
+
+    /// Do an action in the menu "Open with".
+    fn handle_open_menu_action(&mut self, action: MenuAction) {
+        let Some(menu) = &mut self.open_menu else {
+            return;
+        };
+        match menu.list.handle(action) {
+            MenuOutcome::Open => {}
+            MenuOutcome::Revert => self.open_menu = None,
+            MenuOutcome::Keep => {
+                let Some(menu) = self.open_menu.take() else {
+                    return;
+                };
+                let Some(item) = menu.selected().cloned() else {
+                    return;
+                };
+                let (location, mode) = (menu.location, menu.mode);
+                match item.kind {
+                    OpenKind::Command(c) => self.open_with(location, mode, c),
+                    OpenKind::SystemDefault => self.open_with(location, mode, "xdg-open".into()),
+                    OpenKind::Other => self.open_dialog(Dialog::input(
+                        "Open with",
+                        "Command. The file is the last argument:",
+                        "",
+                        Purpose::OpenWithCommand { location, mode },
+                    )),
+                    OpenKind::Edit => {
+                        let name = location.path.file_name().unwrap_or_default();
+                        let name = name.to_string_lossy().into_owned();
+                        self.assoc_menu = Some(AssocMenu::new(name, self.open_pairs.len()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Do an action in the association editor.
+    fn handle_assoc_action(&mut self, action: MenuAction) {
+        let Some(menu) = &mut self.assoc_menu else {
+            return;
+        };
+        let selected = menu.list.selected;
+        let len = self.open_pairs.len();
+        match action {
+            MenuAction::Add => self.ask_assoc_pattern(selected.min(len), false),
+            MenuAction::Change | MenuAction::Confirm => {
+                if selected < len {
+                    self.ask_assoc_pattern(selected, true);
+                }
+            }
+            MenuAction::Remove => {
+                if selected < len {
+                    self.open_pairs.remove(selected);
+                    menu.set_len(len - 1, selected);
+                    self.assoc_changed();
+                }
+            }
+            MenuAction::Cancel => self.assoc_menu = None,
+            _ => {
+                menu.list.handle(action);
+            }
+        }
+    }
+
+    /// Ask for the pattern of a line of the association editor.
+    fn ask_assoc_pattern(&mut self, index: usize, change: bool) {
+        let text = match (self.open_pairs.get(index), &self.assoc_menu) {
+            (Some((pattern, _)), _) if change => pattern.clone(),
+            (_, Some(menu)) => suggest_pattern(&menu.name),
+            _ => String::new(),
+        };
+        self.open_dialog(Dialog::input(
+            "File associations",
+            "Pattern. Use ; between patterns:",
+            text,
+            Purpose::AssocPattern { index, change },
+        ));
+    }
+
+    /// Check the pattern of a line. Ask for the command when it is good.
+    fn finish_assoc_pattern(&mut self, index: usize, change: bool, text: &str) {
+        let pattern = text.trim().to_string();
+        let problem = if !pattern.split(';').any(|p| !p.trim().is_empty()) {
+            Some("The pattern is empty".to_string())
+        } else if let Err(e) = external::pattern_set(&pattern) {
+            Some(format!("Bad pattern: {e}"))
+        } else if self
+            .open_pairs
+            .iter()
+            .enumerate()
+            .any(|(i, (p, _))| *p == pattern && !(change && i == index))
+        {
+            Some(format!("The pattern {pattern} exists already"))
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            self.status_message = Some((p, Severity::Error));
+            return;
+        }
+        let command = match self.open_pairs.get(index) {
+            Some((_, c)) if change => c.clone(),
+            _ => String::new(),
+        };
+        self.open_dialog(Dialog::input(
+            "File associations",
+            format!("Command for {pattern}. The file is the last argument:"),
+            command,
+            Purpose::AssocCommand {
+                index,
+                change,
+                pattern,
+            },
+        ));
+    }
+
+    /// Add or change a line of the association editor.
+    fn finish_assoc_command(&mut self, index: usize, change: bool, pattern: String, text: &str) {
+        let command = text.trim().to_string();
+        if command.is_empty() {
+            self.status_message = Some(("The command is empty".into(), Severity::Error));
+            return;
+        }
+        let at = if change && index < self.open_pairs.len() {
+            self.open_pairs[index] = (pattern, command);
+            index
+        } else {
+            let at = index.min(self.open_pairs.len());
+            self.open_pairs.insert(at, (pattern, command));
+            at
+        };
+        if let Some(menu) = &mut self.assoc_menu {
+            menu.set_len(self.open_pairs.len(), at);
+        }
+        self.assoc_changed();
+    }
+
+    /// Use the new lines of `[open]` and write them to the config file.
+    fn assoc_changed(&mut self) {
+        self.programs.set_open(&self.open_pairs);
+        let Some(path) = self.config_path.clone() else {
+            self.status_message = Some((
+                "No config file. The change is not saved".into(),
+                Severity::Error,
+            ));
+            return;
+        };
+        // The writes run one at a time. Each write takes the newest
+        // list. Thus an old list never replaces a newer list.
+        *self
+            .assoc_pending
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(self.open_pairs.clone());
+        let pending = Arc::clone(&self.assoc_pending);
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let mut guard = pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(pairs) = guard.take() else {
+                return;
+            };
+            let message = match tuifile_core::config::write_open(&path, &pairs) {
+                Ok(()) => ("Saved the file associations".to_string(), Severity::Info),
+                Err(e) => (e, Severity::Error),
+            };
+            let _ = tx.send(AppEvent::Notice { message });
+        });
     }
 
     /// Copy a file from an archive to a temporary directory in a
     /// background task. Then open the copy with the file associations.
-    fn extract_and_open(&mut self, location: Location, mode: u32) {
+    fn extract_and_open(&mut self, location: Location, mode: u32, command: Option<String>) {
         self.status_message = Some(("Extracting…".into(), Severity::Info));
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let event = match extract_temp(&location, mode).await {
-                Ok(path) => AppEvent::Extracted { path },
+                Ok(path) => AppEvent::Extracted { path, command },
                 Err(e) => AppEvent::ExternalDone {
                     message: Some((
                         format!("Cannot extract {}: {e}", location.display()),
@@ -993,6 +1239,41 @@ impl App {
         }
     }
 
+    /// Start the program that opens a file. A command that is not a
+    /// graphical program runs in a terminal. The function blocks.
+    fn start_open(
+        programs: &Programs,
+        argv: Vec<OsString>,
+        needs_terminal: bool,
+        path: &Path,
+        name: &str,
+    ) -> Option<(String, Severity)> {
+        let program = argv
+            .first()
+            .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+        if !needs_terminal {
+            return match external::run_detached(&argv, path.parent()) {
+                Ok(s) if s.success() => None,
+                Ok(s) => Some((
+                    format!("{program} cannot open {name}: {}", exit_text(s.code())),
+                    Severity::Error,
+                )),
+                Err(e) => Some((format!("Cannot start {program}: {e}"), Severity::Error)),
+            };
+        }
+        if let Some(t) = programs.find_terminal() {
+            let argv = external::terminal_argv(&t, argv);
+            external::run_detached(&argv, path.parent())
+                .err()
+                .map(|e| (format!("Cannot start {t}: {e}"), Severity::Error))
+        } else {
+            Some((
+                "No terminal emulator found. Set the variable TERMINAL.".to_string(),
+                Severity::Error,
+            ))
+        }
+    }
+
     /// Start an external program in window mode. The TUI continues.
     fn spawn_external(&mut self, ext: External) {
         let tx = self.tx.clone();
@@ -1027,34 +1308,19 @@ impl App {
                 let programs = self.programs.clone();
                 tokio::task::spawn_blocking(move || {
                     let (argv, needs_terminal) = programs.open_argv(&path);
-                    let program = argv
-                        .first()
-                        .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
-                    let message = if needs_terminal {
-                        if let Some(t) = programs.find_terminal() {
-                            let argv = external::terminal_argv(&t, argv);
-                            external::run_detached(&argv, path.parent())
-                                .err()
-                                .map(|e| (format!("Cannot start {t}: {e}"), Severity::Error))
-                        } else {
-                            Some((
-                                "No terminal emulator found. Set the variable TERMINAL."
-                                    .to_string(),
-                                Severity::Error,
-                            ))
-                        }
-                    } else {
-                        match external::run_detached(&argv, path.parent()) {
-                            Ok(s) if s.success() => None,
-                            Ok(s) => Some((
-                                format!("{program} cannot open {name}: {}", exit_text(s.code())),
-                                Severity::Error,
-                            )),
-                            Err(e) => {
-                                Some((format!("Cannot start {program}: {e}"), Severity::Error))
-                            }
-                        }
-                    };
+                    let message = Self::start_open(&programs, argv, needs_terminal, &path, &name);
+                    let _ = tx.send(AppEvent::ExternalDone { message });
+                });
+            }
+            External::OpenWith { path, command } => {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.status_message = Some((format!("Opening {name}"), Severity::Info));
+                let programs = self.programs.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (argv, needs_terminal) = programs.open_with_argv(&command, &path);
+                    let message = Self::start_open(&programs, argv, needs_terminal, &path, &name);
                     let _ = tx.send(AppEvent::ExternalDone { message });
                 });
             }
@@ -1117,6 +1383,10 @@ impl App {
             }
             External::Open { path } => {
                 let (argv, _) = programs.open_argv(&path);
+                external::run_in_terminal(&argv, path.parent()).map(|_| None)
+            }
+            External::OpenWith { path, command } => {
+                let (argv, _) = programs.open_with_argv(&command, &path);
                 external::run_in_terminal(&argv, path.parent()).map(|_| None)
             }
             External::Shell { command, dir } => {
@@ -1267,9 +1537,18 @@ impl App {
                     self.spawn_read(panel, generation);
                 }
             }
-            AppEvent::Extracted { path } => {
+            AppEvent::Extracted { path, command } => {
                 self.status_message = None;
-                self.external = Some(External::Open { path });
+                self.external = Some(match command {
+                    Some(command) => External::OpenWith { path, command },
+                    None => External::Open { path },
+                });
+            }
+            AppEvent::DefaultApp { path, desktop } => {
+                if let Some(m) = self.open_menu.as_mut().filter(|m| m.location.path == path) {
+                    m.set_desktop(&desktop);
+                    self.dirty = true;
+                }
             }
             AppEvent::Notice { message } => self.status_message = Some(message),
             AppEvent::Pasted { result } => self.pasted(result),
@@ -1689,6 +1968,33 @@ impl App {
             self.mark_pattern(*on, text);
             return;
         }
+        match (&purpose, button) {
+            (Purpose::OpenWithCommand { location, mode }, Some(0)) => {
+                let command = text.trim().to_string();
+                if command.is_empty() {
+                    self.status_message = Some(("The command is empty".into(), Severity::Error));
+                } else {
+                    self.open_with(location.clone(), *mode, command);
+                }
+                return;
+            }
+            (Purpose::AssocPattern { index, change }, Some(0)) => {
+                self.finish_assoc_pattern(*index, *change, text);
+                return;
+            }
+            (
+                Purpose::AssocCommand {
+                    index,
+                    change,
+                    pattern,
+                },
+                Some(0),
+            ) => {
+                self.finish_assoc_command(*index, *change, pattern.clone(), text);
+                return;
+            }
+            _ => {}
+        }
         if let (Purpose::ViewerSearch, Some(0)) = (&purpose, button) {
             if let Some(v) = &mut self.viewer {
                 v.needle = text.to_string();
@@ -1860,6 +2166,12 @@ impl App {
         if self.dir_menu.is_some() {
             return self.handle_dir_menu_action(action);
         }
+        if self.open_menu.is_some() {
+            return self.handle_open_menu_action(action);
+        }
+        if self.assoc_menu.is_some() {
+            return self.handle_assoc_action(action);
+        }
         let Some(menu) = &mut self.theme_menu else {
             return;
         };
@@ -1893,7 +2205,11 @@ impl App {
                         self.handle_dialog_action(a);
                         self.dirty = true;
                     }
-                } else if self.theme_menu.is_some() || self.dir_menu.is_some() {
+                } else if self.theme_menu.is_some()
+                    || self.dir_menu.is_some()
+                    || self.open_menu.is_some()
+                    || self.assoc_menu.is_some()
+                {
                     if let Some(action) = self.menu_keys.action(&key) {
                         self.handle_action(action);
                     }
@@ -2126,15 +2442,22 @@ impl App {
             }
             return;
         }
-        let menu_state = match (&self.dir_menu, &self.theme_menu) {
-            (Some(d), _) => Some(MenuLayout::with_width(
-                self.screen,
-                &d.list,
-                crate::menu::DIR_MENU_WIDTH,
-            ))
-            .map(|l| (l, d.list.len)),
-            (None, Some(m)) => Some((MenuLayout::new(self.screen, m), m.len)),
-            (None, None) => None,
+        let wide = |list: &ThemeMenu| {
+            (
+                MenuLayout::with_width(self.screen, list, crate::menu::DIR_MENU_WIDTH),
+                list.len,
+            )
+        };
+        let menu_state = if let Some(d) = &self.dir_menu {
+            Some(wide(&d.list))
+        } else if let Some(o) = &self.open_menu {
+            Some(wide(&o.list))
+        } else if let Some(a) = &self.assoc_menu {
+            Some(wide(&a.list))
+        } else {
+            self.theme_menu
+                .as_ref()
+                .map(|m| (MenuLayout::new(self.screen, m), m.len))
         };
         if let Some((layout, len)) = menu_state {
             let wheel = match m.kind {
@@ -2255,8 +2578,13 @@ impl App {
                 // A graphical editor has its own window. It does not get the terminal.
                 let gui_edit = matches!(&ext, External::Edit { path }
                     if self.programs.is_gui_editor(&self.programs.editor(path)));
-                let gui_open = matches!(&ext, External::Open { path }
-                    if !self.programs.open_argv(path).1);
+                let gui_open = match &ext {
+                    External::Open { path } => !self.programs.open_argv(path).1,
+                    External::OpenWith { path, command } => {
+                        !self.programs.open_with_argv(command, path).1
+                    }
+                    _ => false,
+                };
                 if self.terminal_mode && !gui_edit && !gui_open {
                     // Drop the input stream first, so that it does not read
                     // the keys of the program.
@@ -2885,6 +3213,174 @@ mod tests {
         app.handle_input(key(KeyCode::Delete));
         assert!(app.hotlist.is_empty());
         assert!(app.dir_menu.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn open_with_menu_lists_matches_and_opens() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.open_pairs = vec![
+            ("*.pdf".into(), "zathura".into()),
+            ("*.txt".into(), "hx".into()),
+        ];
+        let alt_o = Input::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
+        put_cursor_on(&mut app, "sub");
+        app.handle_input(alt_o);
+        assert!(app.open_menu.is_none());
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(alt_o);
+        let menu = app.open_menu.as_ref().expect("menu");
+        assert_eq!(menu.items[0].label, "hx");
+        assert!(menu.items[0].default);
+        assert_eq!(menu.items[1].label, "zathura");
+        assert_eq!(menu.items.len(), 5);
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.open_menu.is_none());
+        app.handle_input(alt_o);
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(
+            app.external.take(),
+            Some(External::OpenWith {
+                path: dir.path().join("a.txt"),
+                command: "hx".into()
+            })
+        );
+        app.handle_input(alt_o);
+        app.handle_input(key(KeyCode::Down));
+        app.handle_input(key(KeyCode::Down));
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(
+            app.external.take(),
+            Some(External::OpenWith {
+                path: dir.path().join("a.txt"),
+                command: "xdg-open".into()
+            })
+        );
+        app.handle_input(alt_o);
+        app.handle_input(key(KeyCode::Down));
+        app.handle_input(key(KeyCode::Down));
+        app.handle_input(key(KeyCode::Down));
+        app.handle_input(key(KeyCode::Enter));
+        assert!(matches!(
+            app.dialogs[0].purpose,
+            Purpose::OpenWithCommand { .. }
+        ));
+        type_text(&mut app, "kate -n");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(
+            app.external.take(),
+            Some(External::OpenWith {
+                path: dir.path().join("a.txt"),
+                command: "kate -n".into()
+            })
+        );
+    }
+
+    async fn wait_saved(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) -> String {
+        loop {
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+                .await
+                .expect("timeout")
+                .expect("channel open");
+            if let AppEvent::Notice { message } = &ev {
+                let text = message.0.clone();
+                app.handle_app_event(ev);
+                return text;
+            }
+            app.handle_app_event(ev);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn association_editor_adds_changes_and_removes() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        let config = dir.path().join("config.toml");
+        std::fs::write(&config, "# keep\n").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.config_path = Some(config.clone());
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::Char('o'),
+            KeyModifiers::ALT,
+        )));
+        app.handle_input(key(KeyCode::End));
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.assoc_menu.is_some());
+        // A bad pattern changes nothing.
+        app.handle_input(key(KeyCode::Insert));
+        assert_eq!(app.dialogs[0].text(), "*.txt");
+        for _ in 0..5 {
+            app.handle_input(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "[");
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.dialogs.is_empty());
+        assert!(app.open_pairs.is_empty());
+        assert!(matches!(app.status_message, Some((_, Severity::Error))));
+        // Add.
+        app.handle_input(key(KeyCode::Insert));
+        app.handle_input(key(KeyCode::Enter));
+        assert!(matches!(
+            app.dialogs[0].purpose,
+            Purpose::AssocCommand { .. }
+        ));
+        type_text(&mut app, "kate");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.open_pairs, [("*.txt".to_string(), "kate".to_string())]);
+        assert_eq!(
+            wait_saved(&mut app, &mut rx).await,
+            "Saved the file associations"
+        );
+        let text = std::fs::read_to_string(&config).expect("read");
+        assert!(text.contains("# keep") && text.contains("kate"), "{text}");
+        assert_eq!(
+            app.programs.open_argv(&dir.path().join("a.txt")).0[0],
+            "kate"
+        );
+        // A duplicate pattern is rejected.
+        app.handle_input(key(KeyCode::Insert));
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.dialogs.is_empty());
+        assert_eq!(app.open_pairs.len(), 1);
+        // Change.
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.dialogs[0].text(), "*.txt");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.dialogs[0].text(), "kate");
+        for _ in 0..4 {
+            app.handle_input(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "hx");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.open_pairs, [("*.txt".to_string(), "hx".to_string())]);
+        wait_saved(&mut app, &mut rx).await;
+        let text = std::fs::read_to_string(&config).expect("read");
+        assert!(text.contains("hx") && !text.contains("kate"), "{text}");
+        // Remove.
+        app.handle_input(key(KeyCode::Delete));
+        assert!(app.open_pairs.is_empty());
+        wait_saved(&mut app, &mut rx).await;
+        let text = std::fs::read_to_string(&config).expect("read");
+        assert!(!text.contains("hx"), "{text}");
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.assoc_menu.is_none());
+    }
+
+    #[test]
+    fn suggest_pattern_uses_the_extension() {
+        assert_eq!(suggest_pattern("a.txt"), "*.txt");
+        assert_eq!(suggest_pattern("a.tar.gz"), "*.gz");
+        assert_eq!(suggest_pattern("Makefile"), "Makefile");
+        assert_eq!(suggest_pattern(".bashrc"), ".bashrc");
     }
 
     #[tokio::test(flavor = "multi_thread")]

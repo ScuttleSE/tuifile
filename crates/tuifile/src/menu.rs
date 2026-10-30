@@ -27,6 +27,8 @@ pub enum MenuAction {
     Add,
     /// Remove the selected directory from the hotlist.
     Remove,
+    /// Change the selected line of the association editor.
+    Change,
 }
 
 /// The result of an action in the theme menu.
@@ -73,7 +75,7 @@ impl ThemeMenu {
             MenuAction::Select(i) => self.selected = i.min(last),
             MenuAction::Confirm => return MenuOutcome::Keep,
             MenuAction::Cancel => return MenuOutcome::Revert,
-            MenuAction::Add | MenuAction::Remove => {}
+            MenuAction::Add | MenuAction::Remove | MenuAction::Change => {}
         }
         MenuOutcome::Open
     }
@@ -127,6 +129,146 @@ impl DirMenu {
     /// The selected directory.
     pub fn selected(&self) -> Option<&PathBuf> {
         self.items.get(self.list.selected)
+    }
+}
+
+/// What an item of the menu "Open with" does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OpenKind {
+    /// Open the file with this command line.
+    Command(String),
+    /// Open the file with `xdg-open`.
+    SystemDefault,
+    /// Ask for a command line.
+    Other,
+    /// Open the association editor.
+    Edit,
+}
+
+/// An item of the menu "Open with".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenItem {
+    /// The text of the item.
+    pub label: String,
+    /// A muted note after the label.
+    pub note: String,
+    /// True for the default program: the first match.
+    pub default: bool,
+    /// The function of the item.
+    pub kind: OpenKind,
+}
+
+/// The label of the item for `xdg-open`.
+pub const SYSTEM_DEFAULT: &str = "System default (xdg-open)";
+
+/// Make the items of the menu "Open with" for a file name.
+///
+/// The matching associations come first. The commands of the other
+/// associations follow, without duplicates.
+pub fn open_items(pairs: &[(String, String)], name: &str) -> Vec<OpenItem> {
+    let matching = crate::external::matching_lines(pairs, name);
+    let mut items: Vec<OpenItem> = Vec::new();
+    let mut seen: Vec<&str> = Vec::new();
+    for (n, &i) in matching.iter().enumerate() {
+        let (pattern, command) = &pairs[i];
+        seen.push(command.trim());
+        items.push(OpenItem {
+            label: command.trim().to_string(),
+            note: format!("({pattern})"),
+            default: n == 0,
+            kind: OpenKind::Command(command.clone()),
+        });
+    }
+    for (_, command) in pairs {
+        let command = command.trim();
+        if command.is_empty() || seen.contains(&command) {
+            continue;
+        }
+        seen.push(command);
+        items.push(OpenItem {
+            label: command.to_string(),
+            note: String::new(),
+            default: false,
+            kind: OpenKind::Command(command.to_string()),
+        });
+    }
+    let fixed = [
+        (SYSTEM_DEFAULT, OpenKind::SystemDefault),
+        ("Other command…", OpenKind::Other),
+        ("Edit associations…", OpenKind::Edit),
+    ];
+    for (label, kind) in fixed {
+        items.push(OpenItem {
+            label: label.to_string(),
+            note: String::new(),
+            default: false,
+            kind,
+        });
+    }
+    items
+}
+
+/// The menu "Open with".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenMenu {
+    /// The file.
+    pub location: tuifile_core::Location,
+    /// The mode of the file. An archive entry needs it.
+    pub mode: u32,
+    /// The items.
+    pub items: Vec<OpenItem>,
+    /// The selection.
+    pub list: ThemeMenu,
+}
+
+impl OpenMenu {
+    /// Make the menu. The first item has the selection.
+    pub fn new(location: tuifile_core::Location, mode: u32, items: Vec<OpenItem>) -> Self {
+        let list = ThemeMenu::new(0, items.len());
+        Self {
+            location,
+            mode,
+            items,
+            list,
+        }
+    }
+
+    /// The selected item.
+    pub fn selected(&self) -> Option<&OpenItem> {
+        self.items.get(self.list.selected)
+    }
+
+    /// Show the desktop file of the default program of the system.
+    pub fn set_desktop(&mut self, desktop: &str) {
+        for i in &mut self.items {
+            if i.kind == OpenKind::SystemDefault {
+                i.label = format!("{SYSTEM_DEFAULT}: {desktop}");
+            }
+        }
+    }
+}
+
+/// The association editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AssocMenu {
+    /// The name of the cursor file.
+    pub name: String,
+    /// The selection. The length is the number of lines.
+    pub list: ThemeMenu,
+}
+
+impl AssocMenu {
+    /// Make the editor for a file name and a number of lines.
+    pub fn new(name: String, len: usize) -> Self {
+        Self {
+            name,
+            list: ThemeMenu::new(0, len),
+        }
+    }
+
+    /// Change the number of lines. The selection stays in the list.
+    pub fn set_len(&mut self, len: usize, selected: usize) {
+        self.list = ThemeMenu::new(selected, len);
     }
 }
 
@@ -238,6 +380,37 @@ mod tests {
         assert_eq!(l.list.height, 1);
         assert_eq!(l.area.width, DIR_MENU_WIDTH);
         assert_eq!(l.theme_at(l.list.x, l.list.y, 0), None);
+    }
+
+    #[test]
+    fn open_items_order() {
+        let pairs: Vec<(String, String)> = [
+            ("*.txt", "hx"),
+            ("*.pdf", "zathura"),
+            ("*.md;*.txt", "kate"),
+            ("*.log", "hx"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .to_vec();
+        let items = open_items(&pairs, "a.txt");
+        let labels: Vec<&str> = items.iter().map(|i| i.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "hx",
+                "kate",
+                "zathura",
+                SYSTEM_DEFAULT,
+                "Other command…",
+                "Edit associations…"
+            ]
+        );
+        assert!(items[0].default && !items[1].default);
+        assert_eq!(items[0].note, "(*.txt)");
+        let mut m = OpenMenu::new(tuifile_core::Location::local("/a.txt"), 0, items);
+        m.set_desktop("x.desktop");
+        assert!(m.items[3].label.contains("x.desktop"));
+        assert_eq!(open_items(&[], "a")[0].kind, OpenKind::SystemDefault);
     }
 
     #[test]

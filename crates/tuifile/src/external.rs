@@ -27,6 +27,14 @@ pub enum External {
         /// The file.
         path: PathBuf,
     },
+    /// Open a file with a chosen command line. The path is the last
+    /// argument.
+    OpenWith {
+        /// The file.
+        path: PathBuf,
+        /// The command line, without the file.
+        command: String,
+    },
     /// Run a command of the command line with `sh -c`.
     Shell {
         /// The command.
@@ -68,6 +76,19 @@ pub fn pattern_set(pattern: &str) -> Result<globset::GlobSet, String> {
     builder.build().map_err(|e| e.to_string())
 }
 
+/// The indices of the lines that match a file name, in the order of the
+/// lines. A line with a bad pattern or an empty command does not match.
+pub fn matching_lines(pairs: &[(String, String)], name: &str) -> Vec<usize> {
+    pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, (pattern, command))| {
+            !command.trim().is_empty() && pattern_set(pattern).is_ok_and(|set| set.is_match(name))
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
 /// A file association: a set of patterns and a command line.
 #[derive(Debug, Clone)]
 pub struct Association {
@@ -92,21 +113,7 @@ impl Programs {
     /// Make the settings from the config. Return the errors of the
     /// section `[open]`. A bad line has no effect.
     pub fn new(c: &tuifile_core::config::Config) -> (Self, Vec<String>) {
-        let mut errors = Vec::new();
-        let mut open = Vec::new();
-        for (pattern, command) in &c.open {
-            if command.trim().is_empty() {
-                errors.push(format!("[open] \"{pattern}\": the command is empty"));
-                continue;
-            }
-            match pattern_set(pattern) {
-                Ok(patterns) => open.push(Association {
-                    patterns,
-                    command: command.clone(),
-                }),
-                Err(e) => errors.push(format!("[open] \"{pattern}\": {e}")),
-            }
-        }
+        let (open, errors) = build_open(&c.open);
         let programs = Self {
             editor: c.editor.clone(),
             gui_editors: c.gui_editors.clone(),
@@ -114,6 +121,20 @@ impl Programs {
             open,
         };
         (programs, errors)
+    }
+
+    /// Use new file associations. A bad line has no effect.
+    pub fn set_open(&mut self, pairs: &[(String, String)]) {
+        self.open = build_open(pairs).0;
+    }
+
+    /// The command line that opens a file with a chosen command, and
+    /// true when the command needs a terminal.
+    pub fn open_with_argv(&self, command: &str, path: &Path) -> (Vec<OsString>, bool) {
+        let mut argv: Vec<OsString> = command.split_whitespace().map(OsString::from).collect();
+        argv.push(path.as_os_str().to_os_string());
+        let terminal = !self.is_gui_program(&argv);
+        (argv, terminal)
     }
 
     /// The command line that opens a file, and true when the command
@@ -173,6 +194,26 @@ impl Programs {
             .chain(TERMINALS.iter().map(|s| (*s).to_string()))
             .find(|t| in_path(t, &path).is_some())
     }
+}
+
+/// Make the associations from the lines of `[open]`. Return the errors.
+fn build_open(pairs: &[(String, String)]) -> (Vec<Association>, Vec<String>) {
+    let mut errors = Vec::new();
+    let mut open = Vec::new();
+    for (pattern, command) in pairs {
+        if command.trim().is_empty() {
+            errors.push(format!("[open] \"{pattern}\": the command is empty"));
+            continue;
+        }
+        match pattern_set(pattern) {
+            Ok(patterns) => open.push(Association {
+                patterns,
+                command: command.clone(),
+            }),
+            Err(e) => errors.push(format!("[open] \"{pattern}\": {e}")),
+        }
+    }
+    (open, errors)
 }
 
 /// The file name of the program of a command line.
@@ -352,6 +393,26 @@ pub fn capture(command_text: &str, dir: &Path) -> std::io::Result<Captured> {
     })
 }
 
+/// The desktop file of the default program of the system for a file.
+///
+/// The function runs `xdg-mime` and blocks. It returns `None` for each
+/// error.
+pub fn default_desktop_file(path: &Path) -> Option<String> {
+    let query = |args: &[&OsStr]| -> Option<String> {
+        let out = Command::new("xdg-mime")
+            .arg("query")
+            .args(args)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()?;
+        let text = String::from_utf8(out.stdout).ok()?.trim().to_string();
+        (out.status.success() && !text.is_empty()).then_some(text)
+    };
+    let mime = query(&[OsStr::new("filetype"), path.as_os_str()])?;
+    query(&[OsStr::new("default"), OsStr::new(&mime)])
+}
+
 /// The command line that opens a file with the default program of the system.
 pub fn xdg_open_argv(path: &Path) -> Vec<OsString> {
     vec!["xdg-open".into(), path.as_os_str().to_os_string()]
@@ -366,6 +427,27 @@ pub fn shell_argv(command_text: &str) -> Vec<OsString> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn matching_lines_and_open_with() {
+        let pairs: Vec<(String, String)> = [
+            ("*.md;*.txt", "hx"),
+            ("[", "bad"),
+            ("*.pdf", " "),
+            ("*.TXT", "kate"),
+        ]
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .to_vec();
+        assert_eq!(matching_lines(&pairs, "a.txt"), [0, 3]);
+        assert!(matching_lines(&pairs, "a.pdf").is_empty());
+        let mut p = Programs::default();
+        p.set_open(&pairs);
+        assert_eq!(p.open.len(), 2);
+        let (argv, terminal) = p.open_with_argv("hx -w", Path::new("/a/b.txt"));
+        assert_eq!(strs(&argv), ["hx", "-w", "/a/b.txt"]);
+        assert!(terminal);
+        assert!(!p.open_with_argv("xdg-open", Path::new("/a")).1);
+    }
 
     fn strs(v: &[OsString]) -> Vec<&str> {
         v.iter().map(|s| s.to_str().unwrap()).collect()

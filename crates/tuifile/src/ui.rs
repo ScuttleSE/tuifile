@@ -1,6 +1,8 @@
 //! Drawing. These functions only read the state.
 
-use crate::menu::{DIR_MENU_WIDTH, DirMenu, DirMenuKind, MenuLayout, ThemeMenu};
+use crate::menu::{
+    AssocMenu, DIR_MENU_WIDTH, DirMenu, DirMenuKind, MenuLayout, OpenMenu, ThemeMenu,
+};
 use chrono::{DateTime, Local};
 use ratatui::{
     Frame,
@@ -147,6 +149,12 @@ pub fn draw(frame: &mut Frame, app: &App) {
     }
     if let Some(m) = &app.dir_menu {
         draw_dir_menu(frame, area, m, t);
+    }
+    if let Some(m) = &app.open_menu {
+        draw_open_menu(frame, area, m, t);
+    }
+    if let Some(m) = &app.assoc_menu {
+        draw_assoc_menu(frame, area, m, &app.open_pairs, t);
     }
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
@@ -498,6 +506,140 @@ fn draw_dir_menu(frame: &mut Frame, screen: Rect, menu: &DirMenu, t: &Theme) {
         ..layout.list
     };
     frame.render_widget(Paragraph::new(lines).style(base), inner);
+}
+
+/// Draw a menu box with a title and return the area for the lines.
+fn menu_box(frame: &mut Frame, layout: &MenuLayout, title: &str, t: &Theme) -> Rect {
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            title.to_string(),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base_style(t));
+    frame.render_widget(Clear, layout.area);
+    frame.render_widget(block, layout.area);
+    Rect {
+        height: layout.area.height.saturating_sub(2),
+        ..layout.list
+    }
+}
+
+/// The row of a menu with a selection marker and a label with a muted
+/// note. `label_color` is the color of the label.
+fn label_row(
+    selected: bool,
+    label: &str,
+    note: &str,
+    label_color: ratatui::style::Color,
+    width: usize,
+    t: &Theme,
+) -> Line<'static> {
+    let row = if selected {
+        Style::default()
+            .fg(label_color)
+            .bg(t.cursor)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(label_color)
+    };
+    let marker = if selected { " ▸ " } else { "   " };
+    let room = width.saturating_sub(3);
+    let label = fit(label, room);
+    let note = if note.is_empty() {
+        String::new()
+    } else {
+        fit(&format!("  {note}"), room.saturating_sub(label.width()))
+    };
+    let pad = room.saturating_sub(label.width() + note.width());
+    let note_style = if selected {
+        row.fg(t.muted).remove_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(t.muted)
+    };
+    Line::from(vec![
+        Span::styled(marker, row.fg(t.accent)),
+        Span::styled(label, row),
+        Span::styled(note, note_style),
+        Span::styled(" ".repeat(pad), row),
+    ])
+}
+
+/// Draw the menu "Open with".
+fn draw_open_menu(frame: &mut Frame, screen: Rect, menu: &OpenMenu, t: &Theme) {
+    let layout = MenuLayout::with_width(screen, &menu.list, DIR_MENU_WIDTH);
+    let inner = menu_box(frame, &layout, " Open with ", t);
+    let rows = usize::from(layout.list.height);
+    let width = usize::from(layout.list.width);
+    let mut lines: Vec<Line> = menu
+        .items
+        .iter()
+        .enumerate()
+        .skip(layout.offset)
+        .take(rows)
+        .map(|(i, item)| {
+            let label = if item.default {
+                format!("* {}", item.label)
+            } else {
+                format!("  {}", item.label)
+            };
+            label_row(i == menu.list.selected, &label, &item.note, t.fg, width, t)
+        })
+        .collect();
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        fit(" ↑↓ Select   Enter Open   Esc Close", width),
+        Style::default().fg(t.muted),
+    )));
+    frame.render_widget(Paragraph::new(lines).style(base_style(t)), inner);
+}
+
+/// Draw the association editor.
+fn draw_assoc_menu(
+    frame: &mut Frame,
+    screen: Rect,
+    menu: &AssocMenu,
+    pairs: &[(String, String)],
+    t: &Theme,
+) {
+    let layout = MenuLayout::with_width(screen, &menu.list, DIR_MENU_WIDTH);
+    let inner = menu_box(frame, &layout, " File associations ", t);
+    let rows = usize::from(layout.list.height);
+    let width = usize::from(layout.list.width);
+    let matching = crate::external::matching_lines(pairs, &menu.name);
+    let mut lines: Vec<Line> = if pairs.is_empty() {
+        vec![Line::from(Span::styled(
+            fit(" No associations. Push Insert to add one.", width),
+            Style::default().fg(t.muted),
+        ))]
+    } else {
+        pairs
+            .iter()
+            .enumerate()
+            .skip(layout.offset)
+            .take(rows)
+            .map(|(i, (pattern, command))| {
+                let color = if matching.contains(&i) {
+                    t.accent
+                } else {
+                    t.fg
+                };
+                let text = format!("{pattern}  →  {command}");
+                label_row(i == menu.list.selected, &text, "", color, width, t)
+            })
+            .collect()
+    };
+    let command = matching.first().map_or("xdg-open", |&i| pairs[i].1.trim());
+    lines.push(Line::from(Span::styled(
+        fit(&format!(" {}: {command}", menu.name), width),
+        Style::default().fg(t.muted),
+    )));
+    lines.push(Line::from(Span::styled(
+        fit(" Ins Add   Enter Change   Del Remove   Esc Close", width),
+        Style::default().fg(t.muted),
+    )));
+    frame.render_widget(Paragraph::new(lines).style(base_style(t)), inner);
 }
 
 fn menu_row(theme: &CoreTheme, selected: bool, width: usize, t: &Theme) -> Line<'static> {

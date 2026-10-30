@@ -183,6 +183,7 @@ impl Keymap {
             (KeyCode::Right, KeyModifiers::ALT, Action::Forward),
             (KeyCode::Down, KeyModifiers::ALT, Action::HistoryMenu),
             (KeyCode::Char('d'), ctrl, Action::Hotlist),
+            (KeyCode::Char('o'), KeyModifiers::ALT, Action::OpenWith),
             (KeyCode::F(5), KeyModifiers::ALT, Action::Pack),
             (KeyCode::F(9), none, Action::Follow),
             (KeyCode::F(3), shift, Action::ViewFocused),
@@ -250,6 +251,7 @@ impl Keymap {
             (KeyCode::Char('a'), MenuAction::Add),
             (KeyCode::Delete, MenuAction::Remove),
             (KeyCode::Char('d'), MenuAction::Remove),
+            (KeyCode::Char('e'), MenuAction::Change),
         ];
         for (code, action) in table {
             k.bind(KeyChord::new(code, none), Action::Menu(action));

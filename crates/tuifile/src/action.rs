@@ -151,6 +151,8 @@ pub enum Action {
     HistoryMenu,
     /// Open the hotlist menu.
     Hotlist,
+    /// Open the menu "Open with" for the cursor file.
+    OpenWith,
     /// Pack the marked entries into a new archive.
     Pack,
     /// Start or stop follow mode of the viewer.
@@ -168,7 +170,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 48] = [
+const NAMED: [(&str, Action); 49] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -210,6 +212,7 @@ const NAMED: [(&str, Action); 48] = [
     ("forward", Action::Forward),
     ("history", Action::HistoryMenu),
     ("hotlist", Action::Hotlist),
+    ("open_with", Action::OpenWith),
     ("pack", Action::Pack),
     ("follow", Action::Follow),
     ("view_focused", Action::ViewFocused),

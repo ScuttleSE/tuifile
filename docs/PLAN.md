@@ -169,6 +169,7 @@ The default keymap is the keymap of Double Commander.
 | Ctrl+U | Swap the panels. The active side does not change. |
 | Ctrl+Left / Ctrl+Right | Open the cursor directory in the other panel. On a file or on `..`, open the directory of the active panel. |
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
+| Alt+O | Open the menu "Open with" for the cursor file. |
 | Alt+T | Open the theme menu. |
 | Other text keys | Write in the command line. |
 
@@ -198,7 +199,7 @@ invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
 back forward history hotlist pack follow view_focused clip_copy
-clip_cut clip_paste copy_paths
+clip_cut clip_paste copy_paths open_with
 ```
 
 Example:
@@ -399,11 +400,42 @@ The program has a built-in list of graphical programs, for example
 adds to this list. A line with a bad pattern or an empty command shows
 in the dialog of the config errors.
 
-Milestone 7 adds the menu "open with" and the association editor. The
-association editor is a dialog. It shows the associations of the
-config and the default program of the system for the cursor file. The
-user can add, change and remove a line of `[open]` in the dialog. The
-program writes the config file safely and uses the change at once.
+Alt+O opens the menu "Open with" for the cursor file. The menu does not
+open for `..` or for a directory. The menu has these rows, in this
+order:
+
+1. Each association of `[open]` that matches the name. The row shows
+   the command and the pattern. A star marks the first match. This is
+   the default program.
+2. The commands of the other associations. Each command shows one time.
+3. `System default (xdg-open)`. When `xdg-mime` gives the desktop file
+   of the default program, the row shows it.
+4. `Other command…`. A dialog asks for a command line. The file is the
+   last argument.
+5. `Edit associations…`. This row opens the association editor.
+
+Enter on a command opens the file with this command. A file in an
+archive goes to a temporary directory first.
+
+The association editor shows the lines of `[open]` in the order of the
+config, as `pattern → command`. The lines that match the cursor file
+have the accent color. The last line of the box shows the command that
+opens the cursor file. Two dialogs add or change a line. The first
+dialog asks for the pattern. The second dialog asks for the command.
+The program shows an error and does not change the line in these cases.
+The pattern is bad, the pattern exists, or the command is empty.
+After each change, the program uses the new lines at once. It writes
+the section `[open]` to the config file in a background task. The
+program keeps the comments of the file. It does not change a file that
+has a TOML error.
+
+| Key | Function |
+|---|---|
+| Up, Down, Home, End | Select a line. |
+| Insert or `a` | Add a line above the selected line. |
+| Enter or `e` | Change the selected line. |
+| Delete or `d` | Remove the selected line. |
+| Esc or F10 | Close the editor. |
 
 After milestone 6, a file in an
 archive goes to a temporary directory before the program opens it.

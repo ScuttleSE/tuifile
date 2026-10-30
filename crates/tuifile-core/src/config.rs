@@ -160,6 +160,50 @@ impl Settings {
     }
 }
 
+/// Write the section `[open]` of a config file. Keep the other text
+/// and the comments of the file. This function blocks.
+///
+/// The function writes a temporary file in the same directory, calls
+/// `fsync` and then renames it. A crash does not leave a partial file.
+/// When the file has a TOML error, the function does not change it.
+pub fn write_open(path: &Path, pairs: &[(String, String)]) -> Result<(), String> {
+    let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let (text, permissions) = match fs::read_to_string(path) {
+        Ok(t) => (t, fs::metadata(path).ok().map(|m| m.permissions())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (String::new(), None),
+        Err(e) => return Err(error(&e)),
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| error(&e))?;
+    let mut table = toml_edit::Table::new();
+    for (pattern, command) in pairs {
+        table.insert(pattern, toml_edit::value(command.as_str()));
+    }
+    if pairs.is_empty() {
+        doc.remove("open");
+    } else {
+        doc.insert("open", toml_edit::Item::Table(table));
+    }
+    let new_text = doc.to_string();
+    Config::parse(&new_text).map_err(|e| error(&e))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| error(&"the path has no directory"))?;
+    fs::create_dir_all(dir).map_err(|e| error(&e))?;
+    let write = || -> io::Result<()> {
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".config.toml.")
+            .tempfile_in(dir)?;
+        io::Write::write_all(&mut tmp, new_text.as_bytes())?;
+        if let Some(p) = permissions {
+            tmp.as_file().set_permissions(p)?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        fs::File::open(dir)?.sync_all()
+    };
+    write().map_err(|e| error(&e))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
@@ -194,6 +238,37 @@ mod tests {
         let e = Config::parse("theme = \"a\"\neditor = 3\n").unwrap_err();
         assert!(e.starts_with("line 2: "), "{e}");
         assert!(!e.contains('\n'));
+    }
+
+    #[test]
+    fn write_open_keeps_other_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/config.toml");
+        let pairs = vec![
+            ("*.md".to_string(), "hx".to_string()),
+            ("*.pdf;*.ps".to_string(), "zathura".to_string()),
+        ];
+        write_open(&path, &pairs).unwrap();
+        assert_eq!(Config::load(&path).0.open, pairs);
+        fs::write(
+            &path,
+            "# my theme\ntheme = \"amber\"\n\n[open]\n\"*.txt\" = \"vi\"\n\n[keys]\n\"f2\" = \"view\"\n",
+        )
+        .unwrap();
+        write_open(&path, &pairs[..1]).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# my theme"));
+        let c = Config::load(&path).0;
+        assert_eq!(c.open, pairs[..1]);
+        assert_eq!(c.theme.as_deref(), Some("amber"));
+        assert_eq!(c.keys["f2"], "view");
+        write_open(&path, &[]).unwrap();
+        assert!(Config::load(&path).0.open.is_empty());
+        // A file with an error does not change.
+        fs::write(&path, "theme = = 3").unwrap();
+        assert!(write_open(&path, &pairs).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theme = = 3");
+        assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
     }
 
     #[test]

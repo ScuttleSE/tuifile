@@ -105,6 +105,29 @@ pub enum Purpose {
     },
     /// Search in the terminal viewer. The input line has the text.
     ViewerSearch,
+    /// Open a file with a command line. The input line has the command.
+    OpenWithCommand {
+        /// The file.
+        location: tuifile_core::Location,
+        /// The mode of the file.
+        mode: u32,
+    },
+    /// Add or change a file association. The input line has the pattern.
+    AssocPattern {
+        /// The line to change, or the place of the new line.
+        index: usize,
+        /// True to change a line, false to add a line.
+        change: bool,
+    },
+    /// Add or change a file association. The input line has the command.
+    AssocCommand {
+        /// The line to change, or the place of the new line.
+        index: usize,
+        /// True to change a line, false to add a line.
+        change: bool,
+        /// The pattern from the first dialog.
+        pattern: String,
+    },
     /// The error question of a job.
     JobError(JobId),
     /// The conflict question of a job.
