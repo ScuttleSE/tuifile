@@ -11,6 +11,7 @@ pub mod find_window;
 pub mod keymap;
 pub mod menu;
 pub mod mouse;
+pub mod multi_rename;
 pub mod ops;
 pub mod panel;
 pub mod state;

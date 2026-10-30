@@ -9,6 +9,7 @@ use crate::{
     dialog::DialogAction,
     find_window::FindAction,
     menu::MenuAction,
+    multi_rename::RenameAction,
     viewer::ViewerAction,
 };
 
@@ -199,6 +200,7 @@ impl Keymap {
             (KeyCode::Char('c'), KeyModifiers::ALT, Action::CopyPaths),
             (KeyCode::F(7), KeyModifiers::ALT, Action::Find),
             (KeyCode::Char('s'), ctrl, Action::QuickFilter),
+            (KeyCode::Char('m'), ctrl, Action::MultiRename),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -273,6 +275,48 @@ impl Keymap {
             return Some(a);
         }
         text_char(event).map(|c| Action::Results(FindAction::Char(c)))
+    }
+
+    /// Make the keymap of the multi-rename dialog.
+    ///
+    /// [`Keymap::multi_rename_action`] adds the text keys.
+    pub fn multi_rename() -> Self {
+        let none = KeyModifiers::NONE;
+        let shift = KeyModifiers::SHIFT;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Tab, none, RenameAction::Next),
+            (KeyCode::Tab, shift, RenameAction::Prev),
+            (KeyCode::Up, none, RenameAction::Scroll(-1)),
+            (KeyCode::Down, none, RenameAction::Scroll(1)),
+            (KeyCode::PageUp, none, RenameAction::PageUp),
+            (KeyCode::PageDown, none, RenameAction::PageDown),
+            (KeyCode::Left, none, RenameAction::Left),
+            (KeyCode::Right, none, RenameAction::Right),
+            (KeyCode::Home, none, RenameAction::Home),
+            (KeyCode::End, none, RenameAction::End),
+            (KeyCode::Backspace, none, RenameAction::Backspace),
+            (KeyCode::Delete, none, RenameAction::Delete),
+            (KeyCode::Enter, none, RenameAction::Confirm),
+            (KeyCode::Esc, none, RenameAction::Close),
+            (KeyCode::F(10), none, RenameAction::Close),
+        ];
+        for (code, modifiers, action) in table {
+            k.bind(
+                KeyChord::new(code, modifiers),
+                Action::MultiRenameDialog(action),
+            );
+        }
+        k
+    }
+
+    /// Find the action of a key in the multi-rename dialog. A text key
+    /// gives a character.
+    pub fn multi_rename_action(&self, event: &KeyEvent) -> Option<Action> {
+        if let Some(a) = self.action(event) {
+            return Some(a);
+        }
+        text_char(event).map(|c| Action::MultiRenameDialog(RenameAction::Char(c)))
     }
 
     /// Make the keymap of the quick filter line.
@@ -462,6 +506,43 @@ mod tests {
             k.action(&key(KeyCode::F(10), KeyModifiers::NONE)),
             Some(Action::Quit)
         );
+    }
+
+    #[test]
+    fn multi_rename_keys() {
+        let k = Keymap::double_commander();
+        assert_eq!(
+            k.action(&key(KeyCode::Char('m'), KeyModifiers::CONTROL)),
+            Some(Action::MultiRename)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(Action::Open)
+        );
+        let m = Keymap::multi_rename();
+        let act = |c, mods| m.multi_rename_action(&key(c, mods));
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            act(KeyCode::Tab, none),
+            Some(Action::MultiRenameDialog(RenameAction::Next))
+        );
+        assert_eq!(
+            act(KeyCode::Tab, KeyModifiers::SHIFT),
+            Some(Action::MultiRenameDialog(RenameAction::Prev))
+        );
+        assert_eq!(
+            act(KeyCode::Char(' '), none),
+            Some(Action::MultiRenameDialog(RenameAction::Char(' ')))
+        );
+        assert_eq!(
+            act(KeyCode::Down, none),
+            Some(Action::MultiRenameDialog(RenameAction::Scroll(1)))
+        );
+        assert_eq!(
+            act(KeyCode::Esc, none),
+            Some(Action::MultiRenameDialog(RenameAction::Close))
+        );
+        assert_eq!(act(KeyCode::Char('x'), KeyModifiers::CONTROL), None);
     }
 
     #[test]

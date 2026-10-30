@@ -19,6 +19,7 @@ use crate::{
     app::{App, Severity},
     dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
     find_window::{FindWindow, SearchState},
+    multi_rename::{self as mr, MultiRename},
     ops::Running,
     panel::{Panel, Row},
     theme::Theme,
@@ -148,6 +149,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(w) = &app.find {
         draw_find(frame, area, w, t);
     }
+    if let Some(m) = &app.multi_rename {
+        draw_multi_rename(frame, area, m, t);
+    }
     if let Some(m) = &app.theme_menu {
         draw_theme_menu(frame, area, m, &app.themes, t);
     }
@@ -265,6 +269,255 @@ fn draw_find(frame: &mut Frame, screen: Rect, w: &FindWindow, t: &Theme) {
                 width.saturating_sub(1),
             );
             Line::from(Span::styled(format!(" {text}"), style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).style(base), a.list);
+}
+
+/// The width of the label column of the multi-rename dialog.
+const RENAME_LABEL_WIDTH: u16 = 14;
+/// The column where the Case choice starts, relative to the inner area.
+const RENAME_CASE_COLUMN: u16 = 23;
+/// The columns where the step field and the digits field start.
+const RENAME_STEP_COLUMN: u16 = 26;
+const RENAME_DIGITS_COLUMN: u16 = 40;
+/// The width of the fields of the counter.
+const RENAME_COUNTER_WIDTH: usize = 6;
+const RENAME_DIGITS_WIDTH: usize = 4;
+/// The width of the buttons line: two buttons and the gap.
+const RENAME_BUTTONS_WIDTH: u16 = 22;
+
+/// The areas of the multi-rename dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RenameAreas {
+    /// The window with its border. It covers both panels.
+    pub window: Rect,
+    /// The inner area of the window.
+    pub inner: Rect,
+    /// The rows of the fields: pattern, search, replace, switches, counter.
+    pub fields: [Rect; 5],
+    /// The line with the error or the summary.
+    pub message: Rect,
+    /// The line with the buttons.
+    pub buttons: Rect,
+    /// The header of the list.
+    pub header: Rect,
+    /// The rows of the list.
+    pub list: Rect,
+}
+
+impl RenameAreas {
+    /// Calculate the areas for a screen. A screen that is too small gives `None`.
+    pub fn new(screen: Rect) -> Option<Self> {
+        let areas = Areas::new(screen)?;
+        let window = areas.panels[0].union(areas.panels[1]);
+        let inner = Block::default().borders(Borders::ALL).inner(window);
+        let [f0, f1, f2, f3, f4, message, buttons, header, list] = Layout::vertical([
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Length(1),
+            Constraint::Min(0),
+        ])
+        .areas(inner);
+        Some(Self {
+            window,
+            inner,
+            fields: [f0, f1, f2, f3, f4],
+            message,
+            buttons,
+            header,
+            list,
+        })
+    }
+
+    /// The focus index of the field or the button at a cell.
+    pub fn focus_at(&self, col: u16, row: u16) -> Option<usize> {
+        let x = col.checked_sub(self.inner.x)?;
+        let pos = ratatui::layout::Position::new(col, row);
+        if self.buttons.contains(pos) {
+            let start = self.inner.width.saturating_sub(RENAME_BUTTONS_WIDTH) / 2;
+            return match x.checked_sub(start)? {
+                0..10 => Some(mr::FOCUS_RENAME),
+                12..22 => Some(mr::FOCUS_CANCEL),
+                _ => None,
+            };
+        }
+        let i = self.fields.iter().position(|r| r.contains(pos))?;
+        Some(match i {
+            0 => mr::FOCUS_PATTERN,
+            1 => mr::FOCUS_SEARCH,
+            2 => mr::FOCUS_REPLACE,
+            3 if x < RENAME_CASE_COLUMN => mr::FOCUS_REGEX,
+            3 => mr::FOCUS_CASE,
+            _ if x < RENAME_STEP_COLUMN => mr::FOCUS_START,
+            _ if x < RENAME_DIGITS_COLUMN => mr::FOCUS_STEP,
+            _ => mr::FOCUS_DIGITS,
+        })
+    }
+}
+
+/// The number of rows of the list of the multi-rename dialog.
+pub fn rename_list_rows(screen: Rect) -> usize {
+    RenameAreas::new(screen).map_or(1, |a| usize::from(a.list.height).max(1))
+}
+
+/// A line with a label and a text input.
+fn rename_field<'a>(
+    label: &str,
+    input: &crate::dialog::TextInput,
+    width: usize,
+    focused: bool,
+    t: &Theme,
+) -> Vec<Span<'a>> {
+    let mut spans = vec![Span::styled(
+        fit(&format!(" {label}"), usize::from(RENAME_LABEL_WIDTH)),
+        Style::default().fg(t.muted),
+    )];
+    spans.extend(input_line(input, width, t, focused).spans);
+    spans
+}
+
+/// The style of a switch or a choice in the multi-rename dialog.
+fn rename_choice_style(focused: bool, t: &Theme) -> Style {
+    if focused {
+        Style::default()
+            .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
+            .bg(t.accent)
+            .add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(t.fg).bg(t.border)
+    }
+}
+
+/// Draw the multi-rename dialog over the panels.
+fn draw_multi_rename(frame: &mut Frame, screen: Rect, m: &MultiRename, t: &Theme) {
+    let Some(a) = RenameAreas::new(screen) else {
+        return;
+    };
+    let base = base_style(t);
+    let title = format!(" Multi-rename: {} ", path_label(&m.dir));
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            fit_left(&title, usize::from(a.window.width.saturating_sub(4))),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    frame.render_widget(Clear, a.window);
+    frame.render_widget(block, a.window);
+
+    let text_width = usize::from(a.inner.width.saturating_sub(RENAME_LABEL_WIDTH + 2));
+    let mut line = |i: usize, spans: Vec<Span<'static>>| {
+        frame.render_widget(Paragraph::new(Line::from(spans)).style(base), a.fields[i]);
+    };
+    let text_field = |label: &str, focus: usize, width: usize| {
+        let input = m.input(focus).cloned().unwrap_or_default();
+        rename_field(label, &input, width, m.focus == focus, t)
+    };
+    line(0, text_field("Name pattern", mr::FOCUS_PATTERN, text_width));
+    line(1, text_field("Search", mr::FOCUS_SEARCH, text_width));
+    line(2, text_field("Replace", mr::FOCUS_REPLACE, text_width));
+    let regex = format!("{:<9}", if m.regex { "[x] on" } else { "[ ] off" });
+    let case = format!("‹ {:<11} ›", mr::case_text(m.case));
+    line(
+        3,
+        vec![
+            Span::styled(
+                fit(" Regex", usize::from(RENAME_LABEL_WIDTH)),
+                Style::default().fg(t.muted),
+            ),
+            Span::styled(regex, rename_choice_style(m.focus == mr::FOCUS_REGEX, t)),
+            Span::styled(" Case ", Style::default().fg(t.muted)),
+            Span::styled(case, rename_choice_style(m.focus == mr::FOCUS_CASE, t)),
+        ],
+    );
+    let mut counter = text_field("Counter start", mr::FOCUS_START, RENAME_COUNTER_WIDTH);
+    counter.push(Span::styled(" step", Style::default().fg(t.muted)));
+    counter.extend(text_field("", mr::FOCUS_STEP, RENAME_COUNTER_WIDTH).split_off(1));
+    counter.push(Span::styled(" digits", Style::default().fg(t.muted)));
+    counter.extend(text_field("", mr::FOCUS_DIGITS, RENAME_DIGITS_WIDTH).split_off(1));
+    line(4, counter);
+
+    let width = usize::from(a.inner.width);
+    let message = match m.error() {
+        Some(e) => Span::styled(fit(&format!(" {e}"), width), base.fg(t.crit)),
+        None => {
+            let mut text = format!(" {} entries · {} change", m.len(), m.changed());
+            if m.problems() > 0 {
+                text.push_str(&format!(" · {} with a problem", m.problems()));
+            }
+            let color = if m.problems() > 0 { t.crit } else { t.muted };
+            Span::styled(fit(&text, width), base.fg(color))
+        }
+    };
+    frame.render_widget(Paragraph::new(Line::from(message)).style(base), a.message);
+
+    let enabled = m.can_rename();
+    let button = |label: &str, focus: usize, on: bool| {
+        let style = if m.focus == focus {
+            Style::default()
+                .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
+                .bg(if on { t.accent } else { t.muted })
+                .add_modifier(Modifier::BOLD)
+        } else if on {
+            Style::default().fg(t.fg)
+        } else {
+            Style::default().fg(t.dim)
+        };
+        Span::styled(format!("[ {label} ]"), style)
+    };
+    let pad = usize::from(a.inner.width.saturating_sub(RENAME_BUTTONS_WIDTH) / 2);
+    let buttons = Line::from(vec![
+        Span::raw(" ".repeat(pad)),
+        button("Rename", mr::FOCUS_RENAME, enabled),
+        Span::raw("  "),
+        button("Cancel", mr::FOCUS_CANCEL, true),
+    ]);
+    frame.render_widget(Paragraph::new(buttons).style(base), a.buttons);
+
+    let half = width.saturating_sub(5) / 2;
+    let header = format!(
+        " {}   {}",
+        fit("Old name", half),
+        fit("New name   (↑↓ PgUp PgDn scroll)", half)
+    );
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            fit(&header, width),
+            Style::default().fg(t.muted),
+        )))
+        .style(base),
+        a.header,
+    );
+
+    let rows = usize::from(a.list.height);
+    let lines: Vec<Line> = m
+        .planned()
+        .iter()
+        .skip(m.offset)
+        .take(rows)
+        .map(|p| {
+            let old = p.old.to_string_lossy();
+            let new = p.new.to_string_lossy();
+            let (style, new_text) = match p.problem {
+                Some(problem) => {
+                    let reason = format!("  [{}]", mr::problem_text(problem));
+                    let room = half.saturating_sub(reason.width());
+                    (base.fg(t.crit), format!("{}{reason}", fit(&new, room)))
+                }
+                None if p.old == p.new => (base.fg(t.muted), fit(&new, half)),
+                None => (base.fg(t.fg), fit(&new, half)),
+            };
+            Line::from(Span::styled(
+                format!(" {} → {}", fit(&old, half), new_text),
+                style,
+            ))
         })
         .collect();
     frame.render_widget(Paragraph::new(lines).style(base), a.list);
@@ -1893,5 +2146,24 @@ mod tests {
             app.handle_action(a);
         }
         assert_eq!(app.panels[0].tab().cursor(), 0);
+    }
+
+    #[test]
+    fn rename_areas_find_the_focus() {
+        let a = RenameAreas::new(Rect::new(0, 0, 100, 30)).expect("areas");
+        let x = a.inner.x;
+        let at = |dx: u16, r: Rect| a.focus_at(x + dx, r.y);
+        assert_eq!(at(20, a.fields[0]), Some(mr::FOCUS_PATTERN));
+        assert_eq!(at(20, a.fields[2]), Some(mr::FOCUS_REPLACE));
+        assert_eq!(at(15, a.fields[3]), Some(mr::FOCUS_REGEX));
+        assert_eq!(at(30, a.fields[3]), Some(mr::FOCUS_CASE));
+        assert_eq!(at(16, a.fields[4]), Some(mr::FOCUS_START));
+        assert_eq!(at(30, a.fields[4]), Some(mr::FOCUS_STEP));
+        assert_eq!(at(42, a.fields[4]), Some(mr::FOCUS_DIGITS));
+        let start = a.inner.width.saturating_sub(RENAME_BUTTONS_WIDTH) / 2;
+        assert_eq!(at(start + 2, a.buttons), Some(mr::FOCUS_RENAME));
+        assert_eq!(at(start + 15, a.buttons), Some(mr::FOCUS_CANCEL));
+        assert_eq!(at(0, a.buttons), None);
+        assert_eq!(at(0, a.list), None);
     }
 }

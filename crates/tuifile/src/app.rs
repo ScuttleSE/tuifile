@@ -35,6 +35,7 @@ use crate::{
         ThemeMenu, open_items,
     },
     mouse::{self, ClickTracker, MouseInput, MouseKind},
+    multi_rename::{FOCUS_CANCEL, MultiRename, RenameAction},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId, Row, Tab},
     state::{SavedState, Side, StartPlan},
@@ -443,6 +444,9 @@ pub struct App {
     /// The result window of the file search, when it is open. It covers the panels.
     pub find: Option<FindWindow>,
     find_keys: Keymap,
+    /// The multi-rename dialog, when it is open. It covers the panels.
+    pub multi_rename: Option<MultiRename>,
+    rename_keys: Keymap,
     filter_keys: Keymap,
     find_generation: u64,
     clicks: ClickTracker,
@@ -548,6 +552,8 @@ impl App {
             view_generation: 0,
             find: None,
             find_keys: Keymap::results(),
+            multi_rename: None,
+            rename_keys: Keymap::multi_rename(),
             filter_keys: Keymap::quick_filter(),
             find_generation: 0,
             quit_pending: false,
@@ -739,6 +745,8 @@ impl App {
             Action::Open => self.open_cursor(),
             Action::Find => self.open_find(),
             Action::Results(a) => self.handle_find_action(a),
+            Action::MultiRename => self.open_multi_rename(),
+            Action::MultiRenameDialog(a) => self.handle_multi_rename_action(a),
             Action::QuickFilter => self.panels[id].tab_mut().open_filter(),
             Action::Filter(a) => self.handle_filter_action(a, page),
             Action::Parent => {
@@ -845,6 +853,8 @@ impl App {
                     &self.viewer_keys
                 } else if self.find.is_some() {
                     &self.find_keys
+                } else if self.multi_rename.is_some() {
+                    &self.rename_keys
                 } else {
                     &self.keymap
                 };
@@ -1636,6 +1646,126 @@ impl App {
         self.dirty = true;
     }
 
+    /// Open the multi-rename dialog for the marked entries that show, or
+    /// else for the cursor entry. An archive gives an error.
+    fn open_multi_rename(&mut self) {
+        let tab = self.panels[self.active].tab();
+        let location = tab.location();
+        if !location.is_local() {
+            self.open_dialog(Dialog::confirm(
+                "Multi-rename",
+                vec![READ_ONLY.into()],
+                &OK_BUTTON,
+                Tone::Danger,
+                Purpose::Notice,
+            ));
+            return;
+        }
+        let targets = tab.target_entries();
+        if targets.is_empty() {
+            self.status_message = Some(("No entry to rename".into(), Severity::Info));
+            return;
+        }
+        let names: std::collections::HashSet<&std::ffi::OsStr> =
+            targets.iter().map(|e| e.name()).collect();
+        let others = tab
+            .all_entries()
+            .iter()
+            .map(Entry::name)
+            .filter(|n| !names.contains(n))
+            .map(OsString::from)
+            .collect();
+        let inputs = targets
+            .iter()
+            .map(|e| tuifile_core::rename::RenameInput {
+                name: e.name().to_os_string(),
+                is_dir: e.is_dir_like(),
+                mtime: Some(e.mtime()),
+            })
+            .collect();
+        let dir = location.path.clone();
+        let parent = dir
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        self.multi_rename = Some(MultiRename::new(dir, parent, inputs, others));
+    }
+
+    /// The number of rows of the list of the multi-rename dialog.
+    fn rename_rows(&self) -> usize {
+        ui::rename_list_rows(self.screen)
+    }
+
+    fn handle_multi_rename_action(&mut self, action: RenameAction) {
+        let rows = self.rename_rows();
+        let Some(m) = &mut self.multi_rename else {
+            return;
+        };
+        match action {
+            RenameAction::Close => self.multi_rename = None,
+            RenameAction::Confirm => {
+                if m.focus == FOCUS_CANCEL {
+                    self.multi_rename = None;
+                } else if m.can_rename() {
+                    self.start_multi_rename();
+                }
+            }
+            other => m.handle(other, rows),
+        }
+    }
+
+    /// Close the dialog and start the job. The cursor goes to the new
+    /// name of the cursor entry. After a job without a skip, the panel
+    /// loses all marks.
+    fn start_multi_rename(&mut self) {
+        let Some(m) = self.multi_rename.take() else {
+            return;
+        };
+        let select = self.panels[self.active]
+            .tab()
+            .cursor_entry()
+            .and_then(|e| m.new_name_of(e.name()));
+        self.push_job(Job {
+            spec: JobSpec::MultiRename {
+                dir: m.dir.clone(),
+                pairs: m.pairs(),
+            },
+            source_panel: Some(self.active),
+            select,
+        });
+    }
+
+    /// Change the state for a mouse input in the multi-rename dialog.
+    fn handle_rename_mouse(&mut self, m: MouseInput) {
+        let action = match m.kind {
+            MouseKind::WheelUp => Some(RenameAction::Scroll(-mouse::WHEEL_ROWS)),
+            MouseKind::WheelDown => Some(RenameAction::Scroll(mouse::WHEEL_ROWS)),
+            MouseKind::Left => {
+                if let Some(focus) =
+                    ui::RenameAreas::new(self.screen).and_then(|a| a.focus_at(m.col, m.row))
+                {
+                    self.handle_multi_rename_action(RenameAction::Focus(focus));
+                    match focus {
+                        crate::multi_rename::FOCUS_REGEX | crate::multi_rename::FOCUS_CASE => {
+                            Some(RenameAction::Char(' '))
+                        }
+                        crate::multi_rename::FOCUS_RENAME | FOCUS_CANCEL => {
+                            Some(RenameAction::Confirm)
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(a) = action {
+            self.handle_multi_rename_action(a);
+        }
+        self.dirty = true;
+    }
+
     /// The size of the text area of the terminal viewer: columns and rows.
     fn viewer_size(&self) -> (usize, usize) {
         let body = ui::viewer_body(self.screen);
@@ -2317,6 +2447,17 @@ impl App {
         } else {
             (format!("{title}: complete"), Severity::Info)
         });
+        if !report.left.is_empty() {
+            let mut lines = vec!["These entries keep a temporary name:".to_string()];
+            lines.extend(report.left.iter().map(|p| p.display().to_string()));
+            self.open_dialog(Dialog::confirm(
+                "Multi-rename",
+                lines,
+                &OK_BUTTON,
+                Tone::Danger,
+                Purpose::Notice,
+            ));
+        }
         let clean = !report.stopped && report.skipped == 0;
         for id in 0..2 {
             let tab = self.panels[id].tab_mut();
@@ -2448,6 +2589,10 @@ impl App {
                     }
                 } else if self.find.is_some() {
                     if let Some(action) = self.find_keys.results_action(&key) {
+                        self.handle_action(action);
+                    }
+                } else if self.multi_rename.is_some() {
+                    if let Some(action) = self.rename_keys.multi_rename_action(&key) {
                         self.handle_action(action);
                     }
                 } else if self.panels[self.active].tab().filter_open() {
@@ -2717,6 +2862,9 @@ impl App {
         }
         if self.viewer.is_none() && self.find.is_some() {
             return self.handle_find_mouse(m, now);
+        }
+        if self.viewer.is_none() && self.multi_rename.is_some() {
+            return self.handle_rename_mouse(m);
         }
         if self.viewer.is_some() {
             let bar = ui::viewer_key_bar(self.screen);
@@ -4106,6 +4254,125 @@ mod tests {
     fn alt_f7() -> Input {
         use crossterm::event::{KeyCode, KeyModifiers};
         Input::Key(KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT))
+    }
+
+    fn ctrl_m() -> Input {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        Input::Key(KeyEvent::new(KeyCode::Char('m'), KeyModifiers::CONTROL))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn multi_rename_dialog_runs_the_job() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in ["a.txt", "b.txt", "c.md"] {
+            std::fs::write(dir.path().join(n), n.as_bytes()).expect("write");
+        }
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        // The cursor is on "..". Nothing to rename.
+        app.handle_input(ctrl_m());
+        assert!(app.multi_rename.is_none());
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_action(Action::ToggleMark);
+        app.handle_action(Action::ToggleMark);
+        app.handle_input(ctrl_m());
+        let m = app.multi_rename.as_ref().expect("dialog");
+        assert_eq!(m.len(), 2);
+        // The default pattern changes nothing. Enter does not start a job.
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.multi_rename.is_some());
+        assert!(app.jobs.running().is_none());
+        for _ in 0..7 {
+            app.handle_input(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "[N]_[C].[E]");
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(text.contains("→ a_1.txt"), "{text}");
+        assert!(text.contains("→ b_2.txt"), "{text}");
+        assert!(text.contains("Name pattern"), "{text}");
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.multi_rename.is_none());
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert!(dir.path().join("a_1.txt").is_file());
+        assert!(dir.path().join("b_2.txt").is_file());
+        assert!(dir.path().join("c.md").is_file());
+        assert!(!dir.path().join("a.txt").exists());
+        assert_eq!(app.panels[0].tab().marked_entries().len(), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn multi_rename_uses_cursor_entry_and_escape_closes() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        std::fs::write(dir.path().join("b.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "b.txt");
+        app.handle_input(ctrl_m());
+        assert_eq!(app.multi_rename.as_ref().map(MultiRename::len), Some(1));
+        // The other entry exists: the new name is a problem.
+        for _ in 0..7 {
+            app.handle_input(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "a.txt");
+        assert!(!app.multi_rename.as_ref().expect("dialog").can_rename());
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.multi_rename.is_some());
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.multi_rename.is_none());
+        assert!(dir.path().join("b.txt").is_file());
+    }
+
+    #[tokio::test]
+    async fn multi_rename_ignores_marks_that_do_not_show() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in ["a.txt", "b.txt", "c.md"] {
+            std::fs::write(dir.path().join(n), b"x").expect("write");
+        }
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::MarkAll);
+        app.panels[0].tab_mut().open_filter();
+        type_text(&mut app, "md");
+        app.handle_input(key(crossterm::event::KeyCode::Enter));
+        app.handle_input(ctrl_m());
+        let m = app.multi_rename.as_ref().expect("dialog");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m.planned()[0].old, "c.md");
+    }
+
+    #[tokio::test]
+    async fn multi_rename_in_an_archive_shows_an_error() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = std::fs::File::create(dir.path().join("a.zip")).expect("create");
+        let mut w = zip::ZipWriter::new(file);
+        w.start_file("f.txt", zip::write::SimpleFileOptions::default())
+            .expect("start");
+        w.write_all(b"hello").expect("write");
+        w.finish().expect("finish");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.panels[0].tab_mut().set_cursor(1);
+        app.handle_action(Action::Open);
+        settle(&mut app, &mut rx).await;
+        app.panels[0].tab_mut().set_cursor(1);
+        app.handle_input(ctrl_m());
+        assert!(app.multi_rename.is_none());
+        assert_eq!(app.dialogs.len(), 1);
+        assert_eq!(app.dialogs[0].purpose, Purpose::Notice);
     }
 
     #[tokio::test]

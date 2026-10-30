@@ -272,6 +272,16 @@ mod tests {
     }
 
     #[test]
+    fn control_m_is_not_enter() {
+        let e = key_event(&press(Key::M, CTRL)).unwrap();
+        assert_eq!(e.code, KeyCode::Char('m'));
+        assert_eq!(e.modifiers, KeyModifiers::CONTROL);
+        let e = key_event(&press(Key::Enter, NONE)).unwrap();
+        assert_eq!(e.code, KeyCode::Enter);
+        assert_eq!(e.modifiers, KeyModifiers::NONE);
+    }
+
+    #[test]
     fn shift_tab_is_backtab() {
         let shift = Modifiers::SHIFT;
         let e = key_event(&press(Key::Tab, shift)).unwrap();

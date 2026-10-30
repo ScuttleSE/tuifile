@@ -3,8 +3,8 @@
 use tuifile_core::SortKey;
 
 use crate::{
-    dialog::DialogAction, find_window::FindAction, menu::MenuAction, panel::PanelId,
-    viewer::ViewerAction,
+    dialog::DialogAction, find_window::FindAction, menu::MenuAction, multi_rename::RenameAction,
+    panel::PanelId, viewer::ViewerAction,
 };
 
 /// An action of the quick filter line.
@@ -203,10 +203,14 @@ pub enum Action {
     QuickFilter,
     /// An action in the quick filter line.
     Filter(FilterAction),
+    /// Open the multi-rename dialog for the marked entries or the cursor entry.
+    MultiRename,
+    /// An action in the multi-rename dialog.
+    MultiRenameDialog(RenameAction),
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 51] = [
+const NAMED: [(&str, Action); 52] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -258,6 +262,7 @@ const NAMED: [(&str, Action); 51] = [
     ("copy_paths", Action::CopyPaths),
     ("find", Action::Find),
     ("quick_filter", Action::QuickFilter),
+    ("multi_rename", Action::MultiRename),
 ];
 
 impl Action {
@@ -289,5 +294,6 @@ mod tests {
         assert_eq!(Action::from_name("Copy"), None);
         assert_eq!(Action::from_name("find"), Some(Action::Find));
         assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
+        assert_eq!(Action::from_name("multi_rename"), Some(Action::MultiRename));
     }
 }

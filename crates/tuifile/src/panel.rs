@@ -249,6 +249,11 @@ impl Tab {
             .collect()
     }
 
+    /// All entries of the directory, also the entries that do not show.
+    pub fn all_entries(&self) -> &[Entry] {
+        &self.entries
+    }
+
     /// The entries for a command: the marked entries, or else the cursor entry.
     pub fn target_entries(&self) -> Vec<&Entry> {
         let marked = self.marked_entries();
