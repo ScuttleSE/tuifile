@@ -130,6 +130,11 @@ does the same checks.
     cargo clippy --workspace --all-targets -- -D warnings
     cargo test --workspace
     cargo xtask doclint
+    cargo deny check
+
+The check `cargo deny check` is optional. The hook skips it when
+`cargo-deny` is not installed or when the advisory database is not
+available. Install the tool with `cargo install cargo-deny --locked`.
 
 Write tests for new logic. Test the logic in `tuifile-core` and in the
 state code. Do not test the drawing code unless a test is easy.

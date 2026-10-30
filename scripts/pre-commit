@@ -7,3 +7,20 @@ cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --quiet -- -D warnings
 cargo test --workspace --quiet
 cargo xtask doclint
+
+# The check of the dependencies needs `cargo-deny`. Without the tool the
+# hook only shows a warning. A failed fetch of the advisory database
+# (no network) is a warning too. An advisory is an error.
+if cargo deny --version >/dev/null 2>&1; then
+    cargo deny --offline --log-level error check licenses bans sources
+    if ! out=$(cargo deny --log-level error check advisories 2>&1); then
+        if echo "$out" | grep -qi "failed to fetch\|failed to open\|network\|could not resolve\|unable to"; then
+            echo "warning: cargo deny cannot read the advisory database. Skipped." >&2
+        else
+            echo "$out" >&2
+            exit 1
+        fi
+    fi
+else
+    echo "warning: cargo-deny is not installed. Dependency check skipped." >&2
+fi
