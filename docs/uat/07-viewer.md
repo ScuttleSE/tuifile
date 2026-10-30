@@ -82,4 +82,4 @@ Give your opinion on these subjects. Write a note in the column "Note".
 | 4 | Tests 13, 14 and 16: the clipboard keys did nothing in window mode. egui changed them to clipboard events. | Convert the clipboard events to keys. | `6393c68` | Complete |
 | 5 | Ctrl+V did nothing. egui sent a paste event only when the clipboard had text. | Disable the clipboard keys of egui. | `9fc5cea` | Complete |
 | 6 | The top bar, the bottom bar and the search of the viewer did not look like the TUI. | Use the font, the bars and the dialog layout of the TUI. | `85105fa` | Complete |
-| 7 | F3 on an image showed hex in the terminal viewer. | F3 on an image opens the viewer window when Wayland is available. | this commit | Complete |
+| 7 | F3 on an image showed hex in the terminal viewer. | F3 on an image opens the viewer window when Wayland is available. | `b21364e` | Complete |
