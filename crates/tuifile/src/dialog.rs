@@ -66,6 +66,12 @@ pub enum Purpose {
         /// The entries.
         sources: Vec<PathBuf>,
     },
+    /// Copy entries from an archive. The input line has the target
+    /// directory.
+    Extract {
+        /// The entries.
+        sources: Vec<tuifile_core::Location>,
+    },
     /// Delete entries permanently.
     Delete {
         /// The entries.

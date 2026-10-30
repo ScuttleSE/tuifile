@@ -39,7 +39,7 @@ impl Drop for TempGuard {
     }
 }
 
-fn temp_path(dir: &Path) -> PathBuf {
+pub(crate) fn temp_path(dir: &Path) -> PathBuf {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut bytes = [0u8; 8];
     let random = match rustix::rand::getrandom(&mut bytes, rustix::rand::GetRandomFlags::empty()) {

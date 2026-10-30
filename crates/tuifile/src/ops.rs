@@ -14,9 +14,10 @@ use std::{
 };
 
 use tokio::sync::{mpsc, oneshot};
+use tuifile_core::Location;
 use tuifile_core::ops::{
     ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, Progress, Report,
-    move_to_trash, run_delete, run_transfer,
+    move_to_trash, run_delete, run_extract, run_transfer,
 };
 
 use crate::{app::AppEvent, panel::PanelId};
@@ -43,6 +44,14 @@ pub enum JobSpec {
         dest: PathBuf,
         /// Compare the BLAKE3 hashes after the copy.
         check_content: bool,
+    },
+    /// Copy entries from a VFS, for example an archive, into a local
+    /// directory.
+    Extract {
+        /// The entries.
+        sources: Vec<Location>,
+        /// The target directory.
+        dest: PathBuf,
     },
     /// Delete entries permanently.
     Delete {
@@ -78,6 +87,7 @@ impl JobSpec {
             JobSpec::Transfer {
                 mode: Mode::Move, ..
             } => "Move",
+            JobSpec::Extract { .. } => "Extract",
             JobSpec::Delete { .. } => "Delete",
             JobSpec::Trash { .. } => "Trash",
             JobSpec::MakeDir { .. } => "Make directory",
@@ -347,6 +357,11 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
                 check_content: *check_content,
             };
             run_transfer(sources, dest, opts, ctl, h)
+        }
+        JobSpec::Extract { sources, dest } => {
+            // The job runs in a blocking task of the runtime.
+            let rt = tokio::runtime::Handle::current();
+            run_extract(&rt, sources, dest, ctl, h)
         }
         JobSpec::Delete { paths } => run_delete(paths, ctl, h),
         JobSpec::Trash { paths } => trash_all(h, paths, ctl),

@@ -1441,13 +1441,29 @@ impl App {
         if mode == Mode::Move && !self.active_writable() {
             return;
         }
-        if !self.panels[self.active].tab().location().is_local() {
-            let text = "Copy from an archive is not available yet";
-            self.status_message = Some((text.into(), Severity::Warn));
-            return;
-        }
         if !self.panels[1 - self.active].tab().location().is_local() {
             self.status_message = Some((READ_ONLY.into(), Severity::Error));
+            return;
+        }
+        let tab = self.panels[self.active].tab();
+        if !tab.location().is_local() {
+            let sources: Vec<Location> = tab
+                .target_entries()
+                .iter()
+                .map(|e| tab.location().join(e.name()))
+                .collect();
+            let paths: Vec<PathBuf> = sources.iter().map(|l| l.path.clone()).collect();
+            if sources.is_empty() {
+                return;
+            }
+            let dest = self.panels[1 - self.active].tab().location().path.clone();
+            let d = Dialog::input(
+                "Extract",
+                format!("Copy {} from the archive to:", Self::describe(&paths)),
+                dest.to_string_lossy(),
+                Purpose::Extract { sources },
+            );
+            self.open_dialog(d);
             return;
         }
         let sources = self.target_paths();
@@ -1599,6 +1615,14 @@ impl App {
                     check_content: b == 1,
                 };
                 (spec, None)
+            }
+            (Purpose::Extract { sources }, Some(0)) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return;
+                }
+                let dest = active_dir.join(expand_home(text));
+                (JobSpec::Extract { sources, dest }, None)
             }
             (Purpose::Delete { paths }, Some(1)) => (JobSpec::Delete { paths }, None),
             (Purpose::Trash { paths }, Some(0)) => (JobSpec::Trash { paths }, None),
@@ -2221,6 +2245,7 @@ mod tests {
 
     #[tokio::test]
     async fn archive_opens_as_directory() {
+        use crossterm::event::KeyCode;
         use std::io::Write;
         let dir = tempfile::tempdir().expect("tempdir");
         let file = std::fs::File::create(dir.path().join("a.zip")).expect("create");
@@ -2254,6 +2279,14 @@ mod tests {
         assert!(app.dialogs.is_empty());
         // The snapshot keeps the directory of the archive.
         assert_eq!(app.snapshot().left, Some(dir.path().to_path_buf()));
+        // F5 copies from the archive to the other panel.
+        app.handle_input(key(KeyCode::F(5)));
+        assert_eq!(app.dialogs.len(), 1);
+        app.handle_input(key(KeyCode::Enter));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        let copy = dir.path().join("sub/f.txt");
+        assert_eq!(std::fs::read(copy).expect("extract"), b"hello");
         app.handle_action(Action::Parent);
         settle(&mut app, &mut rx).await;
         assert!(app.panels[0].tab().location().is_local());

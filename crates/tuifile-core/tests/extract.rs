@@ -1,0 +1,183 @@
+//! Tests of the extract runner. Each test checks one rule of
+//! "Integrity of files".
+
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tuifile_core::ops::{
+    ConflictChoice, Control, ErrorChoice, Handler, OpError, Progress, Report, TEMP_PREFIX,
+    run_extract,
+};
+use tuifile_core::{ArchiveVfs, Location, Vfs};
+
+#[derive(Default)]
+struct Script {
+    errors: Vec<String>,
+    on_conflict: Vec<ConflictChoice>,
+    stop_after_bytes: Option<(u64, Control)>,
+}
+
+impl Handler for Script {
+    fn progress(&mut self, p: &Progress) {
+        if let Some((n, ctl)) = &self.stop_after_bytes
+            && p.bytes_done >= *n
+        {
+            ctl.stop();
+        }
+    }
+    fn error(&mut self, e: &OpError) -> ErrorChoice {
+        self.errors.push(e.to_string());
+        ErrorChoice::Stop
+    }
+    fn conflict(&mut self, _src: &Path, _dst: &Path) -> ConflictChoice {
+        if self.on_conflict.is_empty() {
+            ConflictChoice::Stop
+        } else {
+            self.on_conflict.remove(0)
+        }
+    }
+}
+
+fn tar_file(dir: &Path, outside: &Path) -> PathBuf {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut add = |name: &str, data: &[u8]| {
+        let mut h = tar::Header::new_gnu();
+        h.set_size(data.len() as u64);
+        h.set_mode(0o644);
+        h.set_mtime(1_600_000_000);
+        h.set_cksum();
+        b.append_data(&mut h, name, data).unwrap();
+    };
+    add("d/f.txt", b"inner");
+    add("top.txt", b"top");
+    add("big.bin", &vec![7u8; 3 * 1024 * 1024]);
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Symlink);
+    h.set_size(0);
+    h.set_mode(0o777);
+    b.append_link(&mut h, "l", outside).unwrap();
+    // A member under the link must not go through the link.
+    let mut h = tar::Header::new_gnu();
+    h.set_size(4);
+    h.set_mode(0o644);
+    h.set_cksum();
+    b.append_data(&mut h, "l/evil", &b"evil"[..]).unwrap();
+    let path = dir.join("a.tar");
+    fs::write(&path, b.into_inner().unwrap()).unwrap();
+    path
+}
+
+fn setup() -> (tempfile::TempDir, PathBuf, PathBuf, Arc<dyn Vfs>) {
+    let root = tempfile::tempdir().unwrap();
+    let outside = root.path().join("outside");
+    let dest = root.path().join("dest");
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&dest).unwrap();
+    let file = tar_file(root.path(), &outside);
+    let vfs: Arc<dyn Vfs> = Arc::new(ArchiveVfs::new(Location::local(file)));
+    (root, outside, dest, vfs)
+}
+
+fn sources(vfs: &Arc<dyn Vfs>, names: &[&str]) -> Vec<Location> {
+    names
+        .iter()
+        .map(|n| Location::new(vfs.clone(), Path::new("/").join(n)))
+        .collect()
+}
+
+fn run(srcs: Vec<Location>, dest: PathBuf, ctl: Control, mut h: Script) -> (Report, Script) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .build()
+        .unwrap();
+    let handle = rt.handle().clone();
+    let (report, h) = rt.block_on(async move {
+        tokio::task::spawn_blocking(move || {
+            let r = run_extract(&handle, &srcs, &dest, &ctl, &mut h);
+            (r, h)
+        })
+        .await
+        .unwrap()
+    });
+    (report, h)
+}
+
+fn no_temp(dir: &Path) {
+    for e in fs::read_dir(dir).unwrap() {
+        let name = e.unwrap().file_name();
+        assert!(!name.to_string_lossy().starts_with(TEMP_PREFIX), "{name:?}");
+    }
+}
+
+#[test]
+fn extract_tree() {
+    let (_root, outside, dest, vfs) = setup();
+    let srcs = sources(&vfs, &["d", "top.txt", "l"]);
+    let (report, h) = run(srcs, dest.clone(), Control::new(), Script::default());
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("d/f.txt")).unwrap(), b"inner");
+    assert_eq!(fs::read(dest.join("top.txt")).unwrap(), b"top");
+    // A link stays a link. The runner does not write through it.
+    assert_eq!(fs::read_link(dest.join("l")).unwrap(), outside);
+    assert_eq!(fs::read_dir(&outside).unwrap().count(), 0);
+    no_temp(&dest);
+}
+
+#[test]
+fn conflict_keeps_the_target() {
+    let (_root, _outside, dest, vfs) = setup();
+    fs::write(dest.join("top.txt"), b"mine").unwrap();
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Skip],
+        ..Script::default()
+    };
+    let (report, _) = run(sources(&vfs, &["top.txt"]), dest.clone(), Control::new(), h);
+    assert_eq!(report.skipped, 1);
+    assert_eq!(fs::read(dest.join("top.txt")).unwrap(), b"mine");
+    no_temp(&dest);
+}
+
+#[test]
+fn conflict_overwrite_replaces_the_target() {
+    let (_root, _outside, dest, vfs) = setup();
+    fs::write(dest.join("top.txt"), b"mine").unwrap();
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Script::default()
+    };
+    let (report, _) = run(sources(&vfs, &["top.txt"]), dest.clone(), Control::new(), h);
+    assert!(!report.stopped);
+    assert_eq!(fs::read(dest.join("top.txt")).unwrap(), b"top");
+    no_temp(&dest);
+}
+
+#[test]
+fn stop_removes_the_staging_directory() {
+    let (_root, _outside, dest, vfs) = setup();
+    let ctl = Control::new();
+    let h = Script {
+        stop_after_bytes: Some((1024 * 1024, ctl.clone())),
+        ..Script::default()
+    };
+    let (report, _) = run(sources(&vfs, &["big.bin", "top.txt"]), dest.clone(), ctl, h);
+    assert!(report.stopped);
+    assert_eq!(fs::read_dir(&dest).unwrap().count(), 0);
+}
+
+#[test]
+fn missing_target_directory_is_an_error() {
+    let (root, _outside, _dest, vfs) = setup();
+    let dest = root.path().join("none");
+    let (report, h) = run(
+        sources(&vfs, &["top.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert!(!dest.exists());
+}

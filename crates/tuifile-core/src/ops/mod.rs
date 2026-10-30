@@ -1,9 +1,11 @@
-//! File operations on the local file system: copy, move and delete.
+//! File operations on the local file system: copy, move, delete and
+//! extract.
 //!
 //! The functions in this module block. Run them in a blocking task. They
 //! obey the rules in "Integrity of files" in `docs/PLAN.md`.
 
 mod copy;
+mod extract;
 mod plan;
 mod remove;
 mod run;
@@ -18,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 pub use copy::{
     TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file, sync_dir,
 };
+pub use extract::run_extract;
 pub use plan::{Item, ItemKind, Plan, scan};
 pub use remove::run_delete;
 pub use run::{
