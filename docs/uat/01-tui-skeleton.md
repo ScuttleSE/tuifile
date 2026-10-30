@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 1: the TUI skeleton |
 | Commit | `0f91d16` |
-| Result | Open |
+| Result | Changes necessary |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -63,8 +63,26 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-<The user writes other notes here.>
+The user did the tests in Terminator. Results:
+
+- Tests 1, 4 to 9, 11 to 13, 15 to 17 and 19: OK.
+- Test 2: OK. The terminal shows a title bar. The user wants a
+  standalone window, as in tuistatus.
+- Test 3: OK. The labels in the function key bar are hard to read.
+- Test 10: A dangling link must show in a red color.
+- Test 14: Ctrl+F3 does not operate.
+- Test 18: The panel must not open a directory without read
+  permission. The status bar must show the error.
+- Test 20: OK. With a terminal of minimum size, the layout is not correct.
+- Test 21: OK. The program does not open the last directories again.
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+| No. | Task | Commit |
+|---|---|---|
+| 1 | Use the phosphor colors of tuistatus in the function key bar. Do not use a background color. | |
+| 2 | Show dangling links and link loops in the crit color. | |
+| 3 | Do not open a directory that the program cannot read. Show the error in the status bar. | |
+| 4 | Show a message when the terminal is too small. The program must not stop at any size. | |
+| 5 | Open the last directories of the two panels again when the start has no path. | |
+| 6 | Show the TUI in a Wayland window. Get the keys directly from the window. This fixes Ctrl+F3. | |
