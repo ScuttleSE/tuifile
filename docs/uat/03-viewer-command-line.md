@@ -62,10 +62,10 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 | Subject | Question | Note |
 |---|---|---|
-| Speed | Do the mouse and the viewer respond immediately? | |
-| Layout | Are the viewer and the command line clear? | |
-| Colors | Is the match in the viewer easy to see? | |
-| Keys | Do the keys of the viewer and of the command line operate as you expect? | |
+| Speed | Do the mouse and the viewer respond immediately? | OK |
+| Layout | Are the viewer and the command line clear? | OK |
+| Colors | Is the match in the viewer easy to see? | OK |
+| Keys | Do the keys of the viewer and of the command line operate as you expect? | OK |
 
 ## Other notes
 
@@ -94,4 +94,4 @@ Do these tests again:
 | No. | Do this | Expected result | Result |
 |---|---|---|---|
 | 3a | Hold the right button on an entry without a mark. Move the mouse down over five entries. Release. Do it again from a marked entry. | The first drag marks all six entries. The second drag removes the marks. The cursor does not move. | |
-| 15a | Set `EDITOR=code`. In window mode and in terminal mode, push F4 on `docs/notes.txt`. | VS Code opens the file in the last window. The TUI does not flash. | |
+| 15a | Set `EDITOR=code`. In window mode and in terminal mode, push F4 on `docs/notes.txt`. | VS Code opens the file in the last window. The TUI does not flash. | OK |
