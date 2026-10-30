@@ -5,7 +5,7 @@
 //! shell and with a time limit. Its output is a text or an image.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -101,6 +101,19 @@ fn image_kind(bytes: &[u8]) -> Kind {
     }
 }
 
+/// Read the first bytes of the file for the hex view. The hex view
+/// shows the file, not the output of the previewer.
+fn read_head(path: &Path) -> Result<Vec<u8>, LoadError> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)
+        .map_err(|e| LoadError::Failed(format!("{}: {e}", path.display())))?;
+    let mut head = Vec::new();
+    file.take(MAX_HEX as u64)
+        .read_to_end(&mut head)
+        .map_err(|e| LoadError::Failed(format!("{}: {e}", path.display())))?;
+    Ok(head)
+}
+
 /// Run a previewer for a file and make the content from its output.
 ///
 /// A file in an archive goes to a temporary file first. The error text
@@ -143,6 +156,7 @@ pub async fn load(
         .map_err(|e| failed(format!("has an error: {e}.")))?;
     let mut cmd = Command::new(&argv[0]);
     cmd.args(&argv[1..]);
+    let head = read_head(&path)?;
     let limit = previewer.timeout_limit();
     let result = run_with_timeout(cmd, limit, cancel);
     drop(temp);
@@ -199,13 +213,11 @@ pub async fn load(
     if let (Content::Text(_), true) = (&content, cut) {
         note = note.map(|n| format!("{n} The viewer shows the first part."));
     }
-    let mut bytes = stdout;
-    bytes.truncate(MAX_HEX);
     Ok(Loaded {
         kind,
         size: Some(size),
         note,
-        bytes: Arc::new(bytes),
+        bytes: Arc::new(head),
         content,
     })
 }
@@ -301,6 +313,29 @@ mod tests {
         )
         .unwrap();
         assert_eq!(text_of(&l), "hello\n");
+    }
+
+    #[test]
+    fn hex_shows_the_file_and_not_the_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.txt");
+        std::fs::write(&p, "hello\n").unwrap();
+        let l = run(
+            &p,
+            vec![preview(
+                "*.txt",
+                "sed s/hello/HELLO/",
+                PreviewOutput::Text,
+                10,
+            )],
+        )
+        .unwrap();
+        assert_eq!(text_of(&l), "HELLO\n");
+        assert_eq!(l.bytes.as_slice(), b"hello\n");
+        let q = dir.path().join("a.raw");
+        std::fs::write(&q, png_bytes()).unwrap();
+        let l = run(&q, vec![preview("*.raw", "cat", PreviewOutput::Image, 10)]).unwrap();
+        assert_eq!(l.bytes.as_slice(), png_bytes().as_slice());
     }
 
     #[test]
