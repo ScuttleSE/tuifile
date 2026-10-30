@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 4: config, keymap changes, themes and theme menu |
-| Latest handoff | `docs/handoff/0014-core-themes.md` |
+| Latest handoff | `docs/handoff/0015-config.md` |
 
 ## Milestones
 
