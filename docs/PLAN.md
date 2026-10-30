@@ -194,7 +194,7 @@ sort_by_extension sort_by_size sort_by_time refresh toggle_mark
 invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
-back forward history hotlist pack
+back forward history hotlist pack follow view_focused
 ```
 
 Example:
@@ -490,6 +490,21 @@ a command and shows its text or image output.
 Load each file in a background thread. A new `show` message stops the
 load of the previous file. Read large text files with `memmap2` and an
 index of the lines.
+
+### Follow mode and focused mode
+
+F9 starts or stops follow mode. In follow mode, the viewer shows the
+cursor entry of the active panel. The viewer does not get the keyboard
+focus. The status bar shows "Follow". When the viewer stops, follow
+mode stops.
+
+Shift+F3 shows the cursor entry in focused mode. The viewer asks the
+compositor for the keyboard focus. Esc or `q` in the viewer stops the
+viewer.
+
+tuifile starts the viewer with the first message. It looks for the
+program `tuifile-view` in the directory of `tuifile` first, then in
+`PATH`.
 
 On Sway, the user can use a rule for the window, for example:
 

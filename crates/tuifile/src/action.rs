@@ -153,10 +153,14 @@ pub enum Action {
     Hotlist,
     /// Pack the marked entries into a new archive.
     Pack,
+    /// Start or stop follow mode of the viewer.
+    Follow,
+    /// Open the cursor entry in the viewer in focused mode.
+    ViewFocused,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 42] = [
+const NAMED: [(&str, Action); 44] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -199,6 +203,8 @@ const NAMED: [(&str, Action); 42] = [
     ("history", Action::HistoryMenu),
     ("hotlist", Action::Hotlist),
     ("pack", Action::Pack),
+    ("follow", Action::Follow),
+    ("view_focused", Action::ViewFocused),
 ];
 
 impl Action {

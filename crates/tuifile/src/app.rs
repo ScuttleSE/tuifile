@@ -13,6 +13,7 @@ use std::{io, pin::Pin};
 use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::config::Settings;
+use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
@@ -32,6 +33,7 @@ use crate::{
     state::{SavedState, Side, StartPlan},
     theme::Theme,
     ui,
+    view_link::ViewLink,
     viewer::{Content, Viewer, ViewerAction},
     watch::WatchHandle,
 };
@@ -102,6 +104,11 @@ pub enum AppEvent {
     Extracted {
         /// The temporary file.
         path: PathBuf,
+    },
+    /// The viewer program stopped or did not connect.
+    ViewerClosed {
+        /// The number of the connection.
+        serial: u64,
     },
 }
 
@@ -366,6 +373,13 @@ pub struct App {
     keymap: Keymap,
     first_frame_logged: bool,
     tx: mpsc::UnboundedSender<AppEvent>,
+    /// The link to the viewer program.
+    pub view_link: ViewLink,
+    /// True when follow mode of the viewer is on.
+    pub follow: bool,
+    /// The key of the location that the viewer shows in follow mode.
+    followed: Option<(String, PathBuf)>,
+    viewer_colors: ViewerColors,
 }
 
 impl App {
@@ -450,6 +464,10 @@ impl App {
             keymap: Keymap::double_commander(),
             first_frame_logged: false,
             tx,
+            view_link: ViewLink::default(),
+            follow: false,
+            followed: None,
+            viewer_colors: ViewerColors::from_theme(&CoreTheme::phosphor()),
         };
         (app, rx)
     }
@@ -509,6 +527,9 @@ impl App {
     pub fn set_theme(&mut self, theme: &CoreTheme) {
         self.theme = Theme::from(theme);
         self.theme_name.clone_from(&theme.name);
+        self.viewer_colors = ViewerColors::from_theme(theme);
+        self.view_link
+            .send_if_running(Message::Colors(self.viewer_colors.clone()));
         if let Some(f) = &self.theme_listener {
             f(&self.theme);
         }
@@ -665,6 +686,8 @@ impl App {
             }
             Action::Copy => self.open_transfer(Mode::Copy),
             Action::Pack => self.open_pack(),
+            Action::Follow => self.toggle_follow(),
+            Action::ViewFocused => self.view_focused(),
             Action::Move => self.open_transfer(Mode::Move),
             Action::Rename => self.open_rename(),
             Action::MakeDir => self.open_make_dir(),
@@ -1232,7 +1255,20 @@ impl App {
                 self.status_message = None;
                 self.external = Some(External::Open { path });
             }
+            AppEvent::ViewerClosed { serial } => {
+                if self.view_link.closed(serial) {
+                    self.followed = None;
+                    if self.follow {
+                        self.follow = false;
+                        self.status_message = Some((
+                            "The viewer stopped. Follow mode is off".into(),
+                            Severity::Info,
+                        ));
+                    }
+                }
+            }
         }
+        self.sync_follow();
         self.update_watch();
         self.dispatch_sorts();
         self.fix_scroll();
@@ -1868,6 +1904,89 @@ impl App {
                 self.dirty = true;
             }
         }
+        self.sync_follow();
+    }
+
+    /// The location of the cursor entry of the active panel. The row
+    /// `..` gives `None`.
+    fn cursor_location(&self) -> Option<Location> {
+        let tab = self.panels[self.active].tab();
+        let e = tab.cursor_entry()?;
+        Some(tab.location().join(e.name()))
+    }
+
+    /// Send a message to the viewer. Show an error in the status bar
+    /// when the viewer cannot start.
+    fn send_to_viewer(&mut self, message: Message) -> bool {
+        match self.view_link.send(message, &self.viewer_colors, &self.tx) {
+            Ok(()) => true,
+            Err(e) => {
+                tracing::warn!("viewer: {e}");
+                self.status_message = Some((e, Severity::Error));
+                false
+            }
+        }
+    }
+
+    /// Start or stop follow mode.
+    fn toggle_follow(&mut self) {
+        self.follow = !self.follow;
+        self.followed = None;
+        if self.follow {
+            self.sync_follow();
+            if self.follow {
+                self.status_message = Some(("Follow mode is on".into(), Severity::Info));
+            }
+        } else {
+            self.status_message = Some(("Follow mode is off".into(), Severity::Info));
+        }
+    }
+
+    /// In follow mode, show the cursor entry in the viewer when it
+    /// changed.
+    fn sync_follow(&mut self) {
+        if !self.follow || self.quit {
+            return;
+        }
+        let location = self.cursor_location();
+        let key = location
+            .as_ref()
+            .map(|l| (l.vfs.id().to_string(), l.path.clone()));
+        if key.is_some() && key == self.followed {
+            return;
+        }
+        if key.is_none() && self.followed.is_none() && self.view_link.is_running() {
+            return;
+        }
+        let message = match location.as_ref().and_then(Chain::from_location) {
+            Some(location) => Message::Show {
+                location,
+                focus: false,
+            },
+            None => Message::Clear,
+        };
+        if self.send_to_viewer(message) {
+            self.followed = key;
+        } else {
+            self.follow = false;
+        }
+    }
+
+    /// Show the cursor entry in the viewer and give it the keyboard focus.
+    fn view_focused(&mut self) {
+        let Some(location) = self.cursor_location() else {
+            return;
+        };
+        let Some(chain) = Chain::from_location(&location) else {
+            return;
+        };
+        let key = (location.vfs.id().to_string(), location.path.clone());
+        if self.send_to_viewer(Message::Show {
+            location: chain,
+            focus: true,
+        }) {
+            self.followed = Some(key);
+        }
     }
 
     /// Change the state for a mouse input. `now` is the time of the input.
@@ -2038,6 +2157,9 @@ impl App {
                 self.dirty = true;
             }
         }
+        self.view_link.quit();
+        // Give the task time to send the message before the runtime stops.
+        tokio::task::yield_now().await;
         Ok(())
     }
 }
@@ -2665,6 +2787,75 @@ mod tests {
                 path: dir.path().join("f.pdf")
             })
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn follow_mode_sends_the_cursor_entry_to_the_viewer() {
+        use crossterm::event::{KeyCode, KeyEvent};
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
+        std::fs::write(dir.path().join("b.txt"), b"b").expect("write");
+        let socket = dir.path().join("v.sock");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.view_link = ViewLink::new(
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "exec sleep 30".into(),
+                "sh".into(),
+            ],
+            socket.clone(),
+        );
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(key(KeyCode::F(9)));
+        assert!(app.follow);
+        app.handle_input(key(KeyCode::Down));
+        // The same entry again does not send a message.
+        app.handle_input(Input::Resize { cols: 80, rows: 24 });
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::F(3),
+            KeyModifiers::SHIFT,
+        )));
+        let lines = tokio::task::spawn_blocking(move || {
+            let stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+            let mut reader = BufReader::new(stream);
+            (0..4)
+                .map(|_| {
+                    let mut l = String::new();
+                    reader.read_line(&mut l).expect("read");
+                    Message::decode(&l).expect("decode")
+                })
+                .collect::<Vec<_>>()
+        })
+        .await
+        .expect("join");
+        let show = |name: &str, focus| Message::Show {
+            location: Chain::from_location(&Location::local(dir.path().join(name))).expect("chain"),
+            focus,
+        };
+        assert!(matches!(lines[0], Message::Colors(_)));
+        assert_eq!(
+            lines[1..],
+            [
+                show("a.txt", false),
+                show("b.txt", false),
+                show("b.txt", true)
+            ]
+        );
+        // The client closed the socket. Follow mode stops.
+        loop {
+            let ev = rx.recv().await.expect("event");
+            let closed = matches!(ev, AppEvent::ViewerClosed { .. });
+            app.handle_app_event(ev);
+            if closed {
+                break;
+            }
+        }
+        assert!(!app.follow);
+        assert!(!app.view_link.is_running());
     }
 
     #[tokio::test(flavor = "multi_thread")]

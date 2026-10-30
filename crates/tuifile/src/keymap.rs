@@ -184,6 +184,8 @@ impl Keymap {
             (KeyCode::Down, KeyModifiers::ALT, Action::HistoryMenu),
             (KeyCode::Char('d'), ctrl, Action::Hotlist),
             (KeyCode::F(5), KeyModifiers::ALT, Action::Pack),
+            (KeyCode::F(9), none, Action::Follow),
+            (KeyCode::F(3), shift, Action::ViewFocused),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);

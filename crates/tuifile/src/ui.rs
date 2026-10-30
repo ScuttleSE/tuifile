@@ -656,7 +656,7 @@ const FUNCTION_KEYS: [(&str, bool); 10] = [
     ("Move", true),
     ("MkDir", true),
     ("Trash", true),
-    ("Term", false),
+    ("Follow", true),
     ("Exit", true),
 ];
 
@@ -940,7 +940,12 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
             base,
         )
     };
-    let right_width = right.content.width() as u16;
+    let right = if app.follow {
+        Line::from(vec![Span::styled("Follow ", base.fg(t.accent2)), right])
+    } else {
+        Line::from(right)
+    };
+    let right_width = right.width() as u16;
     let [left_rect, right_rect] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(rect);
     let left = match (&app.status_message, tab.row(tab.cursor())) {
@@ -957,7 +962,7 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
         (None, None) => Vec::new(),
     };
     frame.render_widget(Paragraph::new(Line::from(left)).style(base), left_rect);
-    frame.render_widget(Paragraph::new(Line::from(right)).style(base), right_rect);
+    frame.render_widget(Paragraph::new(right).style(base), right_rect);
 }
 
 fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
