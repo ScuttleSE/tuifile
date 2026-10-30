@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 9: search, multi-rename, compare, preview panel |
-| Latest handoff | `docs/handoff/0040-step-9-7-preview-panel.md` |
+| Latest handoff | `docs/handoff/0041-milestone-9-uat-09.md` |
 
 ## Milestones
 
@@ -158,3 +158,4 @@ to 2.6.
 | 06 | 6 | Approved |
 | 07 | 7 | Approved |
 | 08 | 8 | Approved |
+| 09 | 9 | Open |
