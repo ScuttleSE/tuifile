@@ -179,6 +179,10 @@ impl Keymap {
             (KeyCode::Char('u'), ctrl, Action::SwapPanels),
             (KeyCode::Left, ctrl, Action::OpenInOther),
             (KeyCode::Right, ctrl, Action::OpenInOther),
+            (KeyCode::Left, KeyModifiers::ALT, Action::Back),
+            (KeyCode::Right, KeyModifiers::ALT, Action::Forward),
+            (KeyCode::Down, KeyModifiers::ALT, Action::HistoryMenu),
+            (KeyCode::Char('d'), ctrl, Action::Hotlist),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -235,6 +239,10 @@ impl Keymap {
             (KeyCode::Enter, MenuAction::Confirm),
             (KeyCode::Esc, MenuAction::Cancel),
             (KeyCode::F(10), MenuAction::Cancel),
+            (KeyCode::Insert, MenuAction::Add),
+            (KeyCode::Char('a'), MenuAction::Add),
+            (KeyCode::Delete, MenuAction::Remove),
+            (KeyCode::Char('d'), MenuAction::Remove),
         ];
         for (code, action) in table {
             k.bind(KeyChord::new(code, none), Action::Menu(action));

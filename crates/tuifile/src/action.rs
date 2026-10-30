@@ -143,10 +143,18 @@ pub enum Action {
     /// Open the cursor directory in the other panel. On a file, open the
     /// directory of the active panel.
     OpenInOther,
+    /// Go back in the history of the active tab.
+    Back,
+    /// Go forward in the history of the active tab.
+    Forward,
+    /// Open the history menu of the active tab.
+    HistoryMenu,
+    /// Open the hotlist menu.
+    Hotlist,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 37] = [
+const NAMED: [(&str, Action); 41] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -184,6 +192,10 @@ const NAMED: [(&str, Action); 37] = [
     ("prev_tab", Action::PrevTab),
     ("swap_panels", Action::SwapPanels),
     ("open_in_other", Action::OpenInOther),
+    ("back", Action::Back),
+    ("forward", Action::Forward),
+    ("history", Action::HistoryMenu),
+    ("hotlist", Action::Hotlist),
 ];
 
 impl Action {

@@ -122,7 +122,13 @@ pub enum LoadFail {
 struct Incoming {
     location: Location,
     select: Option<OsString>,
+    /// The index in the history for a move in the history. `None` for
+    /// a new directory.
+    history_pos: Option<usize>,
 }
+
+/// The largest number of directories in the history of a tab.
+pub const HISTORY_MAX: usize = 100;
 
 /// One directory view. The tab owns the entries and the order of the rows.
 ///
@@ -162,11 +168,14 @@ pub struct Tab {
     marks: Vec<bool>,
     marked_stats: Stats,
     restore_marks: Option<HashSet<OsString>>,
+    history: Vec<Location>,
+    history_pos: usize,
 }
 
 impl Tab {
     /// Make an empty tab for a location. The tab does not read the directory.
     pub fn new(location: Location) -> Self {
+        let location_clone = location.clone();
         Self {
             location,
             entries: Arc::default(),
@@ -194,6 +203,8 @@ impl Tab {
             marks: Vec::new(),
             marked_stats: Stats::default(),
             restore_marks: None,
+            history: vec![location_clone],
+            history_pos: 0,
         }
     }
 
@@ -430,8 +441,70 @@ impl Tab {
     /// [`Tab::fail_load`].
     pub fn begin_navigate(&mut self, location: Location, select: Option<OsString>) -> u64 {
         let generation = self.begin_load(true);
-        self.incoming = Some(Incoming { location, select });
+        self.incoming = Some(Incoming {
+            location,
+            select,
+            history_pos: None,
+        });
         generation
+    }
+
+    /// The directories of the history, the oldest first.
+    pub fn history(&self) -> &[Location] {
+        &self.history
+    }
+
+    /// The index of the current directory in the history.
+    pub fn history_pos(&self) -> usize {
+        self.history_pos
+    }
+
+    /// Start a read of the directory with `index` in the history. Return
+    /// the generation number, or `None` when the index is not valid or
+    /// is the current directory.
+    ///
+    /// When the current directory is in the new directory, the cursor
+    /// goes to the entry that contains it.
+    pub fn begin_history(&mut self, index: usize) -> Option<u64> {
+        if index == self.history_pos {
+            return None;
+        }
+        let location = self.history.get(index)?.clone();
+        let select = self
+            .location
+            .path
+            .strip_prefix(&location.path)
+            .ok()
+            .and_then(|rest| rest.components().next())
+            .map(|c| c.as_os_str().to_os_string());
+        let generation = self.begin_load(true);
+        self.incoming = Some(Incoming {
+            location,
+            select,
+            history_pos: Some(index),
+        });
+        Some(generation)
+    }
+
+    /// Record a change of the directory in the history.
+    fn record_history(&mut self, history_pos: Option<usize>) {
+        if let Some(i) = history_pos {
+            self.history_pos = i.min(self.history.len().saturating_sub(1));
+            return;
+        }
+        if self
+            .history
+            .get(self.history_pos)
+            .is_some_and(|l| l.path == self.location.path)
+        {
+            return;
+        }
+        self.history.truncate(self.history_pos + 1);
+        self.history.push(self.location.clone());
+        if self.history.len() > HISTORY_MAX {
+            self.history.remove(0);
+        }
+        self.history_pos = self.history.len() - 1;
     }
 
     /// Start a new read of the same directory. Return the generation number.
@@ -773,6 +846,7 @@ impl Tab {
             self.select_name = i.select;
             self.cursor = 0;
             self.scroll = 0;
+            self.record_history(i.history_pos);
         }
     }
 

@@ -161,6 +161,8 @@ The default keymap is the keymap of Double Commander.
 | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next tab. Go to the previous tab. |
 | Ctrl+Page Down / Ctrl+Page Up | Go to the next tab. Go to the previous tab. Many terminals do not send Ctrl+Tab. |
 | Ctrl+D | Open the hotlist. |
+| Alt+Left / Alt+Right | Go back or forward in the history of the tab. |
+| Alt+Down | Open the history menu of the tab. |
 | Ctrl+U | Swap the panels. The active side does not change. |
 | Ctrl+Left / Ctrl+Right | Open the cursor directory in the other panel. On a file or on `..`, open the directory of the active panel. |
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
@@ -192,6 +194,7 @@ sort_by_extension sort_by_size sort_by_time refresh toggle_mark
 invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
+back forward history hotlist
 ```
 
 Example:
@@ -215,6 +218,24 @@ colors.
 
 The program reads the directory of a tab again when the tab becomes
 the active tab. The state file keeps the tabs of each panel.
+
+### History and hotlist
+
+Each tab keeps a history of a maximum of 100 directories. Alt+Left and
+Alt+Right move in the history. A new directory removes the directories
+after the current position. The history menu shows the newest
+directory first.
+
+The hotlist is a list of directories that the user saved. Ctrl+D opens
+the hotlist menu. The state file keeps the hotlist.
+
+| Key in the menu | Action |
+|---|---|
+| Up / Down / Home / End | Select a directory. |
+| Enter | Go to the selected directory in the active panel. |
+| Insert / `a` | Add the directory of the active panel. Only the hotlist. |
+| Delete / `d` | Remove the selected directory. Only the hotlist. |
+| Esc / F10 | Close the menu. |
 
 ### Keys of the terminal viewer
 

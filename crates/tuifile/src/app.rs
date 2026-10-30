@@ -23,7 +23,7 @@ use crate::{
     },
     external::{self, External, Programs},
     keymap::{self, Keymap},
-    menu::{MenuAction, MenuLayout, MenuOutcome, ThemeMenu},
+    menu::{DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome, ThemeMenu},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId, Row, Tab},
@@ -230,6 +230,10 @@ pub struct App {
     pub themes: Vec<CoreTheme>,
     /// The theme menu, when it is open.
     pub theme_menu: Option<ThemeMenu>,
+    /// The history menu or the hotlist menu, when it is open.
+    pub dir_menu: Option<DirMenu>,
+    /// The directories of the hotlist.
+    pub hotlist: Vec<PathBuf>,
     menu_keys: Keymap,
     /// A function that the app calls after each change of the theme.
     /// Window mode uses it to change the background of the window.
@@ -285,6 +289,7 @@ impl App {
             theme: None,
             tabs: Default::default(),
             tab_index: [0; 2],
+            hotlist: Vec::new(),
         })
     }
 
@@ -326,6 +331,8 @@ impl App {
             themes: Settings::default().themes,
             theme_listener: None,
             theme_menu: None,
+            dir_menu: None,
+            hotlist: plan.hotlist.clone(),
             menu_keys: Keymap::menu(),
             quit: false,
             dirty: true,
@@ -373,6 +380,7 @@ impl App {
             left_tab: l.active_index(),
             right_tabs: tab_paths(r),
             right_tab: r.active_index(),
+            hotlist: self.hotlist.clone(),
         }
     }
 
@@ -661,6 +669,37 @@ impl App {
                     _ => tab.location().clone(),
                 };
                 self.navigate_panel(1 - id, Some((location, None)));
+            }
+            Action::Back | Action::Forward => {
+                let pos = self.panels[id].tab().history_pos();
+                let target = if action == Action::Back {
+                    pos.checked_sub(1)
+                } else {
+                    Some(pos + 1)
+                };
+                self.go_history(target);
+            }
+            Action::HistoryMenu => {
+                let tab = self.panels[id].tab();
+                let n = tab.history().len();
+                // The newest directory is first.
+                let indices: Vec<usize> = (0..n).rev().collect();
+                let items = indices
+                    .iter()
+                    .map(|&i| tab.history()[i].path.clone())
+                    .collect();
+                let selected = n - 1 - tab.history_pos();
+                self.dir_menu = Some(DirMenu::new(DirMenuKind::History, items, indices, selected));
+            }
+            Action::Hotlist => {
+                let current = &self.panels[id].tab().location().path;
+                let selected = self.hotlist.iter().position(|p| p == current).unwrap_or(0);
+                self.dir_menu = Some(DirMenu::new(
+                    DirMenuKind::Hotlist,
+                    self.hotlist.clone(),
+                    Vec::new(),
+                    selected,
+                ));
             }
             Action::Dialog(_) => {}
         }
@@ -1452,8 +1491,67 @@ impl App {
         }
     }
 
+    /// Go to the directory with `index` in the history of the active tab.
+    fn go_history(&mut self, index: Option<usize>) {
+        let id = self.active;
+        match index.and_then(|i| self.panels[id].tab_mut().begin_history(i)) {
+            Some(generation) => self.spawn_read(id, generation),
+            None => {
+                self.status_message = Some(("No more history".into(), Severity::Info));
+            }
+        }
+    }
+
+    /// Do an action in the history menu or in the hotlist menu.
+    fn handle_dir_menu_action(&mut self, action: MenuAction) {
+        let Some(menu) = &mut self.dir_menu else {
+            return;
+        };
+        let hotlist = menu.kind == DirMenuKind::Hotlist;
+        match action {
+            MenuAction::Add if hotlist => {
+                let path = self.panels[self.active].tab().location().path.clone();
+                let index = match self.hotlist.iter().position(|p| *p == path) {
+                    Some(i) => i,
+                    None => {
+                        self.hotlist.push(path);
+                        self.hotlist.len() - 1
+                    }
+                };
+                menu.set_items(self.hotlist.clone(), index);
+            }
+            MenuAction::Remove if hotlist => {
+                let i = menu.list.selected;
+                if i < self.hotlist.len() {
+                    self.hotlist.remove(i);
+                    menu.set_items(self.hotlist.clone(), i);
+                }
+            }
+            MenuAction::Add | MenuAction::Remove => {}
+            _ => match menu.list.handle(action) {
+                MenuOutcome::Open => {}
+                MenuOutcome::Revert => self.dir_menu = None,
+                MenuOutcome::Keep => {
+                    let menu = self.dir_menu.take();
+                    let Some(menu) = menu else { return };
+                    let Some(path) = menu.selected().cloned() else {
+                        return;
+                    };
+                    if menu.kind == DirMenuKind::History {
+                        self.go_history(menu.indices.get(menu.list.selected).copied());
+                    } else {
+                        self.navigate(Some((Location::local(path), None)));
+                    }
+                }
+            },
+        }
+    }
+
     /// Do an action in the theme menu. Each move shows the selected theme.
     fn handle_menu_action(&mut self, action: MenuAction) {
+        if self.dir_menu.is_some() {
+            return self.handle_dir_menu_action(action);
+        }
         let Some(menu) = &mut self.theme_menu else {
             return;
         };
@@ -1487,7 +1585,7 @@ impl App {
                         self.handle_dialog_action(a);
                         self.dirty = true;
                     }
-                } else if self.theme_menu.is_some() {
+                } else if self.theme_menu.is_some() || self.dir_menu.is_some() {
                     if let Some(action) = self.menu_keys.action(&key) {
                         self.handle_action(action);
                     }
@@ -1539,8 +1637,17 @@ impl App {
             }
             return;
         }
-        if let Some(menu) = &self.theme_menu {
-            let layout = MenuLayout::new(self.screen, menu);
+        let menu_state = match (&self.dir_menu, &self.theme_menu) {
+            (Some(d), _) => Some(MenuLayout::with_width(
+                self.screen,
+                &d.list,
+                crate::menu::DIR_MENU_WIDTH,
+            ))
+            .map(|l| (l, d.list.len)),
+            (None, Some(m)) => Some((MenuLayout::new(self.screen, m), m.len)),
+            (None, None) => None,
+        };
+        if let Some((layout, len)) = menu_state {
             let wheel = match m.kind {
                 MouseKind::WheelUp => Some(MenuAction::Up),
                 MouseKind::WheelDown => Some(MenuAction::Down),
@@ -1550,7 +1657,7 @@ impl App {
                 self.handle_action(Action::Menu(a));
             } else if m.kind == MouseKind::Left {
                 let double = self.clicks.click(m.col, m.row, now);
-                if let Some(i) = layout.theme_at(m.col, m.row, menu.len) {
+                if let Some(i) = layout.theme_at(m.col, m.row, len) {
                     self.handle_action(Action::Menu(MenuAction::Select(i)));
                     if double {
                         self.handle_action(Action::Menu(MenuAction::Confirm));
@@ -2133,6 +2240,90 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn history_goes_back_and_forward() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let alt = |c| Input::Key(KeyEvent::new(c, KeyModifiers::ALT));
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir_all(dir.path().join("a/b")).expect("mkdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let path = |app: &App| app.panels[0].tab().location().path.clone();
+        for name in ["a", "b"] {
+            put_cursor_on(&mut app, name);
+            app.handle_input(key(KeyCode::Enter));
+            settle(&mut app, &mut rx).await;
+        }
+        assert_eq!(path(&app), dir.path().join("a/b"));
+        app.handle_input(alt(KeyCode::Left));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(path(&app), dir.path().join("a"));
+        let cursor = app.panels[0]
+            .tab()
+            .cursor_entry()
+            .map(|e| e.name().to_os_string());
+        assert_eq!(cursor.as_deref(), Some(std::ffi::OsStr::new("b")));
+        app.handle_input(alt(KeyCode::Left));
+        settle(&mut app, &mut rx).await;
+        app.handle_input(alt(KeyCode::Left));
+        assert_eq!(path(&app), dir.path());
+        assert!(app.status_message.is_some());
+        app.handle_input(alt(KeyCode::Right));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(path(&app), dir.path().join("a"));
+        // The menu shows the newest directory first.
+        app.handle_input(alt(KeyCode::Down));
+        let menu = app.dir_menu.as_ref().expect("menu");
+        assert_eq!(menu.items[0], dir.path().join("a/b"));
+        assert_eq!(menu.list.selected, 1);
+        app.handle_input(key(KeyCode::Up));
+        app.handle_input(key(KeyCode::Enter));
+        settle(&mut app, &mut rx).await;
+        assert!(app.dir_menu.is_none());
+        assert_eq!(path(&app), dir.path().join("a/b"));
+        // A new directory removes the forward part of the history.
+        app.handle_input(alt(KeyCode::Left));
+        settle(&mut app, &mut rx).await;
+        app.handle_input(key(KeyCode::Backspace));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tab().history().len(), 3);
+        app.handle_input(alt(KeyCode::Right));
+        assert_eq!(path(&app), dir.path());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn hotlist_adds_goes_and_removes() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let ctrl_d = Input::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
+        app.handle_input(ctrl_d);
+        assert!(app.dir_menu.as_ref().is_some_and(|m| m.items.is_empty()));
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.dir_menu.is_none());
+        app.handle_input(ctrl_d);
+        app.handle_input(key(KeyCode::Insert));
+        app.handle_input(key(KeyCode::Insert));
+        assert_eq!(app.hotlist, [dir.path()]);
+        app.handle_input(key(KeyCode::Esc));
+        put_cursor_on(&mut app, "sub");
+        app.handle_input(key(KeyCode::Enter));
+        settle(&mut app, &mut rx).await;
+        app.handle_input(ctrl_d);
+        app.handle_input(key(KeyCode::Enter));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tab().location().path, dir.path());
+        assert_eq!(app.snapshot().hotlist, [dir.path()]);
+        app.handle_input(ctrl_d);
+        app.handle_input(key(KeyCode::Delete));
+        assert!(app.hotlist.is_empty());
+        assert!(app.dir_menu.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn enter_on_a_file_asks_to_open_it() {
         use crossterm::event::KeyCode;
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2416,6 +2607,7 @@ mod tests {
             theme: None,
             tabs: [vec!["/a".into(), "/b".into(), "/c".into()], Vec::new()],
             tab_index: [1, 0],
+            hotlist: vec!["/h".into()],
         };
         let (app, _rx) = App::from_plan(&plan);
         assert_eq!(app.active, 1);
@@ -2431,6 +2623,7 @@ mod tests {
         );
         assert_eq!(s.left_tab, 1);
         assert_eq!(s.right_tabs, [Path::new("/usr")]);
+        assert_eq!(s.hotlist, [Path::new("/h")]);
         assert_eq!(app.panels[0].tabs()[2].order(), plan.orders[0]);
     }
 

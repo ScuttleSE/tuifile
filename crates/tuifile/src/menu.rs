@@ -1,5 +1,8 @@
-//! The theme menu: a list of the themes. A move of the selection shows
-//! the theme at once.
+//! The menus: the theme menu, the history menu and the hotlist menu.
+//!
+//! In the theme menu, a move of the selection shows the theme at once.
+
+use std::path::PathBuf;
 
 use ratatui::layout::Rect;
 
@@ -20,6 +23,10 @@ pub enum MenuAction {
     Cancel,
     /// Select the theme with this index. A click gives it.
     Select(usize),
+    /// Add the directory of the active panel to the hotlist.
+    Add,
+    /// Remove the selected directory from the hotlist.
+    Remove,
 }
 
 /// The result of an action in the theme menu.
@@ -66,13 +73,68 @@ impl ThemeMenu {
             MenuAction::Select(i) => self.selected = i.min(last),
             MenuAction::Confirm => return MenuOutcome::Keep,
             MenuAction::Cancel => return MenuOutcome::Revert,
+            MenuAction::Add | MenuAction::Remove => {}
         }
         MenuOutcome::Open
     }
 }
 
+/// The function of a directory menu.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirMenuKind {
+    /// The history of the active tab.
+    History,
+    /// The hotlist.
+    Hotlist,
+}
+
+/// A menu with a list of directories: the history or the hotlist.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DirMenu {
+    /// The function of the menu.
+    pub kind: DirMenuKind,
+    /// The directories, in the order of the menu.
+    pub items: Vec<PathBuf>,
+    /// For the history: the index in the history of each item.
+    pub indices: Vec<usize>,
+    /// The selection. `len` is the number of items.
+    pub list: ThemeMenu,
+}
+
+impl DirMenu {
+    /// Make a menu. `selected` is the item with the selection.
+    pub fn new(
+        kind: DirMenuKind,
+        items: Vec<PathBuf>,
+        indices: Vec<usize>,
+        selected: usize,
+    ) -> Self {
+        let list = ThemeMenu::new(selected, items.len());
+        Self {
+            kind,
+            items,
+            indices,
+            list,
+        }
+    }
+
+    /// Change the items. The selection stays in the list.
+    pub fn set_items(&mut self, items: Vec<PathBuf>, selected: usize) {
+        self.list = ThemeMenu::new(selected, items.len());
+        self.items = items;
+    }
+
+    /// The selected directory.
+    pub fn selected(&self) -> Option<&PathBuf> {
+        self.items.get(self.list.selected)
+    }
+}
+
 /// The width of the theme menu, with the border.
 const MENU_WIDTH: u16 = 46;
+
+/// The largest width of a directory menu, with the border.
+pub const DIR_MENU_WIDTH: u16 = 72;
 
 /// The position of the theme menu on the screen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,9 +153,15 @@ impl MenuLayout {
     /// The list keeps the selected theme visible. A line under the list
     /// shows the keys.
     pub fn new(screen: Rect, menu: &ThemeMenu) -> Self {
-        let width = MENU_WIDTH.min(screen.width);
+        Self::with_width(screen, menu, MENU_WIDTH)
+    }
+
+    /// Find the position of a menu with a width of `width` columns. An
+    /// empty list gets one row for a message.
+    pub fn with_width(screen: Rect, menu: &ThemeMenu, width: u16) -> Self {
+        let width = width.min(screen.width);
         // Border, list, empty line, key line, border.
-        let wanted = u16::try_from(menu.len)
+        let wanted = u16::try_from(menu.len.max(1))
             .unwrap_or(u16::MAX)
             .saturating_add(4);
         let height = wanted.min(screen.height);
@@ -165,5 +233,21 @@ mod tests {
         assert_eq!(l.list.height, 4);
         assert_eq!(l.offset, 3);
         assert_eq!(l.theme_at(l.list.x, l.list.y, 8), Some(3));
+        let empty = ThemeMenu::new(0, 0);
+        let l = MenuLayout::with_width(screen, &empty, DIR_MENU_WIDTH);
+        assert_eq!(l.list.height, 1);
+        assert_eq!(l.area.width, DIR_MENU_WIDTH);
+        assert_eq!(l.theme_at(l.list.x, l.list.y, 0), None);
+    }
+
+    #[test]
+    fn dir_menu_selection() {
+        let items = vec![PathBuf::from("/a"), PathBuf::from("/b")];
+        let mut m = DirMenu::new(DirMenuKind::Hotlist, items, Vec::new(), 1);
+        assert_eq!(m.selected(), Some(&PathBuf::from("/b")));
+        m.set_items(vec![PathBuf::from("/a")], 1);
+        assert_eq!(m.selected(), Some(&PathBuf::from("/a")));
+        m.set_items(Vec::new(), 0);
+        assert_eq!(m.selected(), None);
     }
 }

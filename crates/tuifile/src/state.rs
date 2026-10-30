@@ -102,6 +102,8 @@ pub struct SavedState {
     pub right_tabs: Vec<PathBuf>,
     /// The index of the active tab of the right panel.
     pub right_tab: usize,
+    /// The directories of the hotlist.
+    pub hotlist: Vec<PathBuf>,
 }
 
 /// What the program needs at the start: the directories and the settings.
@@ -124,6 +126,8 @@ pub struct StartPlan {
     pub tabs: [Vec<PathBuf>; 2],
     /// The index of the active tab of the left and the right panel.
     pub tab_index: [usize; 2],
+    /// The directories of the hotlist.
+    pub hotlist: Vec<PathBuf>,
 }
 
 /// The directory of the state file and of the log file.
@@ -242,6 +246,7 @@ pub fn plan_start(
         theme: saved.theme.clone(),
         tabs,
         tab_index: [saved.left_tab, saved.right_tab],
+        hotlist: saved.hotlist.clone(),
     }
 }
 
@@ -266,6 +271,7 @@ mod tests {
             left_tab: 0,
             right_tabs: Vec::new(),
             right_tab: 0,
+            hotlist: vec!["/srv".into()],
         }
     }
 

@@ -1,6 +1,6 @@
 //! Drawing. These functions only read the state.
 
-use crate::menu::{MenuLayout, ThemeMenu};
+use crate::menu::{DIR_MENU_WIDTH, DirMenu, DirMenuKind, MenuLayout, ThemeMenu};
 use chrono::{DateTime, Local};
 use ratatui::{
     Frame,
@@ -144,6 +144,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_key_bar(frame, areas.keys, &FUNCTION_KEYS, t);
     if let Some(m) = &app.theme_menu {
         draw_theme_menu(frame, area, m, &app.themes, t);
+    }
+    if let Some(m) = &app.dir_menu {
+        draw_dir_menu(frame, area, m, t);
     }
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
@@ -406,6 +409,88 @@ fn draw_theme_menu(
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
         fit(" ↑↓ Select   Enter Keep   Esc Cancel", width),
+        Style::default().fg(t.muted),
+    )));
+    let inner = Rect {
+        height: layout.area.height.saturating_sub(2),
+        ..layout.list
+    };
+    frame.render_widget(Paragraph::new(lines).style(base), inner);
+}
+
+/// The text of a path for a menu. The home directory becomes `~`.
+fn path_label(path: &std::path::Path) -> String {
+    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    match home.as_deref().and_then(|h| path.strip_prefix(h).ok()) {
+        Some(rest) if rest.as_os_str().is_empty() => "~".to_string(),
+        Some(rest) => format!("~/{}", rest.display()),
+        None => path.display().to_string(),
+    }
+}
+
+/// Draw the history menu or the hotlist menu.
+fn draw_dir_menu(frame: &mut Frame, screen: Rect, menu: &DirMenu, t: &Theme) {
+    let layout = MenuLayout::with_width(screen, &menu.list, DIR_MENU_WIDTH);
+    let base = base_style(t);
+    let (title, keys, empty) = match menu.kind {
+        DirMenuKind::History => (
+            " History ",
+            " ↑↓ Select   Enter Go   Esc Close",
+            " The history is empty.",
+        ),
+        DirMenuKind::Hotlist => (
+            " Hotlist ",
+            " Enter Go   Ins Add   Del Remove   Esc Close",
+            " The hotlist is empty. Push Insert to add this directory.",
+        ),
+    };
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            title,
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    frame.render_widget(Clear, layout.area);
+    frame.render_widget(block, layout.area);
+    let rows = usize::from(layout.list.height);
+    let width = usize::from(layout.list.width);
+    let mut lines: Vec<Line> = if menu.items.is_empty() {
+        vec![Line::from(Span::styled(
+            fit(empty, width),
+            Style::default().fg(t.muted),
+        ))]
+    } else {
+        menu.items
+            .iter()
+            .enumerate()
+            .skip(layout.offset)
+            .take(rows)
+            .map(|(i, path)| {
+                let selected = i == menu.list.selected;
+                let row = if selected {
+                    Style::default()
+                        .fg(t.fg)
+                        .bg(t.cursor)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(t.fg)
+                };
+                let marker = if selected { " ▸ " } else { "   " };
+                let room = width.saturating_sub(3);
+                let mut text = fit_left(&path_label(path), room);
+                text.extend(std::iter::repeat_n(' ', room.saturating_sub(text.width())));
+                Line::from(vec![
+                    Span::styled(marker, row.fg(t.accent)),
+                    Span::styled(text, row),
+                ])
+            })
+            .collect()
+    };
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        fit(keys, width),
         Style::default().fg(t.muted),
     )));
     let inner = Rect {
