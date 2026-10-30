@@ -306,3 +306,21 @@ fn delete_error_skip_keeps_parent() {
     assert!(s.join("locked/f").exists());
     assert!(!s.join("other").exists());
 }
+
+#[test]
+fn missing_target_directory_is_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let s = d.path().join("f");
+    fs::write(&s, b"x").unwrap();
+    let mut h = Script::default();
+    let r = run_transfer(
+        std::slice::from_ref(&s),
+        &d.path().join("nothing"),
+        move_opts(),
+        &Control::new(),
+        &mut h,
+    );
+    assert!(r.stopped);
+    assert!(h.errors[0].contains("nothing"), "{:?}", h.errors);
+    assert!(s.exists());
+}

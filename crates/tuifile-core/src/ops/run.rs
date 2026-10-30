@@ -250,6 +250,22 @@ pub fn run_transfer(
 }
 
 fn transfer(r: &mut Runner<'_>, sources: &[PathBuf], dest_dir: &Path) -> Result<(), Stop> {
+    loop {
+        match fs::metadata(dest_dir) {
+            Ok(m) if m.is_dir() => break,
+            Ok(_) => {
+                let e = io::Error::other("the target is not a directory");
+                match r.on_error(&OpError::io("use", dest_dir)(e)) {
+                    Next::Retry => {}
+                    _ => return Err(Stop),
+                }
+            }
+            Err(e) => match r.on_error(&OpError::io("open", dest_dir)(e)) {
+                Next::Retry => {}
+                _ => return Err(Stop),
+            },
+        }
+    }
     let sources = if r.opts.mode == Mode::Move {
         move_by_rename(r, sources, dest_dir)?
     } else {
