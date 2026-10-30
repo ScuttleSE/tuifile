@@ -45,6 +45,17 @@ pub enum AppEvent {
         /// The text of the error.
         message: String,
     },
+    /// A background sort is complete.
+    SortDone {
+        /// The panel that asked for the sort.
+        panel: PanelId,
+        /// The number of the read that the sort belongs to.
+        generation: u64,
+        /// The number of the sort request.
+        sort_seq: u64,
+        /// The visible entries in sort order, as indices.
+        view: Vec<u32>,
+    },
 }
 
 /// The state of the application.
@@ -64,6 +75,7 @@ pub struct App {
     /// True when the screen must be drawn again.
     pub dirty: bool,
     keymap: Keymap,
+    first_frame_logged: bool,
     tx: mpsc::UnboundedSender<AppEvent>,
 }
 
@@ -86,6 +98,7 @@ impl App {
             quit: false,
             dirty: true,
             keymap: Keymap::double_commander(),
+            first_frame_logged: false,
             tx,
         };
         (app, rx)
@@ -155,6 +168,27 @@ impl App {
         }
     }
 
+    /// Start the background sorts that the tabs request.
+    ///
+    /// The job sends [`AppEvent::SortDone`] after it drops its data.
+    fn dispatch_sorts(&mut self) {
+        for (panel, p) in self.panels.iter_mut().enumerate() {
+            while let Some(job) = p.tab_mut().take_sort_job() {
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let (generation, sort_seq) = (job.generation, job.sort_seq);
+                    let view = job.run();
+                    let _ = tx.send(AppEvent::SortDone {
+                        panel,
+                        generation,
+                        sort_seq,
+                        view,
+                    });
+                });
+            }
+        }
+    }
+
     fn fix_scroll(&mut self) {
         let rows = self.list_rows;
         for p in &mut self.panels {
@@ -210,6 +244,7 @@ impl App {
                 self.load(id, true, name);
             }
         }
+        self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
     }
@@ -237,7 +272,18 @@ impl App {
             } => {
                 self.panels[panel].tab_mut().fail_load(generation, message);
             }
+            AppEvent::SortDone {
+                panel,
+                generation,
+                sort_seq,
+                view,
+            } => {
+                self.panels[panel]
+                    .tab_mut()
+                    .apply_sort(generation, sort_seq, view, show_hidden);
+            }
         }
+        self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
     }
@@ -268,6 +314,13 @@ impl App {
             if self.dirty {
                 terminal.draw(|f| ui::draw(f, self))?;
                 self.dirty = false;
+                if !self.first_frame_logged {
+                    self.first_frame_logged = true;
+                    tracing::info!(
+                        "first frame in {} ms",
+                        crate::process_start().elapsed().as_millis()
+                    );
+                }
             }
             tokio::select! {
                 ev = events.next() => match ev {
@@ -289,7 +342,11 @@ mod tests {
     use ratatui::{Terminal, backend::TestBackend};
 
     async fn settle(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
-        while app.panels.iter().any(|p| p.tab().is_loading()) {
+        while app
+            .panels
+            .iter()
+            .any(|p| p.tab().is_loading() || p.tab().is_sorting())
+        {
             let ev = rx.recv().await.expect("channel open");
             app.handle_app_event(ev);
         }
@@ -331,6 +388,8 @@ mod tests {
         assert!(text.contains("subdir"), "{text}");
         assert!(text.contains("<DIR>"), "{text}");
         assert!(!text.contains(".secret"), "{text}");
+        assert!(text.contains("10Exit"), "{text}");
+        assert!(text.contains("1 dirs, 1 files"), "{text}");
 
         app.handle_action(Action::ToggleHidden);
         term.draw(|f| ui::draw(f, &app)).expect("draw");
@@ -350,5 +409,45 @@ mod tests {
             t.cursor_entry().map(|e| e.name().to_os_string()),
             Some(OsString::from("subdir"))
         );
+    }
+
+    #[tokio::test]
+    async fn large_directory_sorts_in_background() {
+        let (mut app, mut rx) = App::new(PathBuf::from("/tmp"));
+        let generation = app.panels[0].tab_mut().begin_load(false);
+        let entries: Vec<Entry> = (0..20_000)
+            .map(|i| {
+                Entry::new(
+                    Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new(&format!(
+                        "f{:05}",
+                        (i * 7919) % 20_000
+                    ))),
+                    tuifile_core::EntryKind::File,
+                    1,
+                    0,
+                    0,
+                    0o644,
+                )
+            })
+            .collect();
+        for chunk in entries.chunks(1024) {
+            app.handle_app_event(AppEvent::DirBatch {
+                panel: 0,
+                generation,
+                batch: chunk.to_vec(),
+            });
+        }
+        app.handle_app_event(AppEvent::DirDone {
+            panel: 0,
+            generation,
+        });
+        while app.panels[0].tab().is_sorting() {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        let t = app.panels[0].tab();
+        assert_eq!(t.row_count(), 20_001);
+        assert!(matches!(t.row(1), Some(crate::panel::Row::Entry(e)) if e.name() == "f00000"));
+        assert!(matches!(t.row(20_000), Some(crate::panel::Row::Entry(e)) if e.name() == "f19999"));
     }
 }

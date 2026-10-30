@@ -1,16 +1,9 @@
 //! tuifile: a terminal file manager with two panels.
 
-mod action;
-mod app;
-mod keymap;
-mod panel;
-mod terminal;
-mod theme;
-mod ui;
-
 use std::{env, fs::OpenOptions, path::PathBuf};
 
 use anyhow::Context;
+use tuifile::{app, process_start, terminal};
 
 const HELP: &str = "tuifile: a terminal file manager with two panels
 
@@ -44,6 +37,7 @@ fn init_logging() -> anyhow::Result<()> {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    process_start();
     let mut start: Option<PathBuf> = None;
     for arg in env::args().skip(1) {
         match arg.as_str() {

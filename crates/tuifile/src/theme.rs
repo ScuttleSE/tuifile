@@ -4,7 +4,6 @@ use ratatui::style::Color;
 
 /// A set of colors.
 #[derive(Debug, Clone)]
-#[allow(dead_code)] // Later steps use all colors.
 pub struct Theme {
     /// Normal text.
     pub fg: Color,

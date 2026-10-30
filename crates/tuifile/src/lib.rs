@@ -1,0 +1,22 @@
+//! tuifile: a terminal file manager with two panels.
+//!
+//! The binary uses these modules. The benchmarks use them too.
+
+pub mod action;
+pub mod app;
+pub mod keymap;
+pub mod panel;
+pub mod terminal;
+pub mod theme;
+pub mod ui;
+
+use std::{sync::OnceLock, time::Instant};
+
+static START: OnceLock<Instant> = OnceLock::new();
+
+/// The time when the process called this function for the first time.
+///
+/// Call it at the start of `main` to measure the time to the first frame.
+pub fn process_start() -> Instant {
+    *START.get_or_init(Instant::now)
+}

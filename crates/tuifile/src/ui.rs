@@ -38,13 +38,164 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(bg) = t.bg {
         frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
-    let [panels, _reserved] =
-        Layout::vertical([Constraint::Min(0), Constraint::Length(RESERVED_LINES)]).areas(area);
+    let [panels, status, keys] = Layout::vertical([
+        Constraint::Min(0),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .areas(area);
     let [left, right] =
         Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(panels);
     for (id, rect) in [left, right].into_iter().enumerate() {
         draw_panel(frame, rect, app.panels[id].tab(), id == app.active, t);
     }
+    draw_status(frame, status, app);
+    draw_key_bar(frame, keys, t);
+}
+
+/// The labels of the function key bar and the state of each action.
+const FUNCTION_KEYS: [(&str, bool); 10] = [
+    ("Help", false),
+    ("Rename", false),
+    ("View", false),
+    ("Edit", false),
+    ("Copy", false),
+    ("Move", false),
+    ("MkDir", false),
+    ("Delete", false),
+    ("Term", false),
+    ("Exit", true),
+];
+
+fn draw_key_bar(frame: &mut Frame, rect: Rect, t: &Theme) {
+    let bar = Style::default().bg(t.border).fg(t.fg);
+    let total = usize::from(rect.width);
+    let mut spans = Vec::new();
+    for (i, (label, ready)) in FUNCTION_KEYS.iter().enumerate() {
+        let start = total * i / 10;
+        let end = total * (i + 1) / 10;
+        let cell = end - start;
+        let number = (i + 1).to_string();
+        let number_text = if cell > number.len() + 1 {
+            number.clone()
+        } else {
+            String::new()
+        };
+        let label_width = cell.saturating_sub(number_text.width());
+        let label_color = if *ready { t.fg } else { t.dim };
+        spans.push(Span::styled(
+            number_text,
+            bar.fg(t.accent).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(fit(label, label_width), bar.fg(label_color)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(bar), rect);
+}
+
+fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
+    let t = &app.theme;
+    let tab = app.panels[app.active].tab();
+    let base = base_style(t);
+    let right = if tab.error().is_some() {
+        Span::styled("Read error", base.fg(t.crit))
+    } else if tab.is_loading() {
+        Span::styled(format!("Loading… {}", tab.entry_count()), base.fg(t.warn))
+    } else {
+        let s = tab.visible_stats(app.show_hidden);
+        Span::styled(
+            format!(
+                "{} dirs, {} files, {}",
+                s.dirs,
+                s.files,
+                human_size(s.bytes)
+            ),
+            base,
+        )
+    };
+    let right_width = right.content.width() as u16 + 1;
+    let [left_rect, right_rect] =
+        Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(rect);
+    let left = match tab.row(tab.cursor()) {
+        Some(Row::Entry(e)) => entry_info(e, t),
+        Some(Row::Parent) => vec![Span::styled("..", base)],
+        None => Vec::new(),
+    };
+    frame.render_widget(Paragraph::new(Line::from(left)).style(base), left_rect);
+    frame.render_widget(Paragraph::new(Line::from(right)).style(base), right_rect);
+}
+
+fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
+    let base = base_style(t);
+    let sep = || Span::styled(" │ ", base.fg(t.muted));
+    let size = if e.is_dir_like() {
+        "<DIR>".to_string()
+    } else {
+        group_thousands(e.size())
+    };
+    let mut spans = vec![
+        Span::styled(e.name().to_string_lossy().into_owned(), base),
+        sep(),
+        Span::styled(size, base),
+        sep(),
+        Span::styled(mode_string(e.mode()), base),
+        sep(),
+        Span::styled(date_text(e), base),
+    ];
+    if let Some(target) = e.link_target() {
+        spans.push(Span::styled(
+            format!(" -> {}", target.to_string_lossy()),
+            base.fg(t.symlink),
+        ));
+    }
+    spans
+}
+
+/// Format a number with a comma between groups of three digits.
+pub fn group_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Format the type and permission bits of a mode like `ls -l`, for example `drwxr-xr-x`.
+pub fn mode_string(mode: u32) -> String {
+    let kind = match mode & 0o170000 {
+        0o040000 => 'd',
+        0o120000 => 'l',
+        0o010000 => 'p',
+        0o140000 => 's',
+        0o020000 => 'c',
+        0o060000 => 'b',
+        _ => '-',
+    };
+    let bit = |mask: u32, c: char| if mode & mask != 0 { c } else { '-' };
+    let special = |exec: u32, special: u32, on: char, off: char| match (
+        mode & exec != 0,
+        mode & special != 0,
+    ) {
+        (true, true) => on,
+        (false, true) => off,
+        (true, false) => 'x',
+        (false, false) => '-',
+    };
+    let mut out = String::with_capacity(10);
+    out.push(kind);
+    out.push(bit(0o400, 'r'));
+    out.push(bit(0o200, 'w'));
+    out.push(special(0o100, 0o4000, 's', 'S'));
+    out.push(bit(0o040, 'r'));
+    out.push(bit(0o020, 'w'));
+    out.push(special(0o010, 0o2000, 's', 'S'));
+    out.push(bit(0o004, 'r'));
+    out.push(bit(0o002, 'w'));
+    out.push(special(0o001, 0o1000, 't', 'T'));
+    out
 }
 
 fn base_style(t: &Theme) -> Style {
@@ -300,6 +451,19 @@ mod tests {
         assert_eq!(fit_right("1K", 4), "  1K");
         assert_eq!(fit_left("/a/b/cdef", 5), "…cdef");
         assert_eq!(fit_left("/a", 5), "/a");
+    }
+
+    #[test]
+    fn mode_and_thousands() {
+        assert_eq!(mode_string(0o040755), "drwxr-xr-x");
+        assert_eq!(mode_string(0o100644), "-rw-r--r--");
+        assert_eq!(mode_string(0o120777), "lrwxrwxrwx");
+        assert_eq!(mode_string(0o104755), "-rwsr-xr-x");
+        assert_eq!(mode_string(0o041777), "drwxrwxrwt");
+        assert_eq!(mode_string(0o102644), "-rw-r-Sr--");
+        assert_eq!(group_thousands(0), "0");
+        assert_eq!(group_thousands(999), "999");
+        assert_eq!(group_thousands(1234567), "1,234,567");
     }
 
     #[test]

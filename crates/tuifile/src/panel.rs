@@ -1,12 +1,19 @@
 //! Panels and tabs. A tab holds one directory view.
 
-use std::ffi::{OsStr, OsString};
+use std::{
+    ffi::{OsStr, OsString},
+    sync::Arc,
+    time::Instant,
+};
 
 use tokio::task::AbortHandle;
 use tuifile_core::{Entry, Location, SortCache, SortKey, SortOrder, sort_indices};
 
 /// The number of a panel. The left panel is 0 and the right panel is 1.
 pub type PanelId = usize;
+
+/// A tab with this number of entries or more sorts in a background task.
+pub const SYNC_SORT_LIMIT: usize = 5_000;
 
 /// One row of the list in a tab.
 #[derive(Debug, Clone, Copy)]
@@ -17,15 +24,80 @@ pub enum Row<'a> {
     Entry(&'a Entry),
 }
 
+/// The count and the total size of a group of entries.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// The number of directories and links to directories.
+    pub dirs: usize,
+    /// The number of other entries.
+    pub files: usize,
+    /// The sum of the sizes of the files in bytes.
+    pub bytes: u64,
+}
+
+impl Stats {
+    fn add(&mut self, e: &Entry) {
+        if e.is_dir_like() {
+            self.dirs += 1;
+        } else {
+            self.files += 1;
+            self.bytes += e.size();
+        }
+    }
+}
+
+/// A request for a sort. [`SortJob::run`] does the work.
+///
+/// The job owns clones of the entries and of the cache. It can run in
+/// any thread.
+#[derive(Debug)]
+pub struct SortJob {
+    /// The generation of the read that the job belongs to.
+    pub generation: u64,
+    /// The number of the sort request.
+    pub sort_seq: u64,
+    entries: Arc<Vec<Entry>>,
+    cache: Arc<SortCache>,
+    order: SortOrder,
+    show_hidden: bool,
+}
+
+impl SortJob {
+    /// Sort and filter the entries. Return the visible entries as indices.
+    ///
+    /// The function drops its clones of the entries before it returns.
+    pub fn run(self) -> Vec<u32> {
+        build_view(&self.entries, &self.cache, self.order, self.show_hidden)
+    }
+}
+
+fn build_view(
+    entries: &[Entry],
+    cache: &SortCache,
+    order: SortOrder,
+    show_hidden: bool,
+) -> Vec<u32> {
+    sort_indices(entries, cache, order)
+        .into_iter()
+        .filter(|&i| show_hidden || !entries[i as usize].is_hidden())
+        .collect()
+}
+
 /// One directory view. The tab owns the entries and the order of the rows.
 ///
 /// When the location has a parent, row 0 is the row `..`. The other rows
 /// are the visible entries in sort order.
+///
+/// A tab with many entries sorts in a background task. The tab only
+/// makes the [`SortJob`]. The caller runs it and gives the result to
+/// [`Tab::apply_sort`]. Only one job runs at a time. A change during a
+/// job makes the tab start one new job after the result arrives. Until
+/// then the tab shows the old rows.
 #[derive(Debug)]
 pub struct Tab {
     location: Location,
-    entries: Vec<Entry>,
-    cache: SortCache,
+    entries: Arc<Vec<Entry>>,
+    cache: Arc<SortCache>,
     order: SortOrder,
     view: Vec<u32>,
     cursor: usize,
@@ -36,6 +108,15 @@ pub struct Tab {
     abort: Option<AbortHandle>,
     select_name: Option<OsString>,
     clear_pending: bool,
+    pending: Vec<Entry>,
+    sort_seq: u64,
+    sort_in_flight: bool,
+    sort_dirty: bool,
+    job: Option<SortJob>,
+    all_stats: Stats,
+    hidden_stats: Stats,
+    load_started: Option<Instant>,
+    first_batch_seen: bool,
 }
 
 impl Tab {
@@ -43,8 +124,8 @@ impl Tab {
     pub fn new(location: Location) -> Self {
         Self {
             location,
-            entries: Vec::new(),
-            cache: SortCache::default(),
+            entries: Arc::default(),
+            cache: Arc::default(),
             order: SortOrder::default(),
             view: Vec::new(),
             cursor: 0,
@@ -55,6 +136,15 @@ impl Tab {
             abort: None,
             select_name: None,
             clear_pending: false,
+            pending: Vec::new(),
+            sort_seq: 0,
+            sort_in_flight: false,
+            sort_dirty: false,
+            job: None,
+            all_stats: Stats::default(),
+            hidden_stats: Stats::default(),
+            load_started: None,
+            first_batch_seen: false,
         }
     }
 
@@ -64,7 +154,6 @@ impl Tab {
     }
 
     /// The sort order of the tab.
-    #[allow(dead_code)] // The status bar uses it in the next step.
     pub fn order(&self) -> SortOrder {
         self.order
     }
@@ -84,14 +173,32 @@ impl Tab {
         self.loading
     }
 
+    /// True while a sort job runs or waits to start.
+    pub fn is_sorting(&self) -> bool {
+        self.sort_in_flight || self.job.is_some()
+    }
+
     /// The text of the last read error, if any.
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
     }
 
-    /// The number of entries in the tab, hidden entries included.
+    /// The number of entries that the tab received, hidden entries included.
     pub fn entry_count(&self) -> usize {
-        self.entries.len()
+        self.entries.len() + self.pending.len()
+    }
+
+    /// The count and the size of the entries that the tab shows.
+    pub fn visible_stats(&self, show_hidden: bool) -> Stats {
+        if show_hidden {
+            self.all_stats
+        } else {
+            Stats {
+                dirs: self.all_stats.dirs - self.hidden_stats.dirs,
+                files: self.all_stats.files - self.hidden_stats.files,
+                bytes: self.all_stats.bytes - self.hidden_stats.bytes,
+            }
+        }
     }
 
     /// True when the location has a parent. Then row 0 is `..`.
@@ -133,6 +240,9 @@ impl Tab {
         self.generation += 1;
         self.loading = true;
         self.error = None;
+        self.reset_sort_state();
+        self.load_started = Some(Instant::now());
+        self.first_batch_seen = false;
         if keep_old {
             self.clear_pending = true;
         } else {
@@ -178,14 +288,30 @@ impl Tab {
     /// Add a batch of entries from the read with number `generation`.
     ///
     /// Return false and do nothing when the number is not the current one.
+    /// While a sort job runs, the tab keeps the batch aside. The next
+    /// job adds it.
     pub fn apply_batch(&mut self, generation: u64, batch: Vec<Entry>, show_hidden: bool) -> bool {
         if generation != self.generation {
             return false;
         }
         self.flush_clear();
-        self.cache.push_batch(&batch);
-        self.entries.extend(batch);
-        self.resort(show_hidden);
+        if !self.first_batch_seen {
+            self.first_batch_seen = true;
+            if let Some(t) = self.load_started {
+                tracing::info!(
+                    "first batch shown in {} ms: {}",
+                    t.elapsed().as_millis(),
+                    self.location.path.display()
+                );
+            }
+        }
+        if self.sort_in_flight {
+            self.pending.extend(batch);
+            self.sort_dirty = true;
+        } else {
+            self.append(batch);
+            self.request_sort(show_hidden);
+        }
         true
     }
 
@@ -200,6 +326,14 @@ impl Tab {
         self.loading = false;
         self.abort = None;
         self.select_name = None;
+        if let Some(t) = self.load_started.take() {
+            tracing::info!(
+                "load complete {} entries in {} ms: {}",
+                self.entry_count(),
+                t.elapsed().as_millis(),
+                self.location.path.display()
+            );
+        }
         true
     }
 
@@ -218,39 +352,59 @@ impl Tab {
         true
     }
 
-    /// Sort the entries again and rebuild the visible rows.
+    /// Ask for a new sort and a new set of visible rows.
     ///
-    /// The cursor stays on the same entry when the entry is visible.
-    /// This is the only place that sorts. It can move to a background
-    /// task later.
+    /// A small tab sorts at once. A large tab makes a [`SortJob`] for
+    /// [`Tab::take_sort_job`]. The cursor stays on the same entry when
+    /// the entry is visible.
     pub fn resort(&mut self, show_hidden: bool) {
-        let on_parent = self.select_name.is_none() && self.cursor == 0 && self.has_parent();
-        let keep = self
-            .select_name
-            .clone()
-            .or_else(|| self.cursor_entry().map(|e| e.name().to_os_string()));
-        let entries = &self.entries;
-        self.view = sort_indices(entries, &self.cache, self.order)
-            .into_iter()
-            .filter(|&i| show_hidden || !entries[i as usize].is_hidden())
-            .collect();
-        let offset = usize::from(self.has_parent());
-        let found = match (&keep, on_parent) {
-            (Some(name), false) => self
-                .view
-                .iter()
-                .position(|&i| self.entries[i as usize].name() == name.as_os_str()),
-            _ => None,
-        };
-        match found {
-            Some(pos) => {
-                self.cursor = pos + offset;
-                self.select_name = None;
-            }
-            None if on_parent => self.cursor = 0,
-            None => {}
+        self.request_sort(show_hidden);
+    }
+
+    /// Take the sort job that waits, if any. Run it in a background task.
+    pub fn take_sort_job(&mut self) -> Option<SortJob> {
+        self.job.take()
+    }
+
+    /// Use the result of a sort job.
+    ///
+    /// Return false when the generation or the number is not the current
+    /// one. Then the tab ignores the result. The tab can make a new job
+    /// after this call.
+    pub fn apply_sort(
+        &mut self,
+        generation: u64,
+        sort_seq: u64,
+        view: Vec<u32>,
+        show_hidden: bool,
+    ) -> bool {
+        if generation != self.generation || sort_seq != self.sort_seq || !self.sort_in_flight {
+            return false;
         }
-        self.clamp_cursor();
+        self.sort_in_flight = false;
+        if !self.pending.is_empty() {
+            debug_assert_eq!(Arc::strong_count(&self.entries), 1);
+            let pending = std::mem::take(&mut self.pending);
+            self.append(pending);
+        }
+        self.install_view(view);
+        if self.sort_dirty {
+            self.sort_dirty = false;
+            self.request_sort(show_hidden);
+        }
+        true
+    }
+
+    /// Run all waiting sort jobs in the calling thread.
+    ///
+    /// Tests and benchmarks use it. The program runs jobs in the
+    /// background.
+    pub fn run_sort_jobs(&mut self, show_hidden: bool) {
+        while let Some(job) = self.take_sort_job() {
+            let (generation, seq) = (job.generation, job.sort_seq);
+            let view = job.run();
+            self.apply_sort(generation, seq, view, show_hidden);
+        }
     }
 
     /// Sort by `key`. The same key again toggles the direction.
@@ -263,7 +417,7 @@ impl Tab {
                 descending: false,
             };
         }
-        self.resort(show_hidden);
+        self.request_sort(show_hidden);
     }
 
     /// Move the cursor by `delta` rows. The cursor stops at the first and last row.
@@ -293,13 +447,84 @@ impl Tab {
         self.scroll = self.scroll.min(self.row_count().saturating_sub(rows));
     }
 
+    fn append(&mut self, batch: Vec<Entry>) {
+        for e in &batch {
+            self.all_stats.add(e);
+            if e.is_hidden() {
+                self.hidden_stats.add(e);
+            }
+        }
+        Arc::make_mut(&mut self.cache).push_batch(&batch);
+        Arc::make_mut(&mut self.entries).extend(batch);
+    }
+
+    fn request_sort(&mut self, show_hidden: bool) {
+        if self.sort_in_flight {
+            self.sort_dirty = true;
+            return;
+        }
+        if self.entries.len() < SYNC_SORT_LIMIT {
+            let view = build_view(&self.entries, &self.cache, self.order, show_hidden);
+            self.install_view(view);
+            return;
+        }
+        self.sort_seq += 1;
+        self.sort_in_flight = true;
+        self.job = Some(SortJob {
+            generation: self.generation,
+            sort_seq: self.sort_seq,
+            entries: Arc::clone(&self.entries),
+            cache: Arc::clone(&self.cache),
+            order: self.order,
+            show_hidden,
+        });
+    }
+
+    /// Replace the visible rows. Keep the cursor on the same entry.
+    fn install_view(&mut self, view: Vec<u32>) {
+        let on_parent = self.select_name.is_none() && self.cursor == 0 && self.has_parent();
+        let keep = self
+            .select_name
+            .clone()
+            .or_else(|| self.cursor_entry().map(|e| e.name().to_os_string()));
+        self.view = view;
+        let offset = usize::from(self.has_parent());
+        let found = match (&keep, on_parent) {
+            (Some(name), false) => self
+                .view
+                .iter()
+                .position(|&i| self.entries[i as usize].name() == name.as_os_str()),
+            _ => None,
+        };
+        match found {
+            Some(pos) => {
+                self.cursor = pos + offset;
+                self.select_name = None;
+            }
+            None if on_parent => self.cursor = 0,
+            None => {}
+        }
+        self.clamp_cursor();
+    }
+
     fn clamp_cursor(&mut self) {
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
     }
 
+    fn reset_sort_state(&mut self) {
+        self.sort_seq += 1;
+        self.sort_in_flight = false;
+        self.sort_dirty = false;
+        self.job = None;
+        self.pending.clear();
+    }
+
     fn clear_entries(&mut self) {
-        self.entries.clear();
-        self.cache = SortCache::default();
+        self.reset_sort_state();
+        self.entries = Arc::default();
+        self.cache = Arc::default();
+        self.all_stats = Stats::default();
+        self.hidden_stats = Stats::default();
         self.view.clear();
         self.clamp_cursor();
     }
@@ -565,5 +790,82 @@ mod tests {
         assert!(!t.is_loading());
         t.begin_load(false);
         assert_eq!(t.error(), None);
+    }
+
+    fn many(n: usize) -> Vec<Entry> {
+        (0..n)
+            .map(|i| file(&format!("f{:05}", (i * 7919) % n), 1))
+            .collect()
+    }
+
+    #[test]
+    fn large_tab_sorts_in_background_and_coalesces() {
+        let mut t = Tab::new(Location::local("/"));
+        let g = t.begin_load(false);
+        let all = many(20_000);
+        let mut chunks = all.chunks(1024);
+        // Batches that arrive while a job runs wait aside.
+        let mut jobs = 0;
+        while let Some(chunk) = chunks.next() {
+            t.apply_batch(g, chunk.to_vec(), false);
+            if let Some(job) = t.take_sort_job() {
+                jobs += 1;
+                // Two more batches arrive before the result.
+                for c in chunks.by_ref().take(2) {
+                    t.apply_batch(g, c.to_vec(), false);
+                    assert!(t.take_sort_job().is_none());
+                }
+                let (jg, seq) = (job.generation, job.sort_seq);
+                assert!(t.apply_sort(jg, seq, job.run(), false));
+            }
+            t.run_sort_jobs(false);
+        }
+        t.finish_load(g);
+        t.run_sort_jobs(false);
+        assert!(jobs > 0);
+        assert!(!t.is_sorting());
+        assert_eq!(t.row_count(), 20_000);
+        let names: Vec<String> = (0..t.row_count())
+            .map(|i| match t.row(i) {
+                Some(Row::Entry(e)) => e.name().to_string_lossy().into_owned(),
+                _ => unreachable!(),
+            })
+            .collect();
+        assert!(names.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(t.visible_stats(false).files, 20_000);
+    }
+
+    #[test]
+    fn stale_sort_result_is_ignored() {
+        let mut t = Tab::new(Location::local("/"));
+        let g = t.begin_load(false);
+        t.apply_batch(g, many(6_000), false);
+        let job = t.take_sort_job().expect("job");
+        let (jg, seq) = (job.generation, job.sort_seq);
+        let view = job.run();
+        // A new read makes the result stale.
+        let g2 = t.begin_load(false);
+        assert!(!t.apply_sort(jg, seq, view.clone(), false));
+        assert_eq!(t.entry_count(), 0);
+        t.apply_batch(g2, many(6_000), false);
+        let job = t.take_sort_job().expect("job");
+        // A wrong sort number is also stale.
+        assert!(!t.apply_sort(g2, job.sort_seq + 1, view, false));
+        t.apply_sort(g2, job.sort_seq, job.run(), false);
+        assert_eq!(t.row_count(), 6_000 + usize::from(t.has_parent()));
+    }
+
+    #[test]
+    fn sort_key_change_during_job_runs_again() {
+        let mut t = Tab::new(Location::local("/"));
+        let g = t.begin_load(false);
+        t.apply_batch(g, many(6_000), false);
+        let job = t.take_sort_job().expect("job");
+        t.sort_by(SortKey::Size, false);
+        assert!(t.take_sort_job().is_none());
+        let (jg, seq) = (job.generation, job.sort_seq);
+        t.apply_sort(jg, seq, job.run(), false);
+        let again = t.take_sort_job().expect("second job");
+        assert_eq!(again.sort_seq, seq + 1);
     }
 }
