@@ -83,6 +83,31 @@ pub fn is_gui_editor(argv: &[OsString]) -> bool {
         .is_some_and(|name| GUI_EDITORS.contains(&name))
 }
 
+/// Editors of the VS Code family. They accept `-r` (reuse the window).
+const VSCODE_FAMILY: [&str; 3] = ["code", "codium", "code-insiders"];
+/// The window options of the VS Code family.
+const VSCODE_WINDOW_OPTIONS: [&str; 4] = ["-r", "--reuse-window", "-n", "--new-window"];
+
+/// The command line of a graphical editor.
+///
+/// An editor of the VS Code family gets `-r`, so that the file opens in
+/// the last window and not in a new window. An editor command line with
+/// a window option does not change.
+pub fn gui_editor_argv(mut argv: Vec<OsString>) -> Vec<OsString> {
+    let name = argv
+        .first()
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(OsStr::to_str)
+        .unwrap_or("");
+    let has_option = argv
+        .iter()
+        .any(|a| VSCODE_WINDOW_OPTIONS.iter().any(|o| a == *o));
+    if VSCODE_FAMILY.contains(&name) && !has_option {
+        argv.insert(1, OsString::from("-r"));
+    }
+    argv
+}
+
 /// The terminal emulators that window mode tries, in this order.
 const TERMINALS: [&str; 8] = [
     "xdg-terminal-exec",
@@ -235,6 +260,10 @@ mod tests {
             p
         )));
         assert!(!is_gui_editor(&[]));
+        let argv = |s: &str| editor_argv(None, Some(OsStr::new(s)), p);
+        assert_eq!(strs(&gui_editor_argv(argv("code"))), ["code", "-r", "f"]);
+        assert_eq!(strs(&gui_editor_argv(argv("code -n"))), ["code", "-n", "f"]);
+        assert_eq!(strs(&gui_editor_argv(argv("gedit"))), ["gedit", "f"]);
     }
 
     #[test]

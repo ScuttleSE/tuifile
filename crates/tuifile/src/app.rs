@@ -626,7 +626,7 @@ impl App {
                 tokio::task::spawn_blocking(move || {
                     let editor = external::editor_from_env(&path);
                     let message = if external::is_gui_editor(&editor) {
-                        external::run_detached(&editor, path.parent())
+                        external::run_detached(&external::gui_editor_argv(editor), path.parent())
                             .err()
                             .map(|e| (format!("Cannot start the editor: {e}"), Severity::Error))
                     } else if let Some(t) = external::find_terminal() {
