@@ -178,8 +178,12 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
     let width = want
         .clamp(DIALOG_MIN_WIDTH, DIALOG_MAX_WIDTH)
         .min(area.width.saturating_sub(2));
-    let body =
-        d.lines.len() + usize::from(d.gauge.is_some()) + if d.input.is_some() { 1 } else { 0 } + 2;
+    let wrapped: Vec<String> = d
+        .lines
+        .iter()
+        .flat_map(|l| wrap(l, usize::from(width.saturating_sub(4)).max(1)))
+        .collect();
+    let body = wrapped.len() + usize::from(d.gauge.is_some()) + usize::from(d.input.is_some()) + 2;
     let height = (body as u16 + 2).min(area.height);
     let rect = Rect::new(
         area.x + (area.width - width) / 2,
@@ -205,8 +209,7 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
     frame.render_widget(Clear, rect);
     frame.render_widget(block, rect);
     let w = usize::from(inner.width.saturating_sub(2));
-    let mut lines: Vec<Line> = d
-        .lines
+    let mut lines: Vec<Line> = wrapped
         .iter()
         .map(|l| Line::from(Span::styled(format!(" {}", fit(l, w)), base)))
         .collect();
@@ -219,6 +222,32 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
     lines.push(Line::default());
     lines.push(buttons_line(d, usize::from(inner.width), t));
     frame.render_widget(Paragraph::new(lines).style(base), inner);
+}
+
+/// Break a line into lines of at most `width` columns. Break at a space
+/// when possible, else in a word.
+fn wrap(s: &str, width: usize) -> Vec<String> {
+    let body = s.trim_start_matches(' ');
+    let indent = &s[..s.len() - body.len()];
+    let width = width.saturating_sub(indent.len()).max(1);
+    let mut out = Vec::new();
+    let mut line = String::new();
+    for word in body.split(' ') {
+        let sep = usize::from(!line.is_empty());
+        if !line.is_empty() && line.width() + sep + word.width() > width {
+            out.push(std::mem::take(&mut line));
+        } else if sep == 1 {
+            line.push(' ');
+        }
+        for c in word.chars() {
+            if line.width() + c.width().unwrap_or(0) > width && !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            line.push(c);
+        }
+    }
+    out.push(line);
+    out.into_iter().map(|l| format!("{indent}{l}")).collect()
 }
 
 fn gauge_line(fraction: f64, width: usize, t: &Theme) -> Line<'static> {
@@ -786,6 +815,14 @@ fn fit_left(s: &str, width: usize) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrap_breaks_at_spaces() {
+        assert_eq!(wrap("aaa bbb ccc", 7), ["aaa bbb", "ccc"]);
+        assert_eq!(wrap("abcdefghij", 4), ["abcd", "efgh", "ij"]);
+        assert_eq!(wrap("", 4), [""]);
+        assert_eq!(wrap("  ab cd", 5), ["  ab", "  cd"]);
+    }
 
     #[test]
     fn sizes() {
