@@ -26,6 +26,7 @@ chardetng = "0.1"
 encoding_rs = "0.8"
 egui_commonmark = { version = "0.26", default-features = false, features = ["pulldown_cmark"] }
 hayro = "0.8"
+lofty = "0.25.5"
 
 [dev-dependencies]
 zip = { version = "9", default-features = false, features = ["deflate-flate2"] }

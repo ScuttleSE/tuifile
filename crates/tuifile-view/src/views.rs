@@ -190,6 +190,7 @@ pub fn show(
                 image_view(ui, doc, texture, view);
             }
         }
+        Content::Audio(doc) => audio_view(ui, doc, ready.texture.as_ref(), sc, p, generation),
         Content::List { header, rows } => list_view(ui, header, rows, sc, p, generation),
     }
 }
@@ -452,6 +453,65 @@ fn list_view(
             }
         },
     );
+}
+
+fn audio_view(
+    ui: &mut egui::Ui,
+    doc: &load::AudioDoc,
+    texture: Option<&egui::TextureHandle>,
+    sc: &mut Scroller,
+    p: Palette,
+    generation: u64,
+) {
+    const MARGIN: f32 = 12.0;
+    let avail = ui.available_size();
+    let cover = doc.cover.as_ref().zip(texture);
+    let layout = load::audio::layout(avail.x, avail.y, cover.is_some(), MARGIN);
+    let (_, row_h) = metrics(ui, &FontId::monospace(FONT_SIZE));
+    let draw_cover = |ui: &mut egui::Ui| {
+        if let Some((doc, texture)) = cover {
+            let natural = Vec2::new(doc.width as f32, doc.height as f32);
+            let fit = (layout.cover_side / natural.x.max(1.0))
+                .min(layout.cover_side / natural.y.max(1.0));
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(layout.cover_side), Sense::hover());
+            let target = Rect::from_center_size(rect.center(), natural * fit);
+            ui.painter_at(rect).image(
+                texture.id(),
+                target,
+                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+    };
+    let list = |ui: &mut egui::Ui| {
+        egui::Grid::new("audio-grid")
+            .num_columns(2)
+            .spacing([16.0, 4.0])
+            .show(ui, |ui| {
+                for (key, value) in &doc.info {
+                    ui.label(RichText::new(key).color(p.muted));
+                    ui.label(value);
+                    ui.end_row();
+                }
+            });
+    };
+    sc.run_free(ui, ("audio", generation), row_h, |ui| {
+        egui::Frame::new().inner_margin(MARGIN).show(ui, |ui| {
+            if layout.stacked {
+                ui.vertical(|ui| {
+                    draw_cover(ui);
+                    ui.add_space(MARGIN);
+                    list(ui);
+                });
+            } else {
+                ui.horizontal_top(|ui| {
+                    draw_cover(ui);
+                    ui.add_space(MARGIN);
+                    list(ui);
+                });
+            }
+        });
+    });
 }
 
 fn image_view(

@@ -250,6 +250,10 @@ impl ViewerApp {
                         let pixels = std::mem::take(&mut doc.pixels);
                         Some(ctx.load_texture("image", pixels, TextureOptions::LINEAR))
                     }
+                    Content::Audio(audio) => audio.cover.as_mut().map(|doc| {
+                        let pixels = std::mem::take(&mut doc.pixels);
+                        ctx.load_texture("cover", pixels, TextureOptions::LINEAR)
+                    }),
                     _ => None,
                 };
                 self.state = State::Ready(Box::new(Ready { loaded, texture }));

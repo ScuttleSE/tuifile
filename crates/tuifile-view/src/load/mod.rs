@@ -3,6 +3,7 @@
 //! The code in this module does not need a window. The loader runs in a
 //! background thread. It checks a cancel flag between its stages.
 
+pub mod audio;
 mod hex;
 mod images;
 mod list;
@@ -19,6 +20,7 @@ use tuifile_core::archive;
 use tuifile_core::location::Location;
 use tuifile_core::vfs::VfsError;
 
+pub use audio::AudioDoc;
 pub use hex::hex_row;
 pub use images::{ImageDoc, decode_image};
 pub use list::ListRow;
@@ -75,6 +77,8 @@ pub enum Content {
     Hex,
     /// An image.
     Image(ImageDoc),
+    /// The tags and the cover of an audio file.
+    Audio(AudioDoc),
     /// A list of names, for a directory or an archive.
     List {
         /// The lines above the list.
@@ -108,6 +112,8 @@ pub enum Kind {
     Svg,
     /// A PDF file.
     Pdf,
+    /// An audio file.
+    Audio,
     /// Text.
     Text,
     /// Other data.
@@ -133,6 +139,9 @@ pub fn classify(head: &[u8], name: &OsStr) -> Kind {
     }
     if pdf::has_magic(head) && extension_lower(name) == "pdf" {
         return Kind::Pdf;
+    }
+    if audio::is_audio(head, name) {
+        return Kind::Audio;
     }
     if extension_lower(name) == "svg" {
         return Kind::Svg;
@@ -238,6 +247,7 @@ pub async fn load(
     let limit = match kind {
         Kind::Raster(_) | Kind::Svg => MAX_IMAGE,
         Kind::Pdf => pdf::MAX_PDF,
+        Kind::Audio => audio::MAX_AUDIO,
         Kind::Text => MAX_TEXT,
         Kind::Binary => MAX_HEX,
     };
@@ -310,6 +320,28 @@ pub async fn load(
             bytes.truncate(MAX_HEX);
             hex_loaded(bytes, size, note, "hex")
         }
+        Kind::Audio if !truncated => match audio::read(&bytes) {
+            Ok(doc) => {
+                let kind = audio::kind_text(&doc);
+                bytes.truncate(MAX_HEX);
+                Ok(Loaded {
+                    kind,
+                    size: Some(size),
+                    note,
+                    bytes: Arc::new(bytes),
+                    content: Content::Audio(doc),
+                })
+            }
+            Err(e) => {
+                tracing::warn!("cannot read audio: {e}");
+                hex_loaded(
+                    bytes,
+                    size,
+                    Some(format!("The audio file has an error: {e}")),
+                    "hex",
+                )
+            }
+        },
         Kind::Text => {
             let mut loaded = text::load_text(bytes, name, size, truncated, note, options, cancel)?;
             if is_markdown(name)
@@ -378,6 +410,24 @@ mod tests {
             panic!("not an image");
         };
         assert_eq!(doc.pdf.as_ref().map(|p| p.pages), Some(2));
+    }
+
+    #[test]
+    fn load_audio_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.wav");
+        std::fs::write(&p, audio::tests::tagged_wav(&[])).unwrap();
+        let l = run(&Location::local(&p)).unwrap();
+        assert_eq!(l.kind, "audio WAV, 0:01");
+        let Content::Audio(doc) = l.content else {
+            panic!("not audio");
+        };
+        assert_eq!(doc.info[0], ("Title".to_string(), "Song".to_string()));
+        let q = dir.path().join("b.wav");
+        std::fs::write(&q, b"RIFF\0\0\0\0WAVEjunk").unwrap();
+        let l = run(&Location::local(&q)).unwrap();
+        assert_eq!(l.kind, "hex");
+        assert!(l.note.unwrap().contains("audio file has an error"));
     }
 
     #[test]
