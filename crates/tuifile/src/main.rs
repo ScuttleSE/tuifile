@@ -7,15 +7,24 @@ use std::{
 };
 
 use anyhow::Context;
-use tuifile::{app, process_start, state, terminal};
+use tuifile::{
+    app, process_start,
+    state::{self, StartPlan},
+    terminal, window,
+};
 
 const HELP: &str = "tuifile: a terminal file manager with two panels
 
-Usage: tuifile [DIRECTORY]
+Usage: tuifile [OPTIONS] [DIRECTORY]
 
 Without DIRECTORY, tuifile opens the directories of the last run.
+When the variable WAYLAND_DISPLAY is set, tuifile opens its own
+window. Otherwise it runs in the terminal.
 
 Options:
+  --window       Open a window. Stop with an error when Wayland is not
+                 available.
+  --terminal     Run in the terminal. Do not open a window.
   -h, --help     Show this text.
   -V, --version  Show the version.
 ";
@@ -37,10 +46,18 @@ fn init_logging() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+/// Where the program shows the TUI.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Auto,
+    Terminal,
+    Window,
+}
+
+fn main() -> anyhow::Result<()> {
     process_start();
     let mut start: Option<PathBuf> = None;
+    let mut mode = Mode::Auto;
     for arg in env::args().skip(1) {
         match arg.as_str() {
             "-h" | "--help" => {
@@ -51,9 +68,22 @@ async fn main() -> anyhow::Result<()> {
                 println!("tuifile {}", env!("CARGO_PKG_VERSION"));
                 return Ok(());
             }
+            "--window" => mode = Mode::Window,
+            "--terminal" => mode = Mode::Terminal,
+            other if other.starts_with('-') && other.len() > 1 => {
+                anyhow::bail!("Unknown option {other}. Use --help.")
+            }
             _ => start = Some(PathBuf::from(arg)),
         }
     }
+    let window_mode = match mode {
+        Mode::Terminal => false,
+        Mode::Window if !window::is_available() => {
+            anyhow::bail!("Wayland is not available. Set WAYLAND_DISPLAY or use --terminal.")
+        }
+        Mode::Window => true,
+        Mode::Auto => window::is_available(),
+    };
     let cwd = env::current_dir()?;
     let arg = match start {
         Some(p) => Some(
@@ -68,18 +98,29 @@ async fn main() -> anyhow::Result<()> {
     let saved = state_path.as_deref().and_then(state::load);
     let plan = state::plan_start(saved.as_ref(), arg.as_deref(), &cwd, Path::is_dir);
     tracing::info!(
-        "start in {} and {}",
+        "start in {} and {} ({} mode)",
         plan.left.display(),
-        plan.right.display()
+        plan.right.display(),
+        if window_mode { "window" } else { "terminal" }
     );
-    terminal::install_panic_hook();
+    if window_mode {
+        window::run(plan, state_path)
+    } else {
+        run_terminal(&plan, state_path.as_deref())
+    }
+}
 
+fn run_terminal(plan: &StartPlan, state_path: Option<&Path>) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?;
+    terminal::install_panic_hook();
     let guard = terminal::TerminalGuard::new()?;
     let mut tui = guard.terminal()?;
-    let (mut app, rx) = app::App::from_plan(&plan);
-    let result = app.run(&mut tui, app::terminal_input(), rx).await;
+    let (mut app, rx) = app::App::from_plan(plan);
+    let result = runtime.block_on(app.run(&mut tui, app::terminal_input(), rx));
     drop(guard);
-    if let Some(path) = &state_path
+    if let Some(path) = state_path
         && let Err(e) = state::save(path, &app.snapshot())
     {
         tracing::error!("cannot save {}: {e}", path.display());

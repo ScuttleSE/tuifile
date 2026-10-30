@@ -1,0 +1,299 @@
+//! The window mode. The program shows the TUI in a Wayland window.
+//!
+//! eframe runs on the main thread. The application runs on a second
+//! thread with its own tokio runtime. The window sends inputs to the
+//! application. The application sends snapshots of the screen back. See
+//! [`grid`] for the snapshots.
+
+pub mod fonts;
+pub mod grid;
+pub mod keys;
+pub mod paint;
+
+use std::{
+    path::PathBuf,
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread::JoinHandle,
+    time::Instant,
+};
+
+use anyhow::anyhow;
+use eframe::egui::{
+    self, Color32, FontId, Id, Pos2, Rect, Sense, ViewportBuilder, ViewportCommand, text::LayoutJob,
+};
+use ratatui::Terminal;
+use tokio::sync::mpsc;
+
+use crate::{
+    app::{App, Input, InputStream},
+    state::{self, StartPlan},
+    theme::Theme,
+};
+use grid::{Grid, GridBackend, Shared};
+use paint::{Palette, convert_color, row_runs};
+
+const DEFAULT_FONT_SIZE: f32 = 15.0;
+const FALLBACK_BG: Color32 = Color32::from_rgb(0x05, 0x0a, 0x07);
+
+/// True when a Wayland compositor is available.
+pub fn is_available() -> bool {
+    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+}
+
+/// The size of the cells of the grid in points.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Metrics {
+    width: f32,
+    height: f32,
+}
+
+/// What the application thread needs. The window starts the thread at the first frame.
+struct Launch {
+    plan: StartPlan,
+    state_path: Option<PathBuf>,
+    input: mpsc::UnboundedReceiver<Input>,
+}
+
+struct WindowApp {
+    palette: Palette,
+    font: FontId,
+    id: Id,
+    shared: Arc<Shared>,
+    input: mpsc::UnboundedSender<Input>,
+    last_size: (u16, u16),
+    launch: Option<Launch>,
+    done: Arc<AtomicBool>,
+    thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+}
+
+/// Show the TUI in a window. The function returns when the window closes.
+pub fn run(plan: StartPlan, state_path: Option<PathBuf>) -> anyhow::Result<()> {
+    let font_size = std::env::var("TUIFILE_FONT_SIZE")
+        .ok()
+        .and_then(|v| v.parse::<f32>().ok())
+        .filter(|s| (4.0..=100.0).contains(s))
+        .unwrap_or(DEFAULT_FONT_SIZE);
+    let theme = Theme::phosphor();
+    let palette = Palette {
+        fg: convert_color(theme.fg).unwrap_or(Color32::WHITE),
+        bg: theme.bg.and_then(convert_color).unwrap_or(FALLBACK_BG),
+    };
+    let (input_tx, input_rx) = mpsc::unbounded_channel();
+    let thread = Arc::new(Mutex::new(None));
+    let thread_slot = Arc::clone(&thread);
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_app_id("tuifile")
+            .with_title("tuifile")
+            .with_inner_size([1400.0, 900.0]),
+        ..Default::default()
+    };
+    let result = eframe::run_native(
+        "tuifile",
+        options,
+        Box::new(move |cc| {
+            let t = Instant::now();
+            cc.egui_ctx.set_fonts(fonts::definitions());
+            tracing::info!("fonts loaded in {} ms", t.elapsed().as_millis());
+            Ok(Box::new(WindowApp {
+                palette,
+                font: FontId::monospace(font_size),
+                id: Id::unique("tuifile-grid"),
+                shared: Shared::new(0, 0),
+                input: input_tx,
+                last_size: (0, 0),
+                launch: Some(Launch {
+                    plan,
+                    state_path,
+                    input: input_rx,
+                }),
+                done: Arc::new(AtomicBool::new(false)),
+                thread: thread_slot,
+            }))
+        }),
+    );
+    let handle = thread.lock().unwrap_or_else(PoisonError::into_inner).take();
+    if let Some(h) = handle {
+        let _ = h.join();
+    }
+    result.map_err(|e| anyhow!("{e}"))
+}
+
+/// Run the application on a thread with its own runtime.
+fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc<AtomicBool>) {
+    let Launch {
+        plan,
+        state_path,
+        input,
+    } = launch;
+    let result = (|| -> anyhow::Result<()> {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        rt.block_on(async {
+            let (mut app, rx) = App::from_plan(&plan);
+            let notify_ctx = ctx.clone();
+            let backend = GridBackend::new(shared, move || notify_ctx.request_repaint());
+            let mut terminal = Terminal::new(backend)?;
+            let stream: InputStream = Box::pin(futures::stream::unfold(input, |mut rx| async {
+                rx.recv().await.map(|i| (Ok(i), rx))
+            }));
+            let result = app.run(&mut terminal, stream, rx).await;
+            if let Some(path) = &state_path
+                && let Err(e) = state::save(path, &app.snapshot())
+            {
+                tracing::error!("cannot save {}: {e}", path.display());
+            }
+            result
+        })
+    })();
+    if let Err(e) = result {
+        tracing::error!("exit with error: {e:#}");
+    }
+    done.store(true, Ordering::Relaxed);
+    ctx.send_viewport_cmd(ViewportCommand::Close);
+    ctx.request_repaint();
+}
+
+impl WindowApp {
+    fn metrics(&self, ui: &egui::Ui) -> Metrics {
+        let ppp = ui.ctx().pixels_per_point();
+        let (width, height) = ui
+            .ctx()
+            .fonts_mut(|f| (f.glyph_width(&self.font, 'M'), f.row_height(&self.font)));
+        Metrics {
+            width,
+            height: (height * ppp).ceil() / ppp,
+        }
+    }
+
+    fn start_thread(&mut self, ctx: &egui::Context) {
+        let Some(launch) = self.launch.take() else {
+            return;
+        };
+        let shared = Arc::clone(&self.shared);
+        let ctx = ctx.clone();
+        let done = Arc::clone(&self.done);
+        let spawned = std::thread::Builder::new()
+            .name("tuifile-app".into())
+            .spawn(move || app_thread(launch, shared, ctx, done));
+        match spawned {
+            Ok(h) => *self.thread.lock().unwrap_or_else(PoisonError::into_inner) = Some(h),
+            Err(e) => tracing::error!("cannot start the application thread: {e}"),
+        }
+    }
+
+    fn send_size(&mut self, ctx: &egui::Context, cols: u16, rows: u16) {
+        if (cols, rows) == self.last_size {
+            return;
+        }
+        self.last_size = (cols, rows);
+        self.shared.set_size(cols, rows);
+        if self.launch.is_some() {
+            self.start_thread(ctx);
+        } else {
+            let _ = self.input.send(Input::Resize { cols, rows });
+        }
+    }
+}
+
+impl eframe::App for WindowApp {
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        self.palette.bg.to_normalized_gamma_f32()
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let started = Instant::now();
+        let ctx = ui.ctx().clone();
+        let rect = ui.max_rect();
+        let metrics = self.metrics(ui);
+        let cols = (rect.width() / metrics.width).floor().clamp(0.0, 1000.0) as u16;
+        let rows = (rect.height() / metrics.height).floor().clamp(0.0, 1000.0) as u16;
+        self.send_size(&ctx, cols, rows);
+
+        // One focused widget keeps Tab and the arrow keys for the program.
+        let id = self.id;
+        let _ = ui.interact(rect, id, Sense::click());
+        ui.memory_mut(|m| {
+            m.request_focus(id);
+            m.set_focus_lock_filter(
+                id,
+                egui::EventFilter {
+                    tab: true,
+                    horizontal_arrows: true,
+                    vertical_arrows: true,
+                    escape: true,
+                },
+            );
+        });
+
+        let (events, modifiers, close) = ui.input(|i| {
+            (
+                i.events.clone(),
+                i.modifiers,
+                i.viewport().close_requested(),
+            )
+        });
+        for key in keys::key_events(&events, &modifiers) {
+            let _ = self.input.send(Input::Key(key));
+        }
+        if close && !self.done.load(Ordering::Relaxed) {
+            // The application saves its state and then closes the window.
+            let _ = self.input.send(Input::Close);
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+        }
+
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, 0.0, self.palette.bg);
+        if let Some(grid) = self.shared.latest() {
+            paint_grid(&painter, rect.min, &grid, metrics, &self.font, self.palette);
+        }
+        tracing::debug!("paint took {} us", started.elapsed().as_micros());
+    }
+}
+
+impl Drop for WindowApp {
+    fn drop(&mut self) {
+        let _ = self.input.send(Input::Close);
+    }
+}
+
+fn snap(v: f32, ppp: f32) -> f32 {
+    (v * ppp).round() / ppp
+}
+
+fn paint_grid(
+    painter: &egui::Painter,
+    origin: Pos2,
+    grid: &Grid,
+    m: Metrics,
+    font: &FontId,
+    palette: Palette,
+) {
+    let ppp = painter.ctx().pixels_per_point();
+    let buffer = &grid.buffer;
+    for y in 0..buffer.area.height {
+        let top = origin.y + f32::from(y) * m.height;
+        for run in row_runs(buffer, y, palette) {
+            let x0 = origin.x + f32::from(run.col) * m.width;
+            let x1 = origin.x + f32::from(run.col + run.cols) * m.width;
+            if let Some(bg) = run.bg {
+                let r = Rect::from_min_max(
+                    Pos2::new(snap(x0, ppp), snap(top, ppp)),
+                    Pos2::new(snap(x1, ppp), snap(top + m.height, ppp)),
+                );
+                painter.rect_filled(r, 0.0, bg);
+            }
+            if run.text.trim().is_empty() {
+                continue;
+            }
+            let mut job = LayoutJob::simple_singleline(run.text, font.clone(), run.fg);
+            job.wrap.max_width = f32::INFINITY;
+            let galley = painter.layout_job(job);
+            painter.galley(Pos2::new(x0, top), galley, run.fg);
+        }
+    }
+}
