@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 11: known bugs and CVEs |
-| Latest handoff | `docs/handoff/0049-milestone-10-complete.md` |
+| Latest handoff | `docs/handoff/0050-step-11-1-audit.md` |
 
 ## Milestones
 
@@ -20,7 +20,23 @@
 | 8 | Complete |
 | 9 | Complete |
 | 10 | Complete |
-| 11 | Next |
+| 11 | Active |
+
+## Steps of milestone 11
+
+Read `docs/audit.md` and the section "Integrity of files" in
+`docs/PLAN.md` before each step. Set the state of each row in
+`docs/audit.md` when you do its check.
+
+| Step | Content | State |
+|---|---|---|
+| 11.1 | `docs/audit.md`: the known bugs and CVEs of MC and DC, the class of each problem, the area of tuifile and the check. | Complete |
+| 11.2 | `tuifile`: control characters in names. Rows A1. Tests. | Next |
+| 11.3 | `tuifile` and `tuifile-view`: external commands, temporary files and the IPC socket. Rows A2 to A4. Tests. | Not started |
+| 11.4 | `tuifile-core`: archives. Rows A5 to A7. Tests with bad archives. | Not started |
+| 11.5 | `tuifile-core`: copy, move, delete, trash and rename. Rows A8 to A15. Integrity tests. Review by Opus. | Not started |
+| 11.6 | `tuifile-core`: remote file systems, dependencies and optional parts. Rows A16 to A20. Tests. | Not started |
+| UAT 11 | The user tests the fixes that change the look or the behavior. `docs/uat/11-audit.md`. | Not started |
 
 ## Steps of milestone 10
 
