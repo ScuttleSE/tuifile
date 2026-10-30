@@ -92,7 +92,7 @@ struct WindowApp {
     shared: Arc<Shared>,
     input: mpsc::UnboundedSender<Input>,
     last_size: (u16, u16),
-    wheel: f32,
+    mouse: keys::MouseState,
     launch: Option<Launch>,
     done: Arc<AtomicBool>,
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
@@ -134,7 +134,7 @@ pub fn run(plan: StartPlan, state_path: Option<PathBuf>) -> anyhow::Result<()> {
                 shared: Shared::new(0, 0),
                 input: input_tx,
                 last_size: (0, 0),
-                wheel: 0.0,
+                mouse: keys::MouseState::default(),
                 launch: Some(Launch {
                     plan,
                     state_path,
@@ -272,7 +272,7 @@ impl eframe::App for WindowApp {
             let _ = self.input.send(Input::Key(key));
         }
         let cell = egui::vec2(metrics.width, metrics.height);
-        for m in keys::mouse_inputs(&events, rect.min, cell, hover, &mut self.wheel) {
+        for m in keys::mouse_inputs(&events, rect.min, cell, hover, &mut self.mouse) {
             let _ = self.input.send(Input::Mouse(m));
         }
         if close && !self.done.load(Ordering::Relaxed) {

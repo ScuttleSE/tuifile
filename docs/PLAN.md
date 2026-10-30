@@ -203,6 +203,7 @@ code as an action, as a key does.
 | Click on an entry | Make the panel the active panel. Move the cursor to the entry. |
 | Double click on an entry | Open the entry. |
 | Right click on an entry | Set or remove the mark of the entry. |
+| Drag with the right button | Give the new mark state of the first entry to each entry that the drag passes. |
 | Wheel | Scroll the list. |
 | Click on a column header | Sort by the column. A second click changes the direction. |
 | Click on the function key bar | Start the action of the key. |

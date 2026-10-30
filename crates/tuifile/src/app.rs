@@ -238,6 +238,7 @@ pub struct App {
     viewer_keys: Keymap,
     view_generation: u64,
     clicks: ClickTracker,
+    mark_drag: Option<mouse::MarkDrag>,
     quit_pending: bool,
     dialog_keys: Keymap,
     watch: Option<WatchHandle>,
@@ -289,6 +290,7 @@ impl App {
             progress_hidden: false,
             screen: Rect::new(0, 0, 80, 24),
             clicks: ClickTracker::default(),
+            mark_drag: None,
             terminal_mode: false,
             command: TextInput::default(),
             command_keys: Keymap::command_line(),
@@ -506,6 +508,15 @@ impl App {
             Action::MarkRow { panel, row } => {
                 self.active = panel;
                 self.panels[panel].tab_mut().toggle_mark_at(row);
+            }
+            Action::MarkRows {
+                panel,
+                from,
+                to,
+                on,
+            } => {
+                self.active = panel;
+                self.panels[panel].tab_mut().set_marks_between(from, to, on);
             }
             Action::Scroll { panel, delta } => {
                 let rows = self.list_rows;
@@ -1336,8 +1347,38 @@ impl App {
         };
         let double = m.kind == MouseKind::Left && self.clicks.click(m.col, m.row, now);
         let tabs = [self.panels[0].tab(), self.panels[1].tab()];
+        let target = mouse::row_target(&areas, tabs, m);
+        match m.kind {
+            MouseKind::RightUp => {
+                self.mark_drag = None;
+                return;
+            }
+            MouseKind::RightDrag => {
+                if let (Some(d), Some((panel, row))) = (self.mark_drag, target)
+                    && d.panel == panel
+                    && d.row != row
+                {
+                    self.mark_drag = Some(mouse::MarkDrag { row, ..d });
+                    self.handle_action(Action::MarkRows {
+                        panel,
+                        from: d.row,
+                        to: row,
+                        on: d.on,
+                    });
+                }
+                return;
+            }
+            _ => {}
+        }
         if let Some(action) = mouse::action(&areas, tabs, m, double) {
             self.handle_action(action);
+        }
+        if m.kind == MouseKind::Right {
+            self.mark_drag = target.map(|(panel, row)| mouse::MarkDrag {
+                panel,
+                on: self.panels[panel].tab().is_marked(row),
+                row,
+            });
         }
     }
 
@@ -1685,6 +1726,21 @@ mod tests {
         assert_eq!(app.active, 0);
         assert!(app.panels[0].tab().is_marked(2));
         assert_eq!(app.panels[0].tab().cursor(), 0);
+        // A drag with the right button gives the mark of the first row to
+        // each row that it passes. Here it removes the mark.
+        app.handle_mouse(at(MouseKind::Right, 3, 3), t);
+        assert!(app.panels[0].tab().is_marked(1));
+        app.handle_mouse(at(MouseKind::Right, 3, 3), t);
+        app.handle_mouse(at(MouseKind::RightDrag, 3, 4), t);
+        assert!(!app.panels[0].tab().is_marked(1));
+        assert!(!app.panels[0].tab().is_marked(2));
+        app.handle_mouse(at(MouseKind::RightUp, 3, 4), t);
+        app.handle_mouse(at(MouseKind::RightDrag, 3, 3), t);
+        assert!(!app.panels[0].tab().is_marked(1));
+        app.handle_mouse(at(MouseKind::Right, 3, 3), t);
+        app.handle_mouse(at(MouseKind::RightDrag, 3, 4), t);
+        assert!(app.panels[0].tab().is_marked(1) && app.panels[0].tab().is_marked(2));
+        app.panels[0].tab_mut().mark_all(false);
         app.handle_mouse(at(MouseKind::Left, 3, 3), t);
         app.handle_mouse(at(MouseKind::Left, 3, 3), t + Duration::from_millis(100));
         settle(&mut app, &mut rx).await;

@@ -28,6 +28,10 @@ pub enum MouseKind {
     Left,
     /// The user pushed the right button.
     Right,
+    /// The user moved the mouse with the right button down.
+    RightDrag,
+    /// The user released the right button.
+    RightUp,
     /// The user turned the wheel one step up.
     WheelUp,
     /// The user turned the wheel one step down.
@@ -51,6 +55,8 @@ impl MouseInput {
         let kind = match e.kind {
             MouseEventKind::Down(MouseButton::Left) => MouseKind::Left,
             MouseEventKind::Down(MouseButton::Right) => MouseKind::Right,
+            MouseEventKind::Drag(MouseButton::Right) => MouseKind::RightDrag,
+            MouseEventKind::Up(MouseButton::Right) => MouseKind::RightUp,
             MouseEventKind::ScrollUp => MouseKind::WheelUp,
             MouseEventKind::ScrollDown => MouseKind::WheelDown,
             _ => return None,
@@ -93,6 +99,25 @@ fn row_at(list: Rect, tab: &Tab, y: u16) -> Option<usize> {
     (row < tab.row_count()).then_some(row)
 }
 
+/// The panel and the row of an entry row at the position of an input.
+pub fn row_target(areas: &Areas, tabs: [&Tab; 2], input: MouseInput) -> Option<(usize, usize)> {
+    let pos = input.position();
+    let panel = areas.lists.iter().position(|r| r.contains(pos))?;
+    row_at(areas.lists[panel], tabs[panel], input.row).map(|row| (panel, row))
+}
+
+/// The state of a drag with the right button: the panel, the mark state
+/// and the last row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MarkDrag {
+    /// The panel where the drag started.
+    pub panel: usize,
+    /// True when the drag sets marks. False when it removes marks.
+    pub on: bool,
+    /// The row of the last step.
+    pub row: usize,
+}
+
 /// Find the action of a mouse input on the panels.
 ///
 /// `double` is true when the input is the second click of a double click.
@@ -132,6 +157,8 @@ pub fn action(areas: &Areas, tabs: [&Tab; 2], input: MouseInput, double: bool) -
         (MouseKind::Left, Some(row)) => Some(Action::ClickRow { panel, row }),
         (MouseKind::Right, Some(row)) => Some(Action::MarkRow { panel, row }),
         (MouseKind::Left | MouseKind::Right, None) => Some(Action::ActivatePanel(panel)),
+        // The app keeps the state of a drag. See `MarkDrag`.
+        (MouseKind::RightDrag | MouseKind::RightUp, _) => None,
     }
 }
 

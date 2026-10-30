@@ -238,6 +238,16 @@ impl Tab {
         }
     }
 
+    /// Set or remove the marks of the entries in the rows `from` to `to`.
+    /// The order of `from` and `to` is not important. The cursor does not move.
+    pub fn set_marks_between(&mut self, from: usize, to: usize, on: bool) {
+        for row in from.min(to)..=from.max(to) {
+            if let Some(i) = self.entry_index(row) {
+                self.set_mark(i, on);
+            }
+        }
+    }
+
     /// Invert the marks of all visible entries.
     pub fn invert_marks(&mut self) {
         for k in 0..self.view.len() {
@@ -982,6 +992,10 @@ mod tests {
         assert_eq!(t.cursor(), 50);
         t.toggle_mark_at(0);
         assert!(!t.is_marked(0));
+        t.set_marks_between(8, 0, true);
+        assert!((1..=8).all(|r| t.is_marked(r)));
+        t.set_marks_between(3, 4, false);
+        assert!(!t.is_marked(3) && !t.is_marked(4) && t.is_marked(5));
     }
 
     #[test]

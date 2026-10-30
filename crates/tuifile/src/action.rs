@@ -86,6 +86,18 @@ pub enum Action {
         /// The row index.
         row: usize,
     },
+    /// Set or remove the marks of the entries in a range of rows. A drag
+    /// with the right button gives it.
+    MarkRows {
+        /// The panel.
+        panel: PanelId,
+        /// The first row of the drag step.
+        from: usize,
+        /// The last row of the drag step.
+        to: usize,
+        /// Set (true) or remove (false) the marks.
+        on: bool,
+    },
     /// Scroll the list of a panel. The wheel gives it.
     Scroll {
         /// The panel.
