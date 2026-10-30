@@ -94,6 +94,9 @@ pub struct Report {
     pub skipped: usize,
     /// True when the user stopped the job.
     pub stopped: bool,
+    /// The entries that have a temporary name at the end of the job. Only
+    /// the multi-rename sets them. Show each path to the user.
+    pub left: Vec<PathBuf>,
 }
 
 /// The number of free bytes for a normal user in the file system of `path`.

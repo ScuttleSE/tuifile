@@ -120,11 +120,18 @@ impl Runner<'_> {
     /// does not matter.
     fn restore(&mut self, items: &mut [Item]) {
         for i in 0..items.len() {
-            if items[i].has_temp()
-                && let Err(e) = self.undo(items, i, 0)
-            {
-                let _ = self.h.error(&e);
+            if items[i].has_temp() {
+                self.restore_one(items, i);
             }
+        }
+    }
+
+    /// Give item `i` its old name again. When this is not possible, show
+    /// the error and add the temporary name to `report.left`.
+    fn restore_one(&mut self, items: &mut [Item], i: usize) {
+        if let Err(e) = self.undo(items, i, 0) {
+            let _ = self.h.error(&e);
+            self.report.left.push(self.dir.join(&items[i].cur));
         }
     }
 
@@ -167,7 +174,10 @@ impl Runner<'_> {
 /// After a stop or a fatal error, each entry that has a temporary name
 /// gets its old name again. When a completed rename of the same cycle
 /// occupies that name, the runner undoes that rename first. The runner
-/// shows an error to `h` when this is not possible. The runner calls `fsync` on `dir` one time, at the end.
+/// shows an error to `h` when this is not possible. The same restore
+/// occurs when the user skips the last rename of a cycle. Each entry
+/// that keeps a temporary name is in `left` of the report. The runner
+/// calls `fsync` on `dir` one time, at the end.
 ///
 /// The function returns `Err` only when the final `fsync` fails. A stop
 /// gives `Ok` with `stopped` set.
@@ -258,10 +268,7 @@ fn run(r: &mut Runner<'_>, items: &mut [Item]) -> Result<(), Stop> {
         } else {
             r.report.skipped += 1;
             if items[i].has_temp() {
-                // Put the entry back, if possible.
-                if rename_no_replace(dir, &items[i].cur, &items[i].old).is_ok() {
-                    items[i].cur = items[i].old.clone();
-                }
+                r.restore_one(items, i);
             }
         }
         pending -= 1;
@@ -545,6 +552,72 @@ mod tests {
         contents.sort();
         assert_eq!(contents, ["a", "b"]);
         assert!(!h.errors.is_empty());
+    }
+
+    /// Make `b` at the second progress call: the last rename of the swap
+    /// then fails. When `free` is true, the error answer removes `b`
+    /// before the skip.
+    struct Intruder {
+        dir: PathBuf,
+        progress: usize,
+        free: bool,
+        errors: usize,
+    }
+
+    impl Handler for Intruder {
+        fn progress(&mut self, _: &Progress) {
+            self.progress += 1;
+            if self.progress == 2 {
+                fs::write(self.dir.join("b"), "intruder").unwrap();
+            }
+        }
+        fn error(&mut self, _: &OpError) -> ErrorChoice {
+            self.errors += 1;
+            if self.free && self.errors == 1 {
+                fs::remove_file(self.dir.join("b")).unwrap();
+            }
+            ErrorChoice::Skip
+        }
+        fn conflict(&mut self, _: &Path, _: &Path) -> super::super::ConflictChoice {
+            super::super::ConflictChoice::Skip
+        }
+    }
+
+    #[test]
+    fn skip_of_the_last_cycle_rename_restores_the_cycle() {
+        let d = setup(&["a", "b"]);
+        let mut h = Intruder {
+            dir: d.path().to_path_buf(),
+            progress: 0,
+            free: true,
+            errors: 0,
+        };
+        let p = [pair("a", "b"), pair("b", "a")];
+        let r = run_multi_rename(d.path(), &p, &mut h, &Control::new()).unwrap();
+        assert!(r.left.is_empty());
+        assert_eq!(r.done, 0);
+        assert_eq!(names(d.path()), ["a", "b"]);
+        assert_eq!(read(d.path(), "a"), "a");
+        assert_eq!(read(d.path(), "b"), "b");
+    }
+
+    #[test]
+    fn failed_restore_is_in_the_report() {
+        let d = setup(&["a", "b"]);
+        let mut h = Intruder {
+            dir: d.path().to_path_buf(),
+            progress: 0,
+            free: false,
+            errors: 0,
+        };
+        let p = [pair("a", "b"), pair("b", "a")];
+        let r = run_multi_rename(d.path(), &p, &mut h, &Control::new()).unwrap();
+        assert_eq!(r.left.len(), 1);
+        assert_eq!(h.errors, 2);
+        assert_eq!(fs::read_to_string(&r.left[0]).unwrap(), "a");
+        assert_eq!(read(d.path(), "a"), "b");
+        assert_eq!(read(d.path(), "b"), "intruder");
+        assert_eq!(names(d.path()).len(), 3);
     }
 
     #[test]

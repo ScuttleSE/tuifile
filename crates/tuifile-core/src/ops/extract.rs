@@ -336,5 +336,6 @@ fn stage_and_move(
         done: report.done,
         skipped: report.skipped + moved.skipped,
         stopped: moved.stopped,
+        left: Vec::new(),
     }
 }
