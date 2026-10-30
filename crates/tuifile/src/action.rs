@@ -127,3 +127,67 @@ pub enum Action {
     /// An action in the open dialog.
     Dialog(DialogAction),
 }
+
+/// The actions that the config can bind to a key, with their names.
+const NAMED: [(&str, Action); 30] = [
+    ("quit", Action::Quit),
+    ("cursor_up", Action::CursorUp),
+    ("cursor_down", Action::CursorDown),
+    ("page_up", Action::PageUp),
+    ("page_down", Action::PageDown),
+    ("cursor_home", Action::CursorHome),
+    ("cursor_end", Action::CursorEnd),
+    ("open", Action::Open),
+    ("parent", Action::Parent),
+    ("switch_panel", Action::SwitchPanel),
+    ("toggle_hidden", Action::ToggleHidden),
+    ("sort_by_name", Action::SortByName),
+    ("sort_by_extension", Action::SortByExtension),
+    ("sort_by_size", Action::SortBySize),
+    ("sort_by_time", Action::SortByTime),
+    ("refresh", Action::Refresh),
+    ("toggle_mark", Action::ToggleMark),
+    ("invert_marks", Action::InvertMarks),
+    ("mark_all", Action::MarkAll),
+    ("mark_pattern", Action::MarkPattern),
+    ("unmark_pattern", Action::UnmarkPattern),
+    ("copy", Action::Copy),
+    ("move", Action::Move),
+    ("rename", Action::Rename),
+    ("make_dir", Action::MakeDir),
+    ("trash", Action::Trash),
+    ("delete", Action::Delete),
+    ("show_jobs", Action::ShowJobs),
+    ("edit", Action::Edit),
+    ("view", Action::View),
+];
+
+impl Action {
+    /// Find an action by its name in the config.
+    pub fn from_name(name: &str) -> Option<Self> {
+        NAMED.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
+    }
+
+    /// The names of the actions that the config can use.
+    pub fn names() -> impl Iterator<Item = &'static str> {
+        NAMED.iter().map(|(n, _)| *n)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_are_unique_and_found() {
+        let mut names: Vec<_> = Action::names().collect();
+        for n in &names {
+            assert!(Action::from_name(n).is_some());
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), NAMED.len());
+        assert_eq!(Action::from_name("copy"), Some(Action::Copy));
+        assert_eq!(Action::from_name("Copy"), None);
+    }
+}

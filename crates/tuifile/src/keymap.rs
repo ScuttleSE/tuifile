@@ -45,6 +45,68 @@ impl From<&KeyEvent> for KeyChord {
     }
 }
 
+/// The names of the keys without a character.
+const KEY_NAMES: [(&str, KeyCode); 17] = [
+    ("up", KeyCode::Up),
+    ("down", KeyCode::Down),
+    ("left", KeyCode::Left),
+    ("right", KeyCode::Right),
+    ("pageup", KeyCode::PageUp),
+    ("pagedown", KeyCode::PageDown),
+    ("home", KeyCode::Home),
+    ("end", KeyCode::End),
+    ("enter", KeyCode::Enter),
+    ("esc", KeyCode::Esc),
+    ("escape", KeyCode::Esc),
+    ("tab", KeyCode::Tab),
+    ("backspace", KeyCode::Backspace),
+    ("insert", KeyCode::Insert),
+    ("delete", KeyCode::Delete),
+    ("space", KeyCode::Char(' ')),
+    ("plus", KeyCode::Char('+')),
+];
+
+/// Parse a key name of the config, for example `ctrl+h`, `shift+f6`
+/// or `alt+pagedown`. The case of the letters is not important.
+pub fn parse_chord(text: &str) -> Result<KeyChord, String> {
+    let lower = text.trim().to_ascii_lowercase();
+    let bad = || format!("The key \"{text}\" is not a known key");
+    let (mods, key) = if lower == "+" {
+        ("", "+")
+    } else {
+        match lower.rsplit_once('+') {
+            // "ctrl++" has the key "+".
+            Some((m, "")) => (m.strip_suffix('+').ok_or_else(bad)?, "+"),
+            Some((m, k)) => (m, k),
+            None => ("", lower.as_str()),
+        }
+    };
+    let mut modifiers = KeyModifiers::NONE;
+    for m in mods.split('+').filter(|m| !m.is_empty()) {
+        modifiers |= match m {
+            "ctrl" | "control" => KeyModifiers::CONTROL,
+            "alt" => KeyModifiers::ALT,
+            "shift" => KeyModifiers::SHIFT,
+            _ => return Err(bad()),
+        };
+    }
+    let code = if let Some((_, c)) = KEY_NAMES.iter().find(|(n, _)| *n == key) {
+        *c
+    } else if let Some(n) = key.strip_prefix('f').and_then(|n| n.parse::<u8>().ok()) {
+        if !(1..=24).contains(&n) {
+            return Err(bad());
+        }
+        KeyCode::F(n)
+    } else {
+        let mut chars = key.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => KeyCode::Char(c),
+            _ => return Err(bad()),
+        }
+    };
+    Ok(KeyChord::new(code, modifiers))
+}
+
 /// The character of a text key: a key press of a character without
 /// Control and Alt. Other keys give `None`.
 pub fn text_char(event: &KeyEvent) -> Option<char> {
@@ -208,6 +270,40 @@ impl Keymap {
         self.map.insert(chord, action);
     }
 
+    /// Remove the binding of a chord.
+    pub fn unbind(&mut self, chord: KeyChord) {
+        self.map.remove(&chord);
+    }
+
+    /// Apply the section `[keys]` of the config: a key name and an
+    /// action name. The action `none` removes the binding. The function
+    /// returns one message for each bad entry. It skips the bad entries.
+    pub fn apply<'a>(
+        &mut self,
+        keys: impl IntoIterator<Item = (&'a String, &'a String)>,
+    ) -> Vec<String> {
+        let mut errors = Vec::new();
+        for (key, name) in keys {
+            let chord = match parse_chord(key) {
+                Ok(c) => c,
+                Err(e) => {
+                    errors.push(format!("config.toml [keys]: {e}"));
+                    continue;
+                }
+            };
+            if name == "none" {
+                self.unbind(chord);
+            } else if let Some(action) = Action::from_name(name) {
+                self.bind(chord, action);
+            } else {
+                errors.push(format!(
+                    "config.toml [keys]: the action \"{name}\" for \"{key}\" is not a known action"
+                ));
+            }
+        }
+        errors
+    }
+
     /// Find the action for a key event. Release events give `None`.
     pub fn action(&self, event: &KeyEvent) -> Option<Action> {
         if event.kind == KeyEventKind::Release {
@@ -353,6 +449,63 @@ mod tests {
             k.action(&key(KeyCode::BackTab, KeyModifiers::SHIFT)),
             Some(Action::SwitchPanel)
         );
+    }
+
+    #[test]
+    fn chord_names() {
+        let none = KeyModifiers::NONE;
+        let ctrl = KeyModifiers::CONTROL;
+        let shift = KeyModifiers::SHIFT;
+        let alt = KeyModifiers::ALT;
+        let cases = [
+            ("ctrl+h", KeyCode::Char('h'), ctrl),
+            ("Ctrl+H", KeyCode::Char('h'), ctrl),
+            ("shift+f6", KeyCode::F(6), shift),
+            ("alt+pagedown", KeyCode::PageDown, alt),
+            ("control+alt+x", KeyCode::Char('x'), ctrl | alt),
+            ("f12", KeyCode::F(12), none),
+            ("space", KeyCode::Char(' '), none),
+            ("+", KeyCode::Char('+'), none),
+            ("ctrl++", KeyCode::Char('+'), ctrl),
+            ("*", KeyCode::Char('*'), none),
+            ("shift+tab", KeyCode::Tab, shift),
+        ];
+        for (text, code, m) in cases {
+            assert_eq!(parse_chord(text), Ok(KeyChord::new(code, m)), "{text}");
+        }
+        for bad in ["", "ctrl+", "meta+x", "f0", "f25", "ctrl+xy", "hyper+f1"] {
+            assert!(parse_chord(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn apply_config_keys() {
+        let mut k = Keymap::double_commander();
+        let keys: std::collections::BTreeMap<String, String> = [
+            ("ctrl+h", "none"),
+            ("alt+h", "toggle_hidden"),
+            ("f2", "view"),
+            ("meta+x", "copy"),
+            ("f11", "explode"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        let errors = k.apply(&keys);
+        assert_eq!(errors.len(), 2);
+        assert!(errors.iter().any(|e| e.contains("meta+x")));
+        assert!(errors.iter().any(|e| e.contains("explode")));
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            k.action(&key(KeyCode::Char('h'), KeyModifiers::CONTROL)),
+            None
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Char('h'), KeyModifiers::ALT)),
+            Some(Action::ToggleHidden)
+        );
+        assert_eq!(k.action(&key(KeyCode::F(2), none)), Some(Action::View));
+        assert_eq!(k.action(&key(KeyCode::F(5), none)), Some(Action::Copy));
     }
 
     #[test]

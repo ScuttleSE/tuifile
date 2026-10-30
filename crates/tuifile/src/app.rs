@@ -351,6 +351,9 @@ impl App {
         let theme = settings.start_theme(saved_theme);
         self.set_theme(&theme);
         self.programs = Programs::from(&settings.config);
+        let mut keymap = Keymap::double_commander();
+        settings.errors.extend(keymap.apply(&settings.config.keys));
+        self.keymap = keymap;
         if !settings.errors.is_empty() {
             for e in &settings.errors {
                 tracing::warn!("config: {e}");

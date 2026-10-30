@@ -164,6 +164,43 @@ The default keymap is the keymap of Double Commander.
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
 | Other text keys | Write in the command line. |
 
+### Keymap changes
+
+The section `[keys]` of the config changes the main keymap. Each line
+gives a key name and an action name. The action `none` removes the
+binding of the key. A text key without a binding writes in the command
+line.
+
+A key name has zero or more modifiers and one key, with `+` between
+them. The modifiers are `ctrl`, `alt` and `shift`. The case is not
+important. The config can use these keys and each single character:
+
+```text
+f1 to f24 up down left right pageup pagedown home end enter esc
+tab backspace insert delete space
+```
+
+The config can use these action names:
+
+```text
+quit cursor_up cursor_down page_up page_down cursor_home
+cursor_end open parent switch_panel toggle_hidden sort_by_name
+sort_by_extension sort_by_size sort_by_time refresh toggle_mark
+invert_marks mark_all mark_pattern unmark_pattern copy move
+rename make_dir trash delete show_jobs edit view
+```
+
+Example:
+
+    [keys]
+    "ctrl+h" = "none"
+    "alt+h" = "toggle_hidden"
+    "f2" = "view"
+
+The changes apply only to the main keymap. The keymaps of the dialogs,
+the terminal viewer and the command line do not change. The labels of
+the function key bar do not change.
+
 ### Keys of the terminal viewer
 
 | Key | Action |

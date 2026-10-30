@@ -24,7 +24,7 @@ Read the section "Themes" in `docs/PLAN.md` before steps 4.1 and 4.4.
 |---|---|---|
 | 4.1 | `tuifile-core`: the theme types, the eight built-in themes and the theme TOML files. `tuifile` uses the core themes. | Complete |
 | 4.2 | `tuifile-core` and `tuifile`: the config file `~/.config/tuifile/config.toml`. The theme, the editor lists and the terminal list. Errors in the config show in a dialog. | Complete |
-| 4.3 | `tuifile`: the keymap changes from the section `[keys]` of the config. Key names and action names. | Not started |
+| 4.3 | `tuifile`: the keymap changes from the section `[keys]` of the config. Key names and action names. | Complete |
 | 4.4 | `tuifile`: the theme menu. A preview of each theme. The state file keeps the selected theme. The window mode uses the theme background. | Not started |
 | UAT 04 | The user tests the look and feel of milestone 4. | Not started |
 
