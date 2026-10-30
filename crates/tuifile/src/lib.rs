@@ -5,6 +5,7 @@
 pub mod action;
 pub mod app;
 pub mod keymap;
+pub mod ops;
 pub mod panel;
 pub mod state;
 pub mod terminal;

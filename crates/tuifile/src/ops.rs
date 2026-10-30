@@ -1,0 +1,589 @@
+//! The job queue. It runs the file operations in the background.
+//!
+//! The queue runs one job at a time. The other jobs wait in a list. A
+//! job runs in a blocking task. It sends [`JobEvent`] messages to the
+//! event loop. When the job needs a decision, it sends a question and
+//! waits for the answer.
+
+use std::{
+    collections::VecDeque,
+    ffi::OsString,
+    fs,
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+
+use tokio::sync::{mpsc, oneshot};
+use tuifile_core::ops::{
+    ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, Progress, Report,
+    move_to_trash, run_delete, run_transfer,
+};
+
+use crate::{app::AppEvent, panel::PanelId};
+
+/// The time between two progress messages.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
+
+/// The time after which the progress dialog shows.
+pub const PROGRESS_DELAY: Duration = Duration::from_millis(200);
+
+/// The number of a job.
+pub type JobId = u64;
+
+/// The work of a job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JobSpec {
+    /// Copy or move entries into a directory.
+    Transfer {
+        /// Copy or move.
+        mode: Mode,
+        /// The entries.
+        sources: Vec<PathBuf>,
+        /// The target directory.
+        dest: PathBuf,
+        /// Compare the BLAKE3 hashes after the copy.
+        check_content: bool,
+    },
+    /// Delete entries permanently.
+    Delete {
+        /// The entries.
+        paths: Vec<PathBuf>,
+    },
+    /// Move entries to the trash.
+    Trash {
+        /// The entries.
+        paths: Vec<PathBuf>,
+    },
+    /// Make a directory.
+    MakeDir {
+        /// The path of the new directory.
+        path: PathBuf,
+    },
+    /// Rename an entry in its directory.
+    Rename {
+        /// The entry.
+        from: PathBuf,
+        /// The new path.
+        to: PathBuf,
+    },
+}
+
+impl JobSpec {
+    /// A short name of the job for the progress dialog, for example "Copy".
+    pub fn title(&self) -> &'static str {
+        match self {
+            JobSpec::Transfer {
+                mode: Mode::Copy, ..
+            } => "Copy",
+            JobSpec::Transfer {
+                mode: Mode::Move, ..
+            } => "Move",
+            JobSpec::Delete { .. } => "Delete",
+            JobSpec::Trash { .. } => "Trash",
+            JobSpec::MakeDir { .. } => "Make directory",
+            JobSpec::Rename { .. } => "Rename",
+        }
+    }
+}
+
+/// A job with its context in the TUI.
+#[derive(Debug, Clone)]
+pub struct Job {
+    /// The work.
+    pub spec: JobSpec,
+    /// The panel that started the job. The job removes its marks after success.
+    pub source_panel: Option<PanelId>,
+    /// The name to put the cursor on after the job, for example a new directory.
+    pub select: Option<OsString>,
+}
+
+/// A question of a job to the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Question {
+    /// An error. The answer is an [`ErrorChoice`].
+    Error(String),
+    /// The target exists. The answer is a [`ConflictChoice`].
+    Conflict {
+        /// The source.
+        src: PathBuf,
+        /// The target that exists.
+        dst: PathBuf,
+    },
+}
+
+/// The answer to a [`Question`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Answer {
+    /// The answer to [`Question::Error`].
+    Error(ErrorChoice),
+    /// The answer to [`Question::Conflict`].
+    Conflict(ConflictChoice),
+}
+
+/// A message from a job to the event loop.
+#[derive(Debug)]
+pub enum JobEvent {
+    /// New progress data.
+    Progress {
+        /// The job.
+        id: JobId,
+        /// The data.
+        progress: Progress,
+    },
+    /// The job waits for a decision.
+    Ask {
+        /// The job.
+        id: JobId,
+        /// The question.
+        question: Question,
+        /// The channel for the answer. When it closes, the job stops.
+        reply: oneshot::Sender<Answer>,
+    },
+    /// The job is complete.
+    Done {
+        /// The job.
+        id: JobId,
+        /// The result.
+        report: Report,
+    },
+}
+
+/// The handler that connects a runner to the event loop.
+struct ChannelHandler {
+    id: JobId,
+    tx: mpsc::UnboundedSender<AppEvent>,
+    last: Option<Instant>,
+}
+
+impl ChannelHandler {
+    fn ask(&mut self, question: Question) -> Option<Answer> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(AppEvent::Job(JobEvent::Ask {
+                id: self.id,
+                question,
+                reply,
+            }))
+            .ok()?;
+        rx.blocking_recv().ok()
+    }
+}
+
+impl Handler for ChannelHandler {
+    fn progress(&mut self, progress: &Progress) {
+        let due = self.last.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL);
+        let finished = progress.bytes_total > 0 && progress.bytes_done >= progress.bytes_total;
+        if due || finished {
+            self.last = Some(Instant::now());
+            let _ = self.tx.send(AppEvent::Job(JobEvent::Progress {
+                id: self.id,
+                progress: progress.clone(),
+            }));
+        }
+    }
+
+    fn error(&mut self, error: &OpError) -> ErrorChoice {
+        tracing::warn!("job {}: {error}", self.id);
+        match self.ask(Question::Error(error.to_string())) {
+            Some(Answer::Error(c)) => c,
+            _ => ErrorChoice::Stop,
+        }
+    }
+
+    fn conflict(&mut self, src: &Path, dst: &Path) -> ConflictChoice {
+        let q = Question::Conflict {
+            src: src.to_path_buf(),
+            dst: dst.to_path_buf(),
+        };
+        match self.ask(q) {
+            Some(Answer::Conflict(c)) => c,
+            _ => ConflictChoice::Stop,
+        }
+    }
+}
+
+/// Run `op` until it succeeds or the user skips or stops. For the jobs
+/// with one operation.
+fn single(h: &mut ChannelHandler, mut op: impl FnMut() -> Result<(), OpError>) -> Report {
+    let mut report = Report::default();
+    loop {
+        match op() {
+            Ok(()) => {
+                report.done = 1;
+                return report;
+            }
+            Err(e) => match h.error(&e) {
+                ErrorChoice::Retry => {}
+                ErrorChoice::Skip | ErrorChoice::SkipAll => {
+                    report.skipped = 1;
+                    return report;
+                }
+                ErrorChoice::Stop => {
+                    report.stopped = true;
+                    return report;
+                }
+            },
+        }
+    }
+}
+
+fn rename_no_replace(from: &Path, to: &Path) -> Result<(), OpError> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => {}
+        Err(rustix::io::Errno::EXIST) => return Err(OpError::Exists(to.to_path_buf())),
+        Err(e) => return Err(OpError::io("rename", from)(e)),
+    }
+    if let Some(dir) = to.parent() {
+        tuifile_core::ops::sync_dir(dir)?;
+    }
+    Ok(())
+}
+
+/// Move entries to the trash one by one. A failed entry asks for a decision.
+fn trash_all(h: &mut ChannelHandler, paths: &[PathBuf], ctl: &Control) -> Report {
+    let mut report = Report::default();
+    let mut progress = Progress {
+        files_total: paths.len(),
+        ..Progress::default()
+    };
+    let mut skip_all = false;
+    for p in paths {
+        if ctl.is_stopped() {
+            report.stopped = true;
+            break;
+        }
+        progress.current = p.clone();
+        h.progress(&progress);
+        loop {
+            let e = match move_to_trash(p) {
+                Ok(_) => {
+                    report.done += 1;
+                    break;
+                }
+                Err(e) => e,
+            };
+            let choice = if skip_all {
+                ErrorChoice::Skip
+            } else {
+                h.error(&e)
+            };
+            match choice {
+                ErrorChoice::Retry => continue,
+                ErrorChoice::SkipAll => skip_all = true,
+                ErrorChoice::Skip => {}
+                ErrorChoice::Stop => report.stopped = true,
+            }
+            report.skipped += 1;
+            break;
+        }
+        if report.stopped {
+            break;
+        }
+        progress.files_done += 1;
+    }
+    h.progress(&progress);
+    report
+}
+
+fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
+    match spec {
+        JobSpec::Transfer {
+            mode,
+            sources,
+            dest,
+            check_content,
+        } => {
+            let opts = Options {
+                mode: *mode,
+                check_content: *check_content,
+            };
+            run_transfer(sources, dest, opts, ctl, h)
+        }
+        JobSpec::Delete { paths } => run_delete(paths, ctl, h),
+        JobSpec::Trash { paths } => trash_all(h, paths, ctl),
+        JobSpec::MakeDir { path } => single(h, || {
+            fs::create_dir(path).map_err(OpError::io("make", path))?;
+            match path.parent() {
+                Some(dir) => tuifile_core::ops::sync_dir(dir),
+                None => Ok(()),
+            }
+        }),
+        JobSpec::Rename { from, to } => single(h, || rename_no_replace(from, to)),
+    }
+}
+
+/// The job that runs now.
+#[derive(Debug)]
+pub struct Running {
+    /// The number of the job.
+    pub id: JobId,
+    /// The job.
+    pub job: Job,
+    /// The last progress data.
+    pub progress: Progress,
+    /// The time of the start.
+    pub started: Instant,
+    /// The question that waits for an answer.
+    pub question: Option<Question>,
+    reply: Option<oneshot::Sender<Answer>>,
+    ctl: Control,
+}
+
+impl Running {
+    /// True when the progress dialog must show.
+    pub fn show_progress(&self) -> bool {
+        self.question.is_none() && self.started.elapsed() >= PROGRESS_DELAY
+    }
+}
+
+/// The job queue.
+#[derive(Debug, Default)]
+pub struct JobQueue {
+    running: Option<Running>,
+    waiting: VecDeque<(JobId, Job)>,
+    next_id: JobId,
+}
+
+impl JobQueue {
+    /// The job that runs now.
+    pub fn running(&self) -> Option<&Running> {
+        self.running.as_ref()
+    }
+
+    /// The number of jobs that wait.
+    pub fn waiting(&self) -> usize {
+        self.waiting.len()
+    }
+
+    /// True when no job runs and no job waits.
+    pub fn is_idle(&self) -> bool {
+        self.running.is_none() && self.waiting.is_empty()
+    }
+
+    /// Add a job. Start it when no other job runs. Return its number.
+    pub fn push(&mut self, job: Job, tx: &mpsc::UnboundedSender<AppEvent>) -> JobId {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.waiting.push_back((id, job));
+        self.start_next(tx);
+        id
+    }
+
+    fn start_next(&mut self, tx: &mpsc::UnboundedSender<AppEvent>) {
+        if self.running.is_some() {
+            return;
+        }
+        let Some((id, job)) = self.waiting.pop_front() else {
+            return;
+        };
+        let ctl = Control::new();
+        let spec = job.spec.clone();
+        let task_ctl = ctl.clone();
+        let tx2 = tx.clone();
+        tracing::info!("job {id} start: {spec:?}");
+        tokio::task::spawn_blocking(move || {
+            let mut h = ChannelHandler {
+                id,
+                tx: tx2.clone(),
+                last: None,
+            };
+            let report = run_job(&spec, &task_ctl, &mut h);
+            let _ = tx2.send(AppEvent::Job(JobEvent::Done { id, report }));
+        });
+        self.running = Some(Running {
+            id,
+            job,
+            progress: Progress::default(),
+            started: Instant::now(),
+            question: None,
+            reply: None,
+            ctl,
+        });
+    }
+
+    /// Ask the running job to stop. A question that waits gets no answer.
+    /// The job takes a closed channel as the answer "stop".
+    pub fn stop(&mut self) {
+        if let Some(r) = &mut self.running {
+            r.ctl.stop();
+            r.question = None;
+            r.reply = None;
+        }
+    }
+
+    /// Send the answer to the question of the running job.
+    pub fn answer(&mut self, answer: Answer) {
+        if let Some(r) = &mut self.running {
+            r.question = None;
+            if let Some(reply) = r.reply.take() {
+                let _ = reply.send(answer);
+            }
+        }
+    }
+
+    /// Use a message of a job. Return the job and its report when the job is complete.
+    pub fn handle(
+        &mut self,
+        event: JobEvent,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+    ) -> Option<(Job, Report)> {
+        match event {
+            JobEvent::Progress { id, progress } => {
+                if let Some(r) = self.running.as_mut().filter(|r| r.id == id) {
+                    r.progress = progress;
+                }
+                None
+            }
+            JobEvent::Ask {
+                id,
+                question,
+                reply,
+            } => {
+                match self.running.as_mut().filter(|r| r.id == id) {
+                    Some(r) if !r.ctl.is_stopped() => {
+                        r.question = Some(question);
+                        r.reply = Some(reply);
+                    }
+                    // Dropping `reply` stops the job.
+                    _ => {}
+                }
+                None
+            }
+            JobEvent::Done { id, report } => {
+                let r = self.running.take_if(|r| r.id == id)?;
+                tracing::info!("job {id} done: {report:?}");
+                self.start_next(tx);
+                Some((r.job, report))
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn job(spec: JobSpec) -> Job {
+        Job {
+            spec,
+            source_panel: Some(0),
+            select: None,
+        }
+    }
+
+    /// Run the queue until a job is complete. `answer` gives the answers.
+    async fn run_until_done(
+        q: &mut JobQueue,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+        rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+        mut answer: impl FnMut(&mut JobQueue, &Question),
+    ) -> (Job, Report) {
+        loop {
+            let Some(AppEvent::Job(ev)) = rx.recv().await else {
+                continue;
+            };
+            if let Some(done) = q.handle(ev, tx) {
+                return done;
+            }
+            if let Some(question) = q.running().and_then(|r| r.question.clone()) {
+                answer(q, &question);
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn copy_job_asks_on_conflict_and_runs_next_job() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("s"), d.path().join("t"));
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(&src, b"new").unwrap();
+        fs::write(dst.join("s"), b"old").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        q.push(
+            job(JobSpec::Transfer {
+                mode: Mode::Copy,
+                sources: vec![src.clone()],
+                dest: dst.clone(),
+                check_content: true,
+            }),
+            &tx,
+        );
+        q.push(
+            job(JobSpec::MakeDir {
+                path: d.path().join("new-dir"),
+            }),
+            &tx,
+        );
+        assert_eq!(q.waiting(), 1);
+        let mut asked = Vec::new();
+        let (done, report) = run_until_done(&mut q, &tx, &mut rx, |q, question| {
+            asked.push(question.clone());
+            q.answer(Answer::Conflict(ConflictChoice::Overwrite));
+        })
+        .await;
+        assert_eq!(done.spec.title(), "Copy");
+        assert_eq!(report.done, 1);
+        assert!(matches!(asked[..], [Question::Conflict { .. }]));
+        assert_eq!(fs::read(dst.join("s")).unwrap(), b"new");
+        // The second job starts after the first job.
+        assert!(q.running().is_some());
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _| {}).await;
+        assert_eq!(report.done, 1);
+        assert!(d.path().join("new-dir").is_dir());
+        assert!(q.is_idle());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_during_question_stops_job_and_keeps_files() {
+        let d = tempfile::tempdir().unwrap();
+        let (src, dst) = (d.path().join("s"), d.path().join("t"));
+        fs::create_dir_all(&dst).unwrap();
+        fs::write(&src, b"new").unwrap();
+        fs::write(dst.join("s"), b"old").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        q.push(
+            job(JobSpec::Transfer {
+                mode: Mode::Move,
+                sources: vec![src.clone()],
+                dest: dst.clone(),
+                check_content: false,
+            }),
+            &tx,
+        );
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |q, _| q.stop()).await;
+        assert!(report.stopped);
+        assert_eq!(fs::read(&src).unwrap(), b"new");
+        assert_eq!(fs::read(dst.join("s")).unwrap(), b"old");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rename_does_not_replace() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        q.push(
+            job(JobSpec::Rename {
+                from: a.clone(),
+                to: b.clone(),
+            }),
+            &tx,
+        );
+        let mut errors = 0;
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |q, question| {
+            assert!(matches!(question, Question::Error(_)));
+            errors += 1;
+            q.answer(Answer::Error(ErrorChoice::Skip));
+        })
+        .await;
+        assert_eq!((errors, report.skipped), (1, 1));
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        assert!(a.exists());
+    }
+}

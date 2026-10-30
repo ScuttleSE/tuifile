@@ -10,11 +10,13 @@ use futures::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend};
 use std::{io, pin::Pin};
 use tokio::sync::mpsc;
+use tuifile_core::ops::Report;
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, VfsError};
 
 use crate::{
     action::Action,
     keymap::Keymap,
+    ops::{Job, JobEvent, JobQueue},
     panel::{LoadFail, Panel, PanelId},
     state::{SavedState, Side, StartPlan},
     theme::Theme,
@@ -61,6 +63,8 @@ pub enum AppEvent {
         /// The visible entries in sort order, as indices.
         view: Vec<u32>,
     },
+    /// A message from a job of the job queue.
+    Job(JobEvent),
 }
 
 /// An input from the frontend. The frontend is the terminal or the window.
@@ -150,6 +154,8 @@ pub struct App {
     pub quit: bool,
     /// True when the screen must be drawn again.
     pub dirty: bool,
+    /// The job queue.
+    pub jobs: JobQueue,
     keymap: Keymap,
     first_frame_logged: bool,
     tx: mpsc::UnboundedSender<AppEvent>,
@@ -192,6 +198,7 @@ impl App {
             theme: Theme::phosphor(),
             quit: false,
             dirty: true,
+            jobs: JobQueue::default(),
             keymap: Keymap::double_commander(),
             first_frame_logged: false,
             tx,
@@ -400,10 +407,51 @@ impl App {
                     .tab_mut()
                     .apply_sort(generation, sort_seq, view, show_hidden);
             }
+            AppEvent::Job(event) => {
+                if let Some((job, report)) = self.jobs.handle(event, &self.tx) {
+                    self.job_done(job, report);
+                }
+            }
         }
         self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
+    }
+
+    /// Add a job to the job queue.
+    pub fn push_job(&mut self, job: Job) {
+        self.jobs.push(job, &self.tx);
+        self.dirty = true;
+    }
+
+    /// Show the result of a job and read the directories again.
+    fn job_done(&mut self, job: Job, report: Report) {
+        let title = job.spec.title();
+        self.status_message = Some(if report.stopped {
+            (format!("{title}: stopped"), Severity::Warn)
+        } else if report.skipped > 0 {
+            (
+                format!("{title}: {} skipped", report.skipped),
+                Severity::Warn,
+            )
+        } else {
+            (format!("{title}: complete"), Severity::Info)
+        });
+        let clean = !report.stopped && report.skipped == 0;
+        for id in 0..2 {
+            let tab = self.panels[id].tab_mut();
+            if clean && job.source_panel == Some(id) {
+                tab.mark_all(false);
+            }
+            let select = if job.source_panel == Some(id) {
+                job.select.clone()
+            } else {
+                None
+            }
+            .or_else(|| tab.cursor_entry().map(|e| e.name().to_os_string()));
+            let generation = tab.reload(select);
+            self.spawn_read(id, generation);
+        }
     }
 
     /// Change the state for an input of the frontend.
