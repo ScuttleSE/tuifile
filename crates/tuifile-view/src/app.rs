@@ -116,6 +116,7 @@ pub struct ViewerApp {
     state: State,
     view: ViewState,
     scroller: Scroller,
+    search_job: Option<search::Job>,
     quit: bool,
 }
 
@@ -148,6 +149,7 @@ impl ViewerApp {
             state: State::Empty,
             view: ViewState::new(false),
             scroller: Scroller::default(),
+            search_job: None,
             quit: false,
         }
     }
@@ -193,7 +195,14 @@ impl ViewerApp {
         self.start_load(ctx, location);
     }
 
+    fn cancel_search(&mut self) {
+        if let Some(job) = self.search_job.take() {
+            job.cancel();
+        }
+    }
+
     fn cancel_load(&mut self) {
+        self.cancel_search();
         self.cancel.store(true, Ordering::Relaxed);
         self.cancel = Arc::new(AtomicBool::new(false));
         self.generation += 1;
@@ -369,8 +378,8 @@ impl ViewerApp {
             }
             Action::Next if self.is_pdf() => self.step_pdf(ctx, 1),
             Action::Prev if self.is_pdf() => self.step_pdf(ctx, -1),
-            Action::Next => self.search(true),
-            Action::Prev => self.search(false),
+            Action::Next => self.search(ctx, true),
+            Action::Prev => self.search(ctx, false),
             Action::Page(delta) => self.step_pdf(ctx, delta),
             Action::PageEdge(last) => {
                 self.step_pdf(ctx, if last { isize::MAX } else { isize::MIN })
@@ -386,8 +395,9 @@ impl ViewerApp {
         ctx.request_repaint();
     }
 
-    /// Search in the text. `forward` selects the direction.
-    pub fn search(&mut self, forward: bool) {
+    /// Search in the text. `forward` selects the direction. The search
+    /// runs in a worker thread. A new search stops the old search.
+    pub fn search(&mut self, ctx: &egui::Context, forward: bool) {
         let State::Ready(ready) = &self.state else {
             return;
         };
@@ -406,25 +416,40 @@ impl ViewerApp {
             return;
         }
         let top_line = self.view.text.top_line;
-        let found = match (self.view.current, forward) {
-            (Some(m), true) => search::find_forward(&doc.source, &needle, Some((m.line, m.start))),
-            (Some(m), false) => search::find_backward(&doc.source, &needle, (m.line, m.start)),
-            (None, true) if top_line == 0 => search::find_forward(&doc.source, &needle, None),
-            (None, true) => {
-                search::find_forward(&doc.source, &needle, Some((top_line - 1, usize::MAX)))
-            }
-            (None, false) => search::find_backward(&doc.source, &needle, (top_line, usize::MAX)),
+        let request = match (self.view.current, forward) {
+            (Some(m), true) => search::Request::Forward(Some((m.line, m.start))),
+            (Some(m), false) => search::Request::Backward((m.line, m.start)),
+            (None, true) if top_line == 0 => search::Request::Forward(None),
+            (None, true) => search::Request::Forward(Some((top_line - 1, usize::MAX))),
+            (None, false) => search::Request::Backward((top_line, usize::MAX)),
         };
-        match found {
-            Some(m) => {
+        let source = doc.source.clone();
+        self.cancel_search();
+        let wake = ctx.clone();
+        self.search_job = Some(search::Job::spawn(source, needle, request, move || {
+            wake.request_repaint();
+        }));
+        self.view.status.clear();
+        ctx.request_repaint();
+    }
+
+    /// Take the result of the search, when it is complete.
+    fn poll_search(&mut self) {
+        let Some(outcome) = self.search_job.as_ref().and_then(search::Job::poll) else {
+            return;
+        };
+        self.search_job = None;
+        match outcome {
+            Ok(Some(m)) => {
                 self.view.current = Some(m);
                 self.view.status.clear();
                 self.view.text.reveal = Some(m);
             }
-            None => {
+            Ok(None) => {
                 self.view.current = None;
                 self.view.status = "Not found.".into();
             }
+            Err(search::Cancelled) => {}
         }
     }
 
@@ -564,7 +589,11 @@ impl ViewerApp {
                     .unwrap_or_default();
                 let mut bar = TopBar {
                     location: &location,
-                    message: (!self.view.status.is_empty()).then_some(self.view.status.as_str()),
+                    message: if self.search_job.is_some() {
+                        Some("Searching…")
+                    } else {
+                        (!self.view.status.is_empty()).then_some(self.view.status.as_str())
+                    },
                     kind: None,
                     size: None,
                     note: None,
@@ -643,7 +672,7 @@ impl ViewerApp {
     }
 
     /// Run the search of the dialog and close it.
-    fn finish_search(&mut self, ok: bool) {
+    fn finish_search(&mut self, ctx: &egui::Context, ok: bool) {
         self.view.search_open = false;
         if !ok {
             return;
@@ -652,7 +681,7 @@ impl ViewerApp {
             self.view.query = self.view.search_text.clone();
             self.view.current = None;
         }
-        self.search(true);
+        self.search(ctx, true);
     }
 
     /// Handle the keys and the clicks of the search dialog and draw it.
@@ -728,7 +757,7 @@ impl ViewerApp {
         };
         chrome::draw_search_dialog(&painter, area, cell, self.palette, &view);
         if let Some(ok) = result {
-            self.finish_search(ok);
+            self.finish_search(ctx, ok);
         }
         ctx.request_repaint();
     }
@@ -750,6 +779,7 @@ impl eframe::App for ViewerApp {
         while let Ok((generation, result)) = self.load_rx.try_recv() {
             self.handle_result(&ctx, generation, result);
         }
+        self.poll_search();
         if ctx.input(|i| {
             i.events
                 .iter()
