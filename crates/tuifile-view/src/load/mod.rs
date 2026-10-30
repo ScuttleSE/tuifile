@@ -3,20 +3,27 @@
 //! The code in this module does not need a window. The loader runs in a
 //! background thread. It checks a cancel flag between its stages.
 
+mod hex;
+mod images;
+mod list;
+mod text;
+
 use std::ffi::OsStr;
-use std::io::Cursor;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use eframe::egui::ColorImage;
 use tokio::io::{AsyncRead, AsyncReadExt};
-use tuifile_core::archive::{self, ArchiveVfs};
-use tuifile_core::entry::Entry;
+use tuifile_core::archive;
 use tuifile_core::location::Location;
-use tuifile_core::vfs::{DEFAULT_BATCH, Vfs, VfsError};
+use tuifile_core::vfs::VfsError;
 
-use crate::highlight;
+pub use hex::hex_row;
+pub use images::{ImageDoc, decode_image};
+pub use list::ListRow;
+pub use text::{Span, TextDoc};
+
+use hex::hex_loaded;
 
 /// The maximum number of bytes of a text file that the viewer reads.
 pub const MAX_TEXT: usize = 64 * 1024 * 1024;
@@ -30,12 +37,8 @@ pub const MAX_JSON: usize = 8 * 1024 * 1024;
 pub const MAX_ARCHIVE_ENTRIES: usize = 10_000;
 /// The maximum number of names that the viewer shows for a directory.
 pub const MAX_DIR_NAMES: usize = 1000;
-/// The maximum number of pixels on one side of a decoded image.
-pub const MAX_SIDE: u32 = 4096;
 /// The number of bytes that decide if a file is text.
 const HEAD: usize = 8192;
-/// The maximum number of EXIF fields that the viewer shows.
-const MAX_EXIF: usize = 40;
 
 /// The reason why a load did not give a result.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,101 +60,6 @@ impl From<VfsError> for LoadError {
 pub struct Options {
     /// True when the background is dark. This selects the syntax theme.
     pub dark: bool,
-}
-
-/// A text that the viewer can show.
-#[derive(Debug, Default)]
-pub struct TextDoc {
-    /// The full text.
-    pub text: String,
-    /// The byte offset of the start of each line.
-    pub starts: Vec<usize>,
-    /// The colored spans of the first lines. A line that has no entry
-    /// here has the normal color.
-    pub spans: Vec<Vec<Span>>,
-    /// The number of characters in the longest line.
-    pub max_cols: usize,
-}
-
-/// A part of a line with one color.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Span {
-    /// The end of the span as a byte offset in the line.
-    pub end: u32,
-    /// The color as red, green and blue.
-    pub rgb: [u8; 3],
-}
-
-impl TextDoc {
-    /// Make a document from a text. It has no colors.
-    pub fn new(text: String) -> Self {
-        let mut starts = vec![0];
-        let bytes = text.as_bytes();
-        for (i, b) in bytes.iter().enumerate() {
-            if *b == b'\n' && i + 1 < bytes.len() {
-                starts.push(i + 1);
-            }
-        }
-        if text.is_empty() {
-            starts.clear();
-        }
-        let mut doc = TextDoc {
-            text,
-            starts,
-            spans: Vec::new(),
-            max_cols: 0,
-        };
-        doc.max_cols = (0..doc.len())
-            .map(|i| doc.line(i).chars().take(5000).count())
-            .max()
-            .unwrap_or(0);
-        doc
-    }
-
-    /// The number of lines.
-    pub fn len(&self) -> usize {
-        self.starts.len()
-    }
-
-    /// The text of line `i` without the line end.
-    pub fn line(&self, i: usize) -> &str {
-        let Some(&start) = self.starts.get(i) else {
-            return "";
-        };
-        let end = self.starts.get(i + 1).copied().unwrap_or(self.text.len());
-        let line = &self.text[start..end];
-        let line = line.strip_suffix('\n').unwrap_or(line);
-        line.strip_suffix('\r').unwrap_or(line)
-    }
-}
-
-/// One row of a list.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ListRow {
-    /// The path or the name.
-    pub text: String,
-    /// The size in bytes. A directory has no size.
-    pub size: Option<u64>,
-    /// True for a directory.
-    pub is_dir: bool,
-}
-
-/// A decoded image.
-pub struct ImageDoc {
-    /// The pixels. A large image has a smaller copy here.
-    pub pixels: ColorImage,
-    /// The width of the file in pixels.
-    pub width: u32,
-    /// The height of the file in pixels.
-    pub height: u32,
-    /// The EXIF fields as name and value.
-    pub exif: Vec<(String, String)>,
-}
-
-impl std::fmt::Debug for ImageDoc {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "ImageDoc({}x{})", self.width, self.height)
-    }
 }
 
 /// The content that the viewer shows.
@@ -233,57 +141,6 @@ pub fn is_text(head: &[u8]) -> bool {
     !head.iter().take(HEAD).any(|&b| b == 0)
 }
 
-/// Decode bytes to text. The function returns the text and the name of
-/// the encoding.
-///
-/// It tries UTF-8 first. It uses a detector for other encodings.
-pub fn decode_text(bytes: &[u8]) -> (String, String) {
-    if let Some((enc, _)) = encoding_rs::Encoding::for_bom(bytes) {
-        let (text, _) = enc.decode_with_bom_removal(bytes);
-        return (text.into_owned(), enc.name().to_string());
-    }
-    match std::str::from_utf8(bytes) {
-        Ok(s) => return (s.to_string(), "UTF-8".to_string()),
-        Err(e) if e.error_len().is_none() && bytes.len() - e.valid_up_to() < 4 => {
-            // The read ended inside a character. Cut the partial character.
-            let valid = &bytes[..e.valid_up_to()];
-            if let Ok(s) = std::str::from_utf8(valid) {
-                return (s.to_string(), "UTF-8".to_string());
-            }
-        }
-        Err(_) => {}
-    }
-    let mut detector = chardetng::EncodingDetector::new();
-    detector.feed(bytes, true);
-    let enc = detector.guess(None, true);
-    let (text, _, _) = enc.decode(bytes);
-    (text.into_owned(), enc.name().to_string())
-}
-
-/// Make one row of a hex dump: the offset, 16 bytes in hex and the text.
-pub fn hex_row(offset: usize, bytes: &[u8]) -> String {
-    let mut s = format!("{offset:08x} ");
-    for i in 0..16 {
-        if i == 8 {
-            s.push(' ');
-        }
-        match bytes.get(i) {
-            Some(b) => s.push_str(&format!(" {b:02x}")),
-            None => s.push_str("   "),
-        }
-    }
-    s.push_str("  |");
-    s.extend(bytes.iter().map(|&b| {
-        if (0x20..0x7f).contains(&b) {
-            b as char
-        } else {
-            '.'
-        }
-    }));
-    s.push('|');
-    s
-}
-
 /// Make a size as text, for example `1.5 MiB`.
 pub fn format_size(size: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
@@ -297,16 +154,6 @@ pub fn format_size(size: u64) -> String {
         unit += 1;
     }
     format!("{v:.1} {}", UNITS[unit])
-}
-
-/// Format JSON bytes with indentation. Return `None` when the bytes are
-/// not JSON or are too long.
-pub fn pretty_json(bytes: &[u8]) -> Option<String> {
-    if bytes.len() >= MAX_JSON {
-        return None;
-    }
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    serde_json::to_string_pretty(&value).ok()
 }
 
 fn check(cancel: &AtomicBool) -> Result<(), LoadError> {
@@ -345,6 +192,7 @@ async fn read_more(
 }
 
 /// Load a location. A directory gives a list. A file gives its content.
+/// Load a location. A directory gives a list. A file gives its content.
 pub async fn load(
     location: &Location,
     options: Options,
@@ -355,7 +203,7 @@ pub async fn load(
     let meta = vfs.metadata(path).await?;
     check(cancel)?;
     if meta.is_dir_like() {
-        return load_dir(location, cancel).await;
+        return list::load_dir(location, cancel).await;
     }
     let name = path.file_name().unwrap_or_default();
     let size = meta.size();
@@ -366,7 +214,7 @@ pub async fn load(
         archive::format_from_name(name)
     };
     if let Some(format) = archive_format {
-        return load_archive(location, format.name(), size, cancel).await;
+        return list::load_archive(location, format.name(), size, cancel).await;
     }
 
     let mut reader = vfs.open_read(path).await?;
@@ -422,236 +270,18 @@ pub async fn load(
             }
             hex_loaded(bytes, size, note, "hex")
         }
-        Kind::Text => {
-            let (mut text, encoding) = decode_text(&bytes);
-            let ext = extension_lower(name);
-            let mut label = format!("text, {encoding}");
-            let mut syntax_name = ext.clone();
-            if ext == "json"
-                && !truncated
-                && let Some(p) = pretty_json(&bytes)
-            {
-                text = p;
-                label.push_str(", JSON (formatted)");
-                syntax_name = "json".to_string();
-            }
-            check(cancel)?;
-            let mut doc = TextDoc::new(text);
-            if let Some(lang) =
-                highlight::highlight(&mut doc, &syntax_name, name, options.dark, cancel)
-            {
-                label.push_str(", ");
-                label.push_str(&lang);
-            }
-            check(cancel)?;
-            bytes.truncate(MAX_HEX);
-            Ok(Loaded {
-                kind: label,
-                size: Some(size),
-                note,
-                bytes: Arc::new(bytes),
-                content: Content::Text(doc),
-            })
-        }
+        Kind::Text => text::load_text(bytes, name, size, truncated, note, options, cancel),
         _ => hex_loaded(bytes, size, note, "hex"),
     }
-}
-
-fn hex_loaded(
-    mut bytes: Vec<u8>,
-    size: u64,
-    mut note: Option<String>,
-    label: &str,
-) -> Result<Loaded, LoadError> {
-    if bytes.len() > MAX_HEX {
-        bytes.truncate(MAX_HEX);
-        note.get_or_insert_with(|| {
-            format!(
-                "The file is longer. The hex view shows the first {}.",
-                format_size(MAX_HEX as u64)
-            )
-        });
-    }
-    Ok(Loaded {
-        kind: label.to_string(),
-        size: Some(size),
-        note,
-        bytes: Arc::new(bytes),
-        content: Content::Hex,
-    })
-}
-
-async fn load_dir(location: &Location, cancel: &AtomicBool) -> Result<Loaded, LoadError> {
-    let mut rx = location.vfs.read_dir(&location.path, DEFAULT_BATCH);
-    let mut entries: Vec<Entry> = Vec::new();
-    while let Some(batch) = rx.recv().await {
-        check(cancel)?;
-        entries.extend(batch?);
-    }
-    let dirs = entries.iter().filter(|e| e.is_dir_like()).count();
-    let files = entries.len() - dirs;
-    let total: u64 = entries
-        .iter()
-        .filter(|e| !e.is_dir_like())
-        .map(Entry::size)
-        .sum();
-    entries.sort_by(|a, b| {
-        b.is_dir_like()
-            .cmp(&a.is_dir_like())
-            .then_with(|| a.name().cmp(b.name()))
-    });
-    let rows: Vec<ListRow> = entries
-        .iter()
-        .take(MAX_DIR_NAMES)
-        .map(|e| ListRow {
-            text: e.name().to_string_lossy().into_owned(),
-            size: (!e.is_dir_like()).then(|| e.size()),
-            is_dir: e.is_dir_like(),
-        })
-        .collect();
-    let header = vec![format!(
-        "{files} files, {dirs} directories, {} in the files",
-        format_size(total)
-    )];
-    let note = (entries.len() > MAX_DIR_NAMES)
-        .then(|| format!("The list shows the first {MAX_DIR_NAMES} names."));
-    Ok(Loaded {
-        kind: format!("directory, {files} files, {dirs} directories"),
-        size: Some(total),
-        note,
-        bytes: Arc::new(Vec::new()),
-        content: Content::List { header, rows },
-    })
-}
-
-async fn load_archive(
-    location: &Location,
-    format: &str,
-    size: u64,
-    cancel: &AtomicBool,
-) -> Result<Loaded, LoadError> {
-    let vfs: Arc<dyn Vfs> = Arc::new(ArchiveVfs::new(location.clone()));
-    let mut stack = vec![std::path::PathBuf::from("/")];
-    let mut rows: Vec<ListRow> = Vec::new();
-    let mut truncated = false;
-    'walk: while let Some(dir) = stack.pop() {
-        let mut rx = vfs.read_dir(&dir, DEFAULT_BATCH);
-        while let Some(batch) = rx.recv().await {
-            check(cancel)?;
-            for e in batch? {
-                if rows.len() >= MAX_ARCHIVE_ENTRIES {
-                    truncated = true;
-                    break 'walk;
-                }
-                let full = dir.join(e.name());
-                if e.is_dir_like() {
-                    stack.push(full.clone());
-                }
-                rows.push(ListRow {
-                    text: full.to_string_lossy().trim_start_matches('/').to_string(),
-                    size: (!e.is_dir_like()).then(|| e.size()),
-                    is_dir: e.is_dir_like(),
-                });
-            }
-        }
-    }
-    rows.sort_by(|a, b| a.text.cmp(&b.text));
-    let note =
-        truncated.then(|| format!("The list shows the first {MAX_ARCHIVE_ENTRIES} entries."));
-    Ok(Loaded {
-        kind: format!("{format} archive, {} entries", rows.len()),
-        size: Some(size),
-        note,
-        bytes: Arc::new(Vec::new()),
-        content: Content::List {
-            header: Vec::new(),
-            rows,
-        },
-    })
-}
-
-/// Decode an image. A large image gets a smaller copy.
-pub fn decode_image(bytes: &[u8], kind: Kind) -> Result<ImageDoc, String> {
-    match kind {
-        Kind::Svg => decode_svg(bytes),
-        Kind::Raster(format) => {
-            let img =
-                image::load_from_memory_with_format(bytes, format).map_err(|e| e.to_string())?;
-            let (width, height) = (img.width(), img.height());
-            let img = if width.max(height) > MAX_SIDE {
-                img.thumbnail(MAX_SIDE, MAX_SIDE)
-            } else {
-                img
-            };
-            let rgba = img.to_rgba8();
-            let size = [rgba.width() as usize, rgba.height() as usize];
-            let exif = if matches!(format, image::ImageFormat::Jpeg | image::ImageFormat::Tiff) {
-                read_exif(bytes)
-            } else {
-                Vec::new()
-            };
-            Ok(ImageDoc {
-                pixels: ColorImage::from_rgba_unmultiplied(size, rgba.as_raw()),
-                width,
-                height,
-                exif,
-            })
-        }
-        _ => Err("not an image".to_string()),
-    }
-}
-
-fn decode_svg(bytes: &[u8]) -> Result<ImageDoc, String> {
-    use resvg::{tiny_skia, usvg};
-    let tree =
-        usvg::Tree::from_data(bytes, &usvg::Options::default()).map_err(|e| e.to_string())?;
-    let size = tree.size();
-    let (w, h) = (size.width().max(1.0), size.height().max(1.0));
-    let longest = w.max(h);
-    let scale = if longest < 1024.0 {
-        1024.0 / longest
-    } else {
-        (MAX_SIDE as f32 / longest).min(1.0)
-    };
-    let pw = ((w * scale).round() as u32).clamp(1, MAX_SIDE);
-    let ph = ((h * scale).round() as u32).clamp(1, MAX_SIDE);
-    let mut pixmap = tiny_skia::Pixmap::new(pw, ph).ok_or("the image is too large")?;
-    resvg::render(
-        &tree,
-        tiny_skia::Transform::from_scale(pw as f32 / w, ph as f32 / h),
-        &mut pixmap.as_mut(),
-    );
-    Ok(ImageDoc {
-        pixels: ColorImage::from_rgba_premultiplied([pw as usize, ph as usize], pixmap.data()),
-        width: w.round() as u32,
-        height: h.round() as u32,
-        exif: Vec::new(),
-    })
-}
-
-/// Read the EXIF fields of a JPEG or TIFF file.
-pub fn read_exif(bytes: &[u8]) -> Vec<(String, String)> {
-    let Ok(exif) = exif::Reader::new().read_from_container(&mut Cursor::new(bytes)) else {
-        return Vec::new();
-    };
-    exif.fields()
-        .filter(|f| f.ifd_num == exif::In::PRIMARY)
-        .map(|f| {
-            (
-                f.tag.to_string(),
-                f.display_value().with_unit(&exif).to_string(),
-            )
-        })
-        .filter(|(_, v)| v.len() <= 200)
-        .take(MAX_EXIF)
-        .collect()
 }
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use super::images::MAX_SIDE;
+    use super::text::{decode_text, pretty_json};
     use super::*;
-    use std::io::Write;
+    use std::io::{Cursor, Write};
 
     const OPTIONS: Options = Options { dark: true };
 
