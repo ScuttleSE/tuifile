@@ -272,6 +272,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     let archives = make_archives(root, &mut put)?;
     let viewer2 = crate::demo8::make(root)?;
     let search = crate::demo9::make(root)?;
+    let audit = crate::demo_audit::make(root)?;
 
     println!("Demo directory: {}", root.display());
     println!("Archives: {archives}");
@@ -279,7 +280,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     println!("Fifo: {}", if fifo { "yes" } else { "skipped" });
     println!("No access: noaccess/secret.txt, noaccess-dir/, ops/errors/unreadable.txt");
     println!("Size of ops/big.bin: {big_mib} MiB");
-    for line in viewer2.into_iter().chain(search) {
+    for line in viewer2.into_iter().chain(search).chain(audit) {
         println!("{line}");
     }
     Ok(())

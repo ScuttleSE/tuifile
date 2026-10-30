@@ -5,6 +5,7 @@
 mod demo;
 mod demo8;
 mod demo9;
+mod demo_audit;
 mod demo_server;
 mod doclint;
 mod text;
