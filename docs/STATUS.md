@@ -19,13 +19,18 @@
 
 ## Steps of milestone 5
 
-The first session of milestone 5 writes the other steps in this table.
-Put the two steps of the file associations first or last.
+Read the sections "Keymap" and "File associations" in `docs/PLAN.md`
+before each step.
 
 | Step | Content | State |
 |---|---|---|
-| 5.a | `tuifile`: Enter on a file opens it with `xdg-open` in a background task. | Not started |
+| 5.a | `tuifile`: Enter on a file opens it with `xdg-open` in a background task. | Complete |
 | 5.b | `tuifile-core` and `tuifile`: the section `[open]` of the config. A pattern gives a command line. | Not started |
+| 5.1 | `tuifile`: tabs. Ctrl+T, Ctrl+W, Ctrl+Tab and Ctrl+Shift+Tab. The tab bar in the bottom border of the panel. The state file keeps the tabs. | Not started |
+| 5.2 | `tuifile`: Ctrl+U swaps the panels. Ctrl+Left and Ctrl+Right open the cursor directory in the other panel. | Not started |
+| 5.3 | `tuifile`: the history of each tab. Alt+Left and Alt+Right go back and forward. Alt+Down opens the history menu. | Not started |
+| 5.4 | `tuifile`: the hotlist. Ctrl+D opens the hotlist menu. The user adds and removes directories. The state file keeps the hotlist. | Not started |
+| UAT 05 | The user tests the look and feel of milestone 5. `docs/uat/05-tabs-hotlist-open.md`. | Not started |
 
 ## Steps of milestone 4
 

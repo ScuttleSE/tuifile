@@ -22,6 +22,11 @@ pub enum External {
         /// The file.
         path: PathBuf,
     },
+    /// Open a file with the program of the file associations.
+    Open {
+        /// The file.
+        path: PathBuf,
+    },
     /// Run a command of the command line with `sh -c`.
     Shell {
         /// The command.
@@ -245,6 +250,11 @@ pub fn capture(command_text: &str, dir: &Path) -> std::io::Result<Captured> {
         output,
         code: out.status.code(),
     })
+}
+
+/// The command line that opens a file with the default program of the system.
+pub fn xdg_open_argv(path: &Path) -> Vec<OsString> {
+    vec!["xdg-open".into(), path.as_os_str().to_os_string()]
 }
 
 /// The command line of `sh -c` for a command.

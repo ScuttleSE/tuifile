@@ -175,6 +175,14 @@ fn read_error_text(path: &Path, error: &VfsError) -> String {
 }
 
 /// Replace a `~` at the start of a path with the home directory.
+/// The text of an exit code. A signal gives `None`.
+fn exit_text(code: Option<i32>) -> String {
+    code.map_or_else(
+        || "stopped by a signal".to_string(),
+        |n| format!("exit code {n}"),
+    )
+}
+
 fn expand_home(text: &str) -> PathBuf {
     let home = std::env::var_os("HOME");
     match (text.strip_prefix('~'), home) {
@@ -496,10 +504,7 @@ impl App {
             Action::PageDown => self.panels[id].tab_mut().move_cursor(page),
             Action::CursorHome => self.panels[id].tab_mut().cursor_home(),
             Action::CursorEnd => self.panels[id].tab_mut().cursor_end(),
-            Action::Open => {
-                let target = self.panels[id].tab().open_target();
-                self.navigate(target);
-            }
+            Action::Open => self.open_cursor(),
             Action::Parent => {
                 let target = self.panels[id].tab().parent_target();
                 self.navigate(target);
@@ -564,8 +569,7 @@ impl App {
             Action::OpenRow { panel, row } => {
                 self.active = panel;
                 self.panels[panel].tab_mut().set_cursor(row);
-                let target = self.panels[panel].tab().open_target();
-                self.navigate(target);
+                self.open_cursor();
             }
             Action::MarkRow { panel, row } => {
                 self.active = panel;
@@ -664,6 +668,20 @@ impl App {
         });
     }
 
+    /// Open the cursor entry of the active panel. A directory opens in
+    /// the panel. A file opens with the program of the file associations.
+    fn open_cursor(&mut self) {
+        let tab = self.panels[self.active].tab();
+        if let Some(target) = tab.open_target() {
+            self.navigate(Some(target));
+            return;
+        }
+        if let Some(e) = tab.cursor_entry() {
+            let path = tab.location().path.join(e.name());
+            self.external = Some(External::Open { path });
+        }
+    }
+
     /// Ask the event loop to edit the cursor file.
     fn open_editor(&mut self) {
         let tab = self.panels[self.active].tab();
@@ -711,6 +729,24 @@ impl App {
                             "No terminal emulator found. Set the variable TERMINAL.".to_string(),
                             Severity::Error,
                         ))
+                    };
+                    let _ = tx.send(AppEvent::ExternalDone { message });
+                });
+            }
+            External::Open { path } => {
+                let name = path
+                    .file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+                self.status_message = Some((format!("Opening {name}"), Severity::Info));
+                tokio::task::spawn_blocking(move || {
+                    let argv = external::xdg_open_argv(&path);
+                    let message = match external::run_detached(&argv, path.parent()) {
+                        Ok(s) if s.success() => None,
+                        Ok(s) => Some((
+                            format!("xdg-open cannot open {name}: {}", exit_text(s.code())),
+                            Severity::Error,
+                        )),
+                        Err(e) => Some((format!("Cannot start xdg-open: {e}"), Severity::Error)),
                     };
                     let _ = tx.send(AppEvent::ExternalDone { message });
                 });
@@ -771,6 +807,9 @@ impl App {
             External::Edit { path } => {
                 let argv = programs.editor(&path);
                 external::run_in_terminal(&argv, path.parent()).map(|_| None)
+            }
+            External::Open { path } => {
+                external::run_detached(&external::xdg_open_argv(&path), path.parent()).map(|_| None)
             }
             External::Shell { command, dir } => {
                 use std::io::Write;
@@ -1544,7 +1583,8 @@ impl App {
                 // A graphical editor has its own window. It does not get the terminal.
                 let gui_edit = matches!(&ext, External::Edit { path }
                     if self.programs.is_gui_editor(&self.programs.editor(path)));
-                if self.terminal_mode && !gui_edit {
+                let open = matches!(&ext, External::Open { .. });
+                if self.terminal_mode && !gui_edit && !open {
                     // Drop the input stream first, so that it does not read
                     // the keys of the program.
                     drop(input);
@@ -1954,6 +1994,24 @@ mod tests {
             app.external,
             Some(External::Edit {
                 path: dir.path().join("f.txt")
+            })
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn enter_on_a_file_asks_to_open_it() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("f.pdf"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "f.pdf");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(
+            app.external,
+            Some(External::Open {
+                path: dir.path().join("f.pdf")
             })
         );
     }
