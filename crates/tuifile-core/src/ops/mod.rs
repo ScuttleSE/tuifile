@@ -7,6 +7,7 @@ mod copy;
 mod plan;
 mod remove;
 mod run;
+mod trash;
 
 use std::fmt;
 use std::io;
@@ -22,6 +23,7 @@ pub use remove::run_delete;
 pub use run::{
     ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space, run_transfer,
 };
+pub use trash::move_to_trash;
 
 /// A stop signal for a job. Clones share the same signal.
 #[derive(Debug, Clone, Default)]
