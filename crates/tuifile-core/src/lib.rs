@@ -3,6 +3,7 @@
 //! This crate has the entry type, the location type, the sort code and
 //! the VFS trait with its local implementation, the themes and the config.
 
+pub mod archive;
 pub mod config;
 pub mod entry;
 pub mod location;
@@ -11,6 +12,7 @@ pub mod sort;
 pub mod theme;
 pub mod vfs;
 
+pub use archive::ArchiveVfs;
 pub use entry::{Entry, EntryKind};
 pub use location::Location;
 pub use sort::{SortCache, SortKey, SortOrder, natural_cmp, sort_indices};

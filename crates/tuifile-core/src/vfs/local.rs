@@ -33,6 +33,10 @@ impl Vfs for LocalVfs {
         "local"
     }
 
+    fn is_local(&self) -> bool {
+        true
+    }
+
     fn read_dir(&self, path: &Path, batch_size: usize) -> Receiver<VfsResult<Vec<Entry>>> {
         let (tx, rx) = mpsc::channel(4);
         let path = path.to_path_buf();

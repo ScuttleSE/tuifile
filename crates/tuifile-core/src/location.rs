@@ -41,6 +41,47 @@ impl Location {
             path: p.to_path_buf(),
         })
     }
+
+    /// Return true when the location is in the local file system.
+    pub fn is_local(&self) -> bool {
+        self.vfs.is_local()
+    }
+
+    /// Make the location of the local file that holds this location.
+    ///
+    /// A local location gives a copy of itself. A location in an archive
+    /// gives the location of the archive file, or of the outer archive
+    /// file when archives are nested.
+    pub fn local_anchor(&self) -> Location {
+        let mut cur = self.clone();
+        while !cur.is_local() {
+            match cur.vfs.source() {
+                Some(s) => cur = s.clone(),
+                None => break,
+            }
+        }
+        cur
+    }
+
+    /// Make the text that shows the location to the user.
+    ///
+    /// A location in an archive shows the path of the archive file, then
+    /// the path in the archive.
+    pub fn display(&self) -> String {
+        match self.vfs.source() {
+            None => self.path.display().to_string(),
+            Some(source) => {
+                let base = source.display();
+                let inner = self.path.to_string_lossy();
+                let inner = inner.trim_start_matches('/');
+                if inner.is_empty() {
+                    base
+                } else {
+                    format!("{}/{}", base.trim_end_matches('/'), inner)
+                }
+            }
+        }
+    }
 }
 
 impl PartialEq for Location {

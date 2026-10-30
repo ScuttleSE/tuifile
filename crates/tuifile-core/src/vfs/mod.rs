@@ -10,6 +10,7 @@ use tokio::io::AsyncRead;
 use tokio::sync::mpsc::Receiver;
 
 use crate::entry::Entry;
+use crate::location::Location;
 
 pub use local::LocalVfs;
 
@@ -31,6 +32,8 @@ pub enum VfsError {
     NotFound(PathBuf),
     /// The VFS does not support the operation.
     Unsupported(&'static str),
+    /// The archive has an error, for example a damaged file.
+    Archive { path: PathBuf, message: String },
 }
 
 impl VfsError {
@@ -53,6 +56,7 @@ impl fmt::Display for VfsError {
             VfsError::Io { path, source } => write!(f, "{}: {}", path.display(), source),
             VfsError::NotFound(path) => write!(f, "{}: not found", path.display()),
             VfsError::Unsupported(what) => write!(f, "not supported: {what}"),
+            VfsError::Archive { path, message } => write!(f, "{}: {}", path.display(), message),
         }
     }
 }
@@ -71,6 +75,16 @@ impl std::error::Error for VfsError {
 pub trait Vfs: Send + Sync + fmt::Debug {
     /// The identity of the VFS, for example `local`.
     fn id(&self) -> &str;
+
+    /// The location of the archive file, when the VFS shows an archive.
+    fn source(&self) -> Option<&Location> {
+        None
+    }
+
+    /// Return true when the VFS is the local file system.
+    fn is_local(&self) -> bool {
+        false
+    }
 
     /// Read a directory in a background task.
     ///

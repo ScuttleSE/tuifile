@@ -14,10 +14,19 @@ rustix = { version = "1", features = ["fs", "rand", "process"] }
 blake3 = "1"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = { version = "1.1.8", features = ["preserve_order"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "bzip2"] }
+tar = { version = "0.4", default-features = false }
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+bzip2 = "0.6"
+lzma-rust2 = { version = "0.24", default-features = false, features = ["std", "xz", "optimization"] }
+ruzstd = "0.9"
+sevenz-rust2 = { version = "0.24", default-features = false }
+tempfile.workspace = true
 
 [dev-dependencies]
+sevenz-rust2 = { version = "0.24", default-features = false, features = ["compress"] }
+lzma-rust2 = { version = "0.24", features = ["encoder"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
-tempfile.workspace = true
 criterion.workspace = true
 
 [[bench]]
