@@ -14,6 +14,7 @@ use std::{
 
 use serde::Deserialize;
 
+use crate::remote::url::{RemoteUrl, UrlError};
 use crate::theme::{Theme, UserThemes, load_user_themes};
 
 /// The settings of the config file.
@@ -39,6 +40,29 @@ pub struct Config {
     /// The previewers of the viewer, in the order of the file. The
     /// first previewer that matches wins.
     pub preview: Vec<Preview>,
+    /// The saved remote connections, in the order of the file.
+    #[serde(rename = "connection")]
+    pub connections: Vec<Connection>,
+}
+
+/// A saved remote connection. It is one entry `[[connection]]` of the
+/// config. The config does not keep passwords.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Connection {
+    /// The name that the user sees.
+    pub name: String,
+    /// The URL, for example `sftp://deploy@example.org:2222/srv`.
+    pub url: String,
+    /// The path of the private key file. `None` uses the default keys.
+    pub identity: Option<String>,
+}
+
+impl Connection {
+    /// Read the URL of the connection.
+    pub fn remote_url(&self) -> Result<RemoteUrl, UrlError> {
+        RemoteUrl::parse(&self.url)
+    }
 }
 
 /// The kind of output of a previewer.
@@ -269,6 +293,10 @@ impl Config {
             p.validate()
                 .map_err(|e| format!("[[preview]] \"{}\": {e}", p.pattern))?;
         }
+        for c in &config.connections {
+            c.remote_url()
+                .map_err(|e| format!("[[connection]] \"{}\": {e}", c.name))?;
+        }
         Ok(config)
     }
 
@@ -382,6 +410,56 @@ pub fn write_open(path: &Path, pairs: &[(String, String)]) -> Result<(), String>
         doc.remove("open");
     } else {
         doc.insert("open", toml_edit::Item::Table(table));
+    }
+    let new_text = doc.to_string();
+    Config::parse(&new_text).map_err(|e| error(&e))?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| error(&"the path has no directory"))?;
+    fs::create_dir_all(dir).map_err(|e| error(&e))?;
+    let write = || -> io::Result<()> {
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".config.toml.")
+            .tempfile_in(dir)?;
+        io::Write::write_all(&mut tmp, new_text.as_bytes())?;
+        if let Some(p) = permissions {
+            tmp.as_file().set_permissions(p)?;
+        }
+        tmp.as_file().sync_all()?;
+        tmp.persist(path).map_err(|e| e.error)?;
+        fs::File::open(dir)?.sync_all()
+    };
+    write().map_err(|e| error(&e))
+}
+
+/// Write the array `[[connection]]` of a config file. Keep the other
+/// text and the comments of the file. This function blocks.
+///
+/// The function writes a temporary file in the same directory, calls
+/// `fsync` and then renames it. A crash does not leave a partial file.
+/// When the file has a TOML error, the function does not change it.
+pub fn write_connections(path: &Path, connections: &[Connection]) -> Result<(), String> {
+    let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    let (text, permissions) = match fs::read_to_string(path) {
+        Ok(t) => (t, fs::metadata(path).ok().map(|m| m.permissions())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (String::new(), None),
+        Err(e) => return Err(error(&e)),
+    };
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| error(&e))?;
+    if connections.is_empty() {
+        doc.remove("connection");
+    } else {
+        let mut array = toml_edit::ArrayOfTables::new();
+        for c in connections {
+            let mut t = toml_edit::Table::new();
+            t.insert("name", toml_edit::value(c.name.as_str()));
+            t.insert("url", toml_edit::value(c.url.as_str()));
+            if let Some(i) = &c.identity {
+                t.insert("identity", toml_edit::value(i.as_str()));
+            }
+            array.push(t);
+        }
+        doc.insert("connection", toml_edit::Item::ArrayOfTables(array));
     }
     let new_text = doc.to_string();
     Config::parse(&new_text).map_err(|e| error(&e))?;
@@ -619,5 +697,66 @@ mod tests {
         assert_eq!(s.errors.len(), 1);
         let s = Settings::load(None);
         assert_eq!(s.themes.len(), 8);
+    }
+
+    #[test]
+    fn parse_connections() {
+        let c = Config::parse(
+            "[[connection]]\nname = \"a\"\nurl = \"sftp://u@h:2222/x\"\nidentity = \"~/.ssh/k\"\n\
+             [[connection]]\nname = \"b\"\nurl = \"ftp://h\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.connections.len(), 2);
+        assert_eq!(c.connections[0].identity.as_deref(), Some("~/.ssh/k"));
+        assert_eq!(c.connections[1].identity, None);
+        assert_eq!(c.connections[0].remote_url().unwrap().port, 2222);
+        assert!(Config::parse("").unwrap().connections.is_empty());
+    }
+
+    #[test]
+    fn connection_errors() {
+        let bad = |t: &str| Config::parse(t).unwrap_err();
+        let e = bad("[[connection]]\nname = \"a\"\nurl = \"http://h\"\n");
+        assert!(e.contains("[[connection]] \"a\""), "{e}");
+        let e = bad("[[connection]]\nname = \"a\"\nurl = \"sftp://u:p@h\"\n");
+        assert!(e.contains("password"), "{e}");
+        assert!(bad("[[connection]]\nname = \"a\"\n").contains("url"));
+        assert!(bad("[[connection]]\nname = \"a\"\nurl = \"ftp://h\"\nx = 1\n").contains("x"));
+    }
+
+    #[test]
+    fn write_connections_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        fs::write(
+            &path,
+            "# my comment\ntheme = \"amber\"\n\n[keys]\n\"f5\" = \"none\"\n",
+        )
+        .unwrap();
+        let list = vec![
+            Connection {
+                name: "a".into(),
+                url: "sftp://u@h/x".into(),
+                identity: Some("/k".into()),
+            },
+            Connection {
+                name: "b".into(),
+                url: "ftps://h:990".into(),
+                identity: None,
+            },
+        ];
+        write_connections(&path, &list).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# my comment"), "{text}");
+        let c = Config::parse(&text).unwrap();
+        assert_eq!(c.connections, list);
+        assert_eq!(c.theme.as_deref(), Some("amber"));
+        assert_eq!(c.keys["f5"], "none");
+        write_connections(&path, &list[..1]).unwrap();
+        let c = Config::load(&path).0;
+        assert_eq!(c.connections, list[..1]);
+        write_connections(&path, &[]).unwrap();
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("connection") && text.contains("# my comment"));
     }
 }

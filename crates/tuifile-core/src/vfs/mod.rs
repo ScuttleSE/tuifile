@@ -7,7 +7,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use async_trait::async_trait;
-use tokio::io::AsyncRead;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::mpsc::Receiver;
 
 use crate::entry::Entry;
@@ -36,6 +36,14 @@ pub enum VfsError {
     Unsupported(&'static str),
     /// The archive has an error, for example a damaged file.
     Archive { path: PathBuf, message: String },
+    /// The path exists already.
+    Exists(PathBuf),
+    /// The server reports an error for the path.
+    Remote { path: PathBuf, message: String },
+    /// The connection is lost or cannot open.
+    Connection(String),
+    /// The server refuses the login.
+    Auth(String),
 }
 
 impl VfsError {
@@ -59,6 +67,12 @@ impl fmt::Display for VfsError {
             VfsError::NotFound(path) => write!(f, "{}: not found", path.display()),
             VfsError::Unsupported(what) => write!(f, "not supported: {what}"),
             VfsError::Archive { path, message } => write!(f, "{}: {}", path.display(), message),
+            VfsError::Exists(path) => write!(f, "{}: exists already", path.display()),
+            VfsError::Remote { path, message } => {
+                write!(f, "{}: {}", path.display(), message)
+            }
+            VfsError::Connection(message) => write!(f, "connection: {message}"),
+            VfsError::Auth(message) => write!(f, "login: {message}"),
         }
     }
 }
@@ -70,6 +84,17 @@ impl std::error::Error for VfsError {
             _ => None,
         }
     }
+}
+
+/// A writer for a new file. It sends the data to the VFS.
+///
+/// A writer that the caller drops without `finish` leaves a partial
+/// file. The caller must delete that file.
+#[async_trait]
+pub trait VfsWriter: AsyncWrite + Send + Unpin {
+    /// Flush the data, call `fsync` when the protocol can, and close
+    /// the file.
+    async fn finish(self: Box<Self>) -> VfsResult<()>;
 }
 
 /// A tree of files.
@@ -106,4 +131,59 @@ pub trait Vfs: Send + Sync + fmt::Debug {
 
     /// Open a file for reading.
     async fn open_read(&self, path: &Path) -> VfsResult<Box<dyn AsyncRead + Send + Unpin>>;
+
+    /// The URL of a remote VFS without the path, for example
+    /// `sftp://deploy@example.org:2222`. The port is not in the URL
+    /// when it is the default port.
+    fn url(&self) -> Option<String> {
+        None
+    }
+
+    /// Return true when the VFS can change files. A remote VFS can.
+    fn is_writable(&self) -> bool {
+        false
+    }
+
+    /// Make a directory.
+    async fn create_dir(&self, _path: &Path) -> VfsResult<()> {
+        Err(VfsError::Unsupported("create a directory"))
+    }
+
+    /// Remove a file or a link. The function does not follow links.
+    async fn remove_file(&self, _path: &Path) -> VfsResult<()> {
+        Err(VfsError::Unsupported("remove a file"))
+    }
+
+    /// Remove an empty directory.
+    async fn remove_dir(&self, _path: &Path) -> VfsResult<()> {
+        Err(VfsError::Unsupported("remove a directory"))
+    }
+
+    /// Rename a path. When `overwrite` is false and `to` exists, the
+    /// function returns `VfsError::Exists`.
+    async fn rename(&self, _from: &Path, _to: &Path, _overwrite: bool) -> VfsResult<()> {
+        Err(VfsError::Unsupported("rename"))
+    }
+
+    /// Make a new file and open it for writing. When the file exists,
+    /// the function returns `VfsError::Exists`.
+    async fn create_new(&self, _path: &Path) -> VfsResult<Box<dyn VfsWriter>> {
+        Err(VfsError::Unsupported("write a file"))
+    }
+
+    /// Set the modification time and the mode of a path. A `None` value
+    /// keeps the old value.
+    async fn set_metadata(
+        &self,
+        _path: &Path,
+        _mtime: Option<std::time::SystemTime>,
+        _mode: Option<u32>,
+    ) -> VfsResult<()> {
+        Err(VfsError::Unsupported("set metadata"))
+    }
+
+    /// Make a symbolic link `link` that points to `target`.
+    async fn symlink(&self, _target: &Path, _link: &Path) -> VfsResult<()> {
+        Err(VfsError::Unsupported("make a link"))
+    }
 }

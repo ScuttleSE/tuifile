@@ -57,6 +57,11 @@ impl Location {
         self.vfs.is_local()
     }
 
+    /// Return true when the location is on a remote server.
+    pub fn is_remote(&self) -> bool {
+        self.vfs.url().is_some()
+    }
+
     /// Make the location of the local file that holds this location.
     ///
     /// A local location gives a copy of itself. A location in an archive
@@ -78,6 +83,9 @@ impl Location {
     /// A location in an archive shows the path of the archive file, then
     /// the path in the archive.
     pub fn display(&self) -> String {
+        if let Some(u) = self.vfs.url() {
+            return format!("{u}{}", self.path.display());
+        }
         match self.vfs.source() {
             None => self.path.display().to_string(),
             Some(source) => {
@@ -105,6 +113,46 @@ impl Eq for Location {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entry::Entry;
+    use crate::vfs::{VfsError, VfsResult};
+    use tokio::io::AsyncRead;
+    use tokio::sync::mpsc::Receiver;
+
+    #[derive(Debug)]
+    struct Fake;
+
+    #[async_trait::async_trait]
+    impl Vfs for Fake {
+        fn id(&self) -> &str {
+            "fake"
+        }
+        fn url(&self) -> Option<String> {
+            Some("sftp://u@h:2222".into())
+        }
+        fn read_dir(&self, _: &Path, _: usize) -> Receiver<VfsResult<Vec<Entry>>> {
+            tokio::sync::mpsc::channel(1).1
+        }
+        async fn metadata(&self, p: &Path) -> VfsResult<Entry> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+        async fn open_read(&self, p: &Path) -> VfsResult<Box<dyn AsyncRead + Send + Unpin>> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+    }
+
+    #[test]
+    fn remote_display() {
+        let l = Location::new(Arc::new(Fake), "/srv/a");
+        assert!(l.is_remote());
+        assert_eq!(l.display(), "sftp://u@h:2222/srv/a");
+        assert_eq!(l.join("b").display(), "sftp://u@h:2222/srv/a/b");
+        assert_eq!(
+            Location::new(Arc::new(Fake), "/").display(),
+            "sftp://u@h:2222/"
+        );
+        assert!(!Location::local("/a").is_remote());
+        assert_eq!(Location::local("/a").display(), "/a");
+    }
 
     #[test]
     fn join_parent_eq() {
