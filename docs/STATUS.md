@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 9: search, multi-rename, compare, preview panel |
-| Latest handoff | `docs/handoff/0038-step-9-5-multi-rename-dialog.md` |
+| Latest handoff | `docs/handoff/0039-step-9-6-compare.md` |
 
 ## Milestones
 
@@ -33,8 +33,8 @@ Read the sections "Search", "Multi-rename", "Directory compare" and
 | 9.3 | `tuifile`: Ctrl+S. The quick filter of the panel. | Complete |
 | 9.4 | `tuifile-core`: the multi-rename name patterns, the check of the new names and the rename job with the order and the temporary names. Integrity tests. Review by Opus. | Complete |
 | 9.5 | `tuifile`: Ctrl+M. The multi-rename dialog with the list of the new names. | Complete |
-| 9.6 | `tuifile-core` and `tuifile`: Shift+F2. The directory compare with time, size and content. | Next |
-| 9.7 | `tuifile`: Alt+Q. The preview panel. The state file keeps its state. | Not started |
+| 9.6 | `tuifile-core` and `tuifile`: Shift+F2. The directory compare with time, size and content. | Complete |
+| 9.7 | `tuifile`: Alt+Q. The preview panel. The state file keeps its state. | Next |
 | UAT 09 | The user tests the look and feel of milestone 9. `docs/uat/09-search-rename-compare.md`. | Not started |
 
 ## Steps of milestone 8
