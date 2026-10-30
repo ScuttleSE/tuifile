@@ -18,8 +18,9 @@
 ## Steps of milestone 3
 
 The steps are not planned. The first session of milestone 3 writes
-the steps in this table. Read the section "Mouse" in `docs/PLAN.md`.
-The user must decide where the mouse support goes.
+the steps in this table. The first steps of milestone 3 add the mouse support. Read the
+section "Mouse" in `docs/PLAN.md`. A right click sets or removes the
+mark.
 
 ## Steps of milestone 2
 

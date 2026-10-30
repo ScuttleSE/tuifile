@@ -272,7 +272,7 @@ On Sway, the user can use a rule for the window, for example:
 | 0 | Prepare the repository: workspace, documents, `doclint`, Git hook. |
 | 1 | Make the TUI skeleton: two panels, navigation, sort orders, hidden files, the phosphor theme, the status bar and the function key bar. |
 | 2 | Add marks and the file operations: copy, move, delete, make directory and rename. Add the job queue, the progress dialog, the conflict dialog and the trash. |
-| 3 | Add the terminal viewer (F3), the editor (F4) and the command line. |
+| 3 | Add the mouse support, the terminal viewer (F3), the editor (F4) and the command line. |
 | 4 | Add the config, the keymap changes, all themes and a theme menu. |
 | 5 | Add tabs, the hotlist, the history and the swap of the panels. |
 | 6 | Add archives to the VFS. First the pure Rust formats, then the external tools. Add Alt+F5. |
