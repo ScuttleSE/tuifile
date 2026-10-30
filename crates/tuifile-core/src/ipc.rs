@@ -22,13 +22,32 @@ pub const SOCKET_ENV: &str = "TUIFILE_VIEW_SOCKET";
 /// Make the path of the socket for the process `pid`.
 ///
 /// The path is in `$XDG_RUNTIME_DIR`. When the variable is not set, the
-/// path is in the temporary directory of the system.
+/// path is in the directory `tuifile-<uid>` of the temporary directory
+/// of the system. Call [`prepare_socket_dir`] before you bind the socket.
 pub fn socket_path(pid: u32) -> PathBuf {
-    let dir = std::env::var_os("XDG_RUNTIME_DIR")
-        .filter(|d| !d.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    dir.join(format!("tuifile-{pid}.sock"))
+    let name = format!("tuifile-{pid}.sock");
+    match std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+        Some(d) => PathBuf::from(d).join(name),
+        None => std::env::temp_dir()
+            .join(format!("tuifile-{}", rustix::process::getuid().as_raw()))
+            .join(name),
+    }
+}
+
+/// Make sure that the directory of a socket is private.
+///
+/// `$XDG_RUNTIME_DIR` is private by definition. Any other directory
+/// must belong to the user and must have mode 0700. The function makes
+/// it when it does not exist.
+pub fn prepare_socket_dir(socket: &Path) -> std::io::Result<()> {
+    let Some(dir) = socket.parent() else {
+        return Ok(());
+    };
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty());
+    if runtime.is_some_and(|r| Path::new(&r) == dir) {
+        return Ok(());
+    }
+    crate::safe_fs::ensure_private_dir(dir)
 }
 
 /// A path in a message. Valid UTF-8 is a JSON string. Other paths are a
@@ -183,6 +202,18 @@ impl Message {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_dir_must_be_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = tempfile::tempdir().unwrap();
+        let dir = base.path().join("tuifile-1");
+        let socket = dir.join("tuifile-2.sock");
+        prepare_socket_dir(&socket).unwrap();
+        assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(prepare_socket_dir(&socket).is_err());
+    }
 
     #[test]
     fn socket_path_has_pid() {

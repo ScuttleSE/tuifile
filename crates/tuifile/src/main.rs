@@ -2,7 +2,6 @@
 
 use std::{
     env,
-    fs::OpenOptions,
     path::{Path, PathBuf},
 };
 
@@ -33,11 +32,8 @@ Options:
 
 fn init_logging() -> anyhow::Result<()> {
     let dir = state::state_dir().context("HOME is not set")?;
-    std::fs::create_dir_all(&dir)?;
-    let file = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("tuifile.log"))?;
+    state::create_state_dir(&dir)?;
+    let file = tuifile_core::safe_fs::open_append_private(&dir.join("tuifile.log"))?;
     let filter = tracing_subscriber::EnvFilter::try_from_env("TUIFILE_LOG")
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::fmt()

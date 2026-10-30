@@ -119,9 +119,16 @@ impl ViewLink {
             .program
             .split_first()
             .ok_or_else(|| "No viewer program".to_string())?;
-        let _ = std::fs::remove_file(&self.socket);
-        let listener = UnixListener::bind(&self.socket)
-            .map_err(|e| format!("Cannot make the socket {}: {e}", self.socket.display()))?;
+        let socket_error =
+            |e: std::io::Error| format!("Cannot make the socket {}: {e}", self.socket.display());
+        tuifile_core::ipc::prepare_socket_dir(&self.socket).map_err(socket_error)?;
+        tuifile_core::safe_fs::remove_stale_socket(&self.socket).map_err(socket_error)?;
+        let listener = UnixListener::bind(&self.socket).map_err(socket_error)?;
+        // The directory is private. Mode 0600 is a second protection.
+        let _ = std::fs::set_permissions(
+            &self.socket,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        );
         let mut child = tokio::process::Command::new(program)
             .args(args)
             .arg("--socket")
@@ -197,7 +204,7 @@ mod tests {
     #[tokio::test]
     async fn link_starts_sends_and_reports_close() {
         let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("v.sock");
+        let socket = dir.path().join("private/v.sock");
         // A fake viewer that waits. The test connects to the socket.
         let program = vec![
             "sh".into(),
@@ -244,11 +251,61 @@ mod tests {
     #[tokio::test]
     async fn missing_program_gives_error() {
         let dir = tempfile::tempdir().unwrap();
-        let mut link = ViewLink::new(vec!["/no/such/viewer".into()], dir.path().join("s"));
+        let mut link = ViewLink::new(vec!["/no/such/viewer".into()], dir.path().join("private/s"));
         let (tx, _rx) = mpsc::unbounded_channel();
         let colors = ViewerColors::from_theme(&tuifile_core::theme::Theme::phosphor());
         let err = link.send(Message::Clear, &colors, &tx).unwrap_err();
-        assert!(err.contains("Cannot start"));
+        assert!(err.contains("Cannot start"), "{err}");
         assert!(!link.is_running());
+    }
+
+    #[tokio::test]
+    async fn old_file_that_is_not_a_socket_stays() {
+        use std::os::unix::fs::symlink;
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("target");
+        std::fs::write(&target, "keep").unwrap();
+        let colors = ViewerColors::from_theme(&tuifile_core::theme::Theme::phosphor());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        for planted in ["file", "link"] {
+            let socket = dir.path().join("private").join(planted);
+            std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+            std::fs::set_permissions(
+                socket.parent().unwrap(),
+                std::os::unix::fs::PermissionsExt::from_mode(0o700),
+            )
+            .unwrap();
+            if planted == "file" {
+                std::fs::write(&socket, "data").unwrap();
+            } else {
+                symlink(&target, &socket).unwrap();
+            }
+            let mut link = ViewLink::new(vec!["true".into()], socket.clone());
+            let err = link.send(Message::Clear, &colors, &tx).unwrap_err();
+            assert!(err.contains("Cannot make the socket"), "{err}");
+            assert!(std::fs::symlink_metadata(&socket).is_ok());
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+    }
+
+    #[tokio::test]
+    async fn socket_has_mode_0600() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("sub/v.sock");
+        let program = vec![
+            "sh".into(),
+            "-c".into(),
+            "exec sleep 30".into(),
+            "sh".into(),
+        ];
+        let mut link = ViewLink::new(program, socket.clone());
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let colors = ViewerColors::from_theme(&tuifile_core::theme::Theme::phosphor());
+        link.send(Message::Clear, &colors, &tx).unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&socket), 0o600);
+        assert_eq!(mode(socket.parent().unwrap()), 0o700);
+        link.quit();
     }
 }

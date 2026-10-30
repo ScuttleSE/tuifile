@@ -210,6 +210,14 @@ impl Preview {
     /// path stays one argument, also when it has spaces or quotes.
     pub fn argv(&self, path: &Path) -> Result<Vec<OsString>, String> {
         let words = split_command(&self.command)?;
+        let dashed;
+        let path =
+            if path.is_relative() && path.as_os_str().as_encoded_bytes().first() == Some(&b'-') {
+                dashed = Path::new(".").join(path);
+                dashed.as_path()
+            } else {
+                path
+            };
         let mut used = false;
         let mut argv: Vec<OsString> = words
             .iter()
@@ -583,6 +591,39 @@ mod tests {
             .into_iter()
             .map(|s| s.to_string_lossy().into_owned())
             .collect()
+    }
+
+    #[test]
+    fn preview_argv_keeps_nasty_names_as_one_argument() {
+        for name in [
+            "a;touch pwned",
+            "$(touch pwned)",
+            "`id`",
+            "it's \"x\"",
+            "a\nb",
+        ] {
+            assert_eq!(argv("t %f", name), ["t", name]);
+            assert_eq!(argv("t", name), ["t", name]);
+        }
+        assert_eq!(argv("t %f", "-rf"), ["t", "./-rf"]);
+        assert_eq!(argv("t --in=%f", "-rf"), ["t", "--in=./-rf"]);
+        assert_eq!(argv("t", "/-rf"), ["t", "/-rf"]);
+    }
+
+    #[test]
+    fn config_write_has_mode_0600_and_replaces_links() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let pairs = vec![("*.md".to_string(), "hx".to_string())];
+        write_open(&path, &pairs).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        let target = dir.path().join("target");
+        fs::write(&target, "# keep\n").unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&target, &path).unwrap();
+        write_open(&path, &pairs).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "# keep\n");
     }
 
     #[test]

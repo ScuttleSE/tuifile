@@ -179,3 +179,35 @@ async fn nested_cpio_in_tar() {
     assert_eq!(read(&inner, "/top/sub dir/c.txt").await, b"hello c");
     assert_eq!(read(&inner, "/top/a b.txt").await, b"hello a");
 }
+
+#[tokio::test]
+async fn nasty_member_names_run_no_command() {
+    if !have_bsdtar() {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let src = dir.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    let names = ["-rf.txt", "$(touch pwned).txt", "`touch pwned`", "a;b'c\"d"];
+    for n in names {
+        std::fs::write(src.join(n), n.as_bytes()).unwrap();
+    }
+    let out = dir.path().join("n.cpio");
+    let ok = Command::new("bsdtar")
+        .args(["--format=cpio", "-cf"])
+        .arg(&out)
+        .arg("-C")
+        .arg(&src)
+        .arg("--")
+        .args(names)
+        .current_dir(dir.path())
+        .status()
+        .unwrap()
+        .success();
+    assert!(ok);
+    let v = vfs(&out);
+    for n in names {
+        assert_eq!(read(&v, &format!("/{n}")).await, n.as_bytes(), "{n}");
+    }
+    assert!(!dir.path().join("pwned").exists());
+}

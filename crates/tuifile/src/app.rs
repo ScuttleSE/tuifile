@@ -259,14 +259,13 @@ fn clean_temp() {
 /// Copy a file from a VFS to a new directory in [`temp_root`]. Return
 /// the path of the copy.
 async fn extract_temp(location: &Location, mode: u32) -> std::io::Result<PathBuf> {
-    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    use std::os::unix::fs::PermissionsExt;
     let root = temp_root();
     let r = root.clone();
     let dir = tokio::task::spawn_blocking(move || {
-        std::fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&r)?;
+        // The name of the root has the process ID. Another user can know
+        // it. The check fails when the directory is not private.
+        tuifile_core::safe_fs::ensure_private_dir(&r)?;
         tempfile::Builder::new().prefix("open-").tempdir_in(&r)
     })
     .await
@@ -282,7 +281,12 @@ async fn extract_temp(location: &Location, mode: u32) -> std::io::Result<PathBuf
         .open_read(&location.path)
         .await
         .map_err(std::io::Error::other)?;
-    let mut file = tokio::fs::File::create(&path).await?;
+    let mut file = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .await?;
     tokio::io::copy(&mut reader, &mut file).await?;
     file.sync_all().await?;
     let perm = std::fs::Permissions::from_mode((mode & 0o700) | 0o400);
@@ -4394,7 +4398,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.txt"), b"a").expect("write");
         std::fs::write(dir.path().join("b.txt"), b"b").expect("write");
-        let socket = dir.path().join("v.sock");
+        let socket_dir = tempfile::tempdir().expect("tempdir");
+        let socket = socket_dir.path().join("private/v.sock");
         let (mut app, mut rx) = App::new(dir.path().to_path_buf());
         app.view_link = ViewLink::new(
             vec![
@@ -4463,7 +4468,8 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         std::fs::write(dir.path().join("a.BMP"), b"BM").expect("write");
         std::fs::write(dir.path().join("b.txt"), b"b").expect("write");
-        let socket = dir.path().join("v.sock");
+        let socket_dir = tempfile::tempdir().expect("tempdir");
+        let socket = socket_dir.path().join("private/v.sock");
         let (mut app, mut rx) = App::new(dir.path().to_path_buf());
         app.window_viewer = true;
         app.view_link = ViewLink::new(

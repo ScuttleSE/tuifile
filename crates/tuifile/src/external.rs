@@ -44,6 +44,16 @@ pub enum External {
     },
 }
 
+/// The argument for a file name. A relative name that starts with `-`
+/// gets the prefix `./`. Then no program reads it as an option.
+pub fn path_arg(path: &Path) -> OsString {
+    if path.is_relative() && path.as_os_str().as_encoded_bytes().first() == Some(&b'-') {
+        Path::new(".").join(path).into_os_string()
+    } else {
+        path.as_os_str().to_os_string()
+    }
+}
+
 /// The command line of the editor for a file.
 ///
 /// `visual` and `editor` are the values of `VISUAL` and `EDITOR`. The
@@ -57,7 +67,7 @@ pub fn editor_argv(visual: Option<&OsStr>, editor: Option<&OsStr>, path: &Path) 
         .find(|v| !v.trim().is_empty())
         .unwrap_or_else(|| DEFAULT_EDITOR.to_string());
     let mut argv: Vec<OsString> = value.split_whitespace().map(OsString::from).collect();
-    argv.push(path.as_os_str().to_os_string());
+    argv.push(path_arg(path));
     argv
 }
 
@@ -119,7 +129,7 @@ impl Programs {
     /// true when the command needs a terminal.
     pub fn open_with_argv(&self, command: &str, path: &Path) -> (Vec<OsString>, bool) {
         let mut argv: Vec<OsString> = command.split_whitespace().map(OsString::from).collect();
-        argv.push(path.as_os_str().to_os_string());
+        argv.push(path_arg(path));
         let terminal = !self.is_gui_program(&argv);
         (argv, terminal)
     }
@@ -133,7 +143,7 @@ impl Programs {
             Some(a) => {
                 let mut argv: Vec<OsString> =
                     a.command.split_whitespace().map(OsString::from).collect();
-                argv.push(path.as_os_str().to_os_string());
+                argv.push(path_arg(path));
                 let terminal = !self.is_gui_program(&argv);
                 (argv, terminal)
             }
@@ -402,7 +412,7 @@ pub fn default_desktop_file(path: &Path) -> Option<String> {
 
 /// The command line that opens a file with the default program of the system.
 pub fn xdg_open_argv(path: &Path) -> Vec<OsString> {
-    vec!["xdg-open".into(), path.as_os_str().to_os_string()]
+    vec!["xdg-open".into(), path_arg(path)]
 }
 
 /// The command line of `sh -c` for a command.
@@ -434,6 +444,57 @@ mod tests {
         assert_eq!(strs(&argv), ["hx", "-w", "/a/b.txt"]);
         assert!(terminal);
         assert!(!p.open_with_argv("xdg-open", Path::new("/a")).1);
+    }
+
+    const NASTY: [&str; 9] = [
+        "a;touch pwned",
+        "$(touch pwned)",
+        "`touch pwned`",
+        "it's",
+        "say \"hi\"",
+        "line\nbreak",
+        "-rf",
+        "--help",
+        "a b && touch pwned",
+    ];
+
+    #[test]
+    fn names_are_one_argument() {
+        let p = Programs {
+            open: build_open(&[("*".into(), "viewer -x".into())]).0,
+            ..Programs::default()
+        };
+        for name in NASTY {
+            let path = Path::new(name);
+            let expect = if name.starts_with('-') {
+                format!("./{name}")
+            } else {
+                name.to_string()
+            };
+            let (argv, _) = p.open_argv(path);
+            assert_eq!(strs(&argv), ["viewer", "-x", expect.as_str()]);
+            let (argv, _) = p.open_with_argv("hx -w", path);
+            assert_eq!(strs(&argv), ["hx", "-w", expect.as_str()]);
+            let argv = editor_argv(None, Some(OsStr::new("vi")), path);
+            assert_eq!(strs(&argv), ["vi", expect.as_str()]);
+            let argv = Programs::default().open_argv(path).0;
+            assert_eq!(strs(&argv), ["xdg-open", expect.as_str()]);
+        }
+        assert_eq!(path_arg(Path::new("/-a")), OsString::from("/-a"));
+    }
+
+    #[test]
+    fn nasty_names_run_no_command() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = Programs::default();
+        for name in NASTY {
+            let path = dir.path().join(name);
+            let (mut argv, _) = p.open_with_argv("echo", &path);
+            run_detached(&argv, Some(dir.path())).unwrap();
+            argv = terminal_argv("echo", editor_argv(None, Some(OsStr::new("echo")), &path));
+            run_detached(&argv, Some(dir.path())).unwrap();
+        }
+        assert!(!dir.path().join("pwned").exists());
     }
 
     fn strs(v: &[OsString]) -> Vec<&str> {

@@ -145,6 +145,15 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(base.join("tuifile"))
 }
 
+/// Make the state directory with mode 0700 when it does not exist.
+pub fn create_state_dir(dir: &Path) -> io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)
+}
+
 /// The path of the state file.
 pub fn state_path() -> Option<PathBuf> {
     state_dir().map(|d| d.join("state.toml"))
@@ -179,19 +188,16 @@ pub fn save(path: &Path, state: &SavedState) -> io::Result<()> {
     let dir = path
         .parent()
         .ok_or_else(|| io::Error::other("the state path has no directory"))?;
-    fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".state.toml.tmp{}", std::process::id()));
-    let result = (|| {
-        let mut file = File::create(&tmp)?;
-        file.write_all(text.as_bytes())?;
-        file.sync_all()?;
-        fs::rename(&tmp, path)?;
-        File::open(dir)?.sync_all()
-    })();
-    if result.is_err() {
-        let _ = fs::remove_file(&tmp);
-    }
-    result
+    create_state_dir(dir)?;
+    // The temporary file has a random name, mode 0600 and `O_EXCL`.
+    // The rename replaces a link at `path`. It does not follow it.
+    let mut tmp = tempfile::Builder::new()
+        .prefix(".state.toml.")
+        .tempfile_in(dir)?;
+    tmp.write_all(text.as_bytes())?;
+    tmp.as_file().sync_all()?;
+    tmp.persist(path).map_err(|e| e.error)?;
+    File::open(dir)?.sync_all()
 }
 
 /// Find the directory to show for a saved path.
@@ -346,6 +352,30 @@ mod tests {
         assert_eq!(names, ["state.toml"]);
         fs::write(&path, "not [valid").unwrap();
         assert_eq!(load(&path), None);
+    }
+
+    #[test]
+    fn save_uses_mode_0600_and_does_not_follow_links() {
+        use std::os::unix::fs::{MetadataExt, symlink};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        save(&path, &sample()).unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().mode() & 0o777, 0o600);
+        let target = dir.path().join("target");
+        fs::write(&target, "keep").unwrap();
+        fs::remove_file(&path).unwrap();
+        symlink(&target, &path).unwrap();
+        // Old versions used the fixed name `.state.toml.tmp<pid>`.
+        let old = dir
+            .path()
+            .join(format!(".state.toml.tmp{}", std::process::id()));
+        symlink(&target, &old).unwrap();
+        save(&path, &sample()).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "keep");
+        assert!(!fs::symlink_metadata(&path).unwrap().is_symlink());
+        let private = dir.path().join("new/dir");
+        create_state_dir(&private).unwrap();
+        assert_eq!(fs::metadata(&private).unwrap().mode() & 0o777, 0o700);
     }
 
     fn dirs(list: &'static [&'static str]) -> impl Fn(&Path) -> bool {

@@ -14,7 +14,6 @@ mod load;
 mod search;
 mod views;
 
-use std::fs::OpenOptions;
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
 
@@ -53,11 +52,7 @@ fn init_logging() {
     if std::fs::create_dir_all(&dir).is_err() {
         return;
     }
-    let Ok(file) = OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(dir.join("tuifile-view.log"))
-    else {
+    let Ok(file) = tuifile_core::safe_fs::open_append_private(&dir.join("tuifile-view.log")) else {
         return;
     };
     let filter = tracing_subscriber::EnvFilter::try_from_env("TUIFILE_LOG")
