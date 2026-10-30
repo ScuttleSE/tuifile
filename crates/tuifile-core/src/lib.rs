@@ -6,6 +6,7 @@
 pub mod archive;
 pub mod config;
 pub mod entry;
+pub mod ipc;
 pub mod location;
 pub mod ops;
 pub mod sort;

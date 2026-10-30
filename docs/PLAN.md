@@ -453,6 +453,20 @@ necessary. The two programs communicate through a Unix socket at
 for example `show`, `clear` or `quit`. The viewer stops when the socket
 closes.
 
+The module `ipc` of `tuifile-core` has the protocol. These are the
+messages:
+
+| Message | Function |
+|---|---|
+| `show` | Show a location. The field `focus` asks for the keyboard focus. |
+| `clear` | Show an empty window. |
+| `colors` | Use the colors of the theme of tuifile. |
+| `quit` | Stop the viewer. |
+
+A location in a message is a chain of paths. The first path is a
+local path. Each next path is a path in the archive of the previous
+path.
+
 The viewer reads files through the VFS of `tuifile-core`. Thus it can
 show files in archives without extraction.
 
