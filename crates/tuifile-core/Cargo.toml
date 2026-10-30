@@ -12,6 +12,8 @@ tokio = { workspace = true, features = ["rt", "sync", "fs", "io-util"] }
 async-trait.workspace = true
 rustix = { version = "1", features = ["fs", "rand", "process"] }
 blake3 = "1"
+serde = { version = "1.0.229", features = ["derive"] }
+toml = "1.1.8"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }

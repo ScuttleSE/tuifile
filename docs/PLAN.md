@@ -238,6 +238,16 @@ A theme can also set these colors. Each color has a default.
 | `panel_inactive` | The border of the inactive panel. | Dim |
 
 The user can add themes as TOML files in `~/.config/tuifile/themes/`.
+The name of the file, without `.toml`, is the name of the theme. Each
+key is a color name from the two tables, in lower case, with a value
+`#rrggbb`. The key `base` gives the name of a built-in theme. The base
+theme gives each color that the file does not set. A file without
+`base` must set the nine colors from FG to Crit. The value `""` for
+`bg` uses the background of the terminal. Example:
+
+    base = "mocha"
+    accent = "#f5c2e7"
+    marked = "#fab387"
 
 ## Archives
 

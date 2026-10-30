@@ -1,6 +1,7 @@
 //! Colors of the user interface.
 
 use ratatui::style::Color;
+use tuifile_core::theme::{Rgb, Theme as CoreTheme};
 
 /// A set of colors.
 #[derive(Debug, Clone)]
@@ -42,30 +43,46 @@ pub struct Theme {
 impl Theme {
     /// The default theme, `phosphor`.
     pub fn phosphor() -> Self {
-        let rgb = |r, g, b| Color::Rgb(r, g, b);
-        let border = rgb(0x1e, 0x5a, 0x37);
-        let accent = rgb(0x39, 0xff, 0x88);
-        let accent2 = rgb(0x00, 0xd0, 0xff);
-        let dim = rgb(0x3c, 0x6a, 0x4c);
-        let ok = accent;
-        let warn = rgb(0xff, 0xb0, 0x00);
+        Self::from(&CoreTheme::phosphor())
+    }
+}
+
+fn color(c: Rgb) -> Color {
+    Color::Rgb(c.0, c.1, c.2)
+}
+
+impl From<&CoreTheme> for Theme {
+    fn from(t: &CoreTheme) -> Self {
         Self {
-            fg: rgb(0xc4, 0xf5, 0xd2),
-            muted: rgb(0x7f, 0xb5, 0x92),
-            dim,
-            border,
-            accent,
-            accent2,
-            ok,
-            warn,
-            crit: rgb(0xff, 0x38, 0x60),
-            bg: None,
-            cursor: border,
-            marked: warn,
-            dir: accent,
-            exec: ok,
-            symlink: accent2,
-            panel_inactive: dim,
+            fg: color(t.fg),
+            muted: color(t.muted),
+            dim: color(t.dim),
+            border: color(t.border),
+            accent: color(t.accent),
+            accent2: color(t.accent2),
+            ok: color(t.ok),
+            warn: color(t.warn),
+            crit: color(t.crit),
+            bg: t.bg.map(color),
+            cursor: color(t.cursor),
+            marked: color(t.marked),
+            dir: color(t.dir),
+            exec: color(t.exec),
+            symlink: color(t.symlink),
+            panel_inactive: color(t.panel_inactive),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_core_colors() {
+        let t = Theme::phosphor();
+        assert_eq!(t.fg, Color::Rgb(0xc4, 0xf5, 0xd2));
+        assert_eq!(t.cursor, Color::Rgb(0x1e, 0x5a, 0x37));
+        assert_eq!(t.bg, None);
     }
 }
