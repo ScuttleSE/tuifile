@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 9: search, multi-rename, compare, preview panel |
-| Latest handoff | `docs/handoff/0033-milestone-8-complete.md` |
+| Latest handoff | `docs/handoff/0034-step-9-1-find.md` |
 
 ## Milestones
 
@@ -28,8 +28,8 @@ Read the sections "Search", "Multi-rename", "Directory compare" and
 
 | Step | Content | State |
 |---|---|---|
-| 9.1 | `tuifile-core`: the module `find`. The walk, the name patterns, the text search, the stop flag and the batches. The fuzzy match with `nucleo-matcher`. Tests. | Next |
-| 9.2 | `tuifile`: Alt+F7. The find dialog and the result window with the fuzzy filter. Enter goes to the result. F3 shows it. | Not started |
+| 9.1 | `tuifile-core`: the module `find`. The walk, the name patterns, the text search, the stop flag and the batches. The fuzzy match with `nucleo-matcher`. Tests. | Complete |
+| 9.2 | `tuifile`: Alt+F7. The find dialog and the result window with the fuzzy filter. Enter goes to the result. F3 shows it. | Next |
 | 9.3 | `tuifile`: Ctrl+S. The quick filter of the panel. | Not started |
 | 9.4 | `tuifile-core`: the multi-rename name patterns, the check of the new names and the rename job with the order and the temporary names. Integrity tests. Review by Opus. | Not started |
 | 9.5 | `tuifile`: Ctrl+M. The multi-rename dialog with the list of the new names. | Not started |
