@@ -39,6 +39,9 @@ pub struct Item {
     pub top: bool,
     /// The error of an [`ItemKind::Unreadable`] item.
     pub error: Option<io::Error>,
+    /// The device and the inode of the source at the time of the scan.
+    /// A move removes the source only when they did not change.
+    pub id: Option<(u64, u64)>,
 }
 
 /// The list of items of a transfer, in the order of the copy.
@@ -52,11 +55,26 @@ pub struct Plan {
     pub files: usize,
 }
 
+/// True when the directory `dst` is the directory `src` or is in it.
+///
+/// The function compares the resolved paths. Then it compares the device
+/// and the inode of each parent of `dst` with `src`. Thus it also finds a
+/// bind mount or a different path to the same directory.
 pub(super) fn is_inside(dst: &Path, src: &Path) -> bool {
-    match (fs::canonicalize(dst), fs::canonicalize(src)) {
-        (Ok(d), Ok(s)) => d.starts_with(s),
-        _ => dst.starts_with(src),
+    let (d, s) = match (fs::canonicalize(dst), fs::canonicalize(src)) {
+        (Ok(d), Ok(s)) => (d, s),
+        _ => return dst.starts_with(src),
+    };
+    if d.starts_with(&s) {
+        return true;
     }
+    let Ok(sm) = fs::metadata(&s) else {
+        return false;
+    };
+    let id = (sm.dev(), sm.ino());
+    d.ancestors()
+        .filter_map(|a| fs::metadata(a).ok())
+        .any(|m| (m.dev(), m.ino()) == id)
 }
 
 /// Make the plan to copy `sources` into the directory `dest_dir`.
@@ -107,6 +125,7 @@ fn add(
         return Err(OpError::Stopped);
     }
     let ft = meta.file_type();
+    let id = Some((meta.dev(), meta.ino()));
     let item = |kind, size, src, dst| Item {
         src,
         dst,
@@ -114,6 +133,7 @@ fn add(
         size,
         top: false,
         error: None,
+        id,
     };
     if ft.is_dir() {
         plan.items
@@ -160,6 +180,7 @@ pub(super) fn scan_dir_into(
                 size: 0,
                 top: false,
                 error: Some(e),
+                id: None,
             });
             return Ok(());
         }

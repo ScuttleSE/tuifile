@@ -11,6 +11,8 @@ use tuifile_core::ops::{
     run_delete, run_transfer,
 };
 
+type OnProgress = Box<dyn FnMut(&Progress)>;
+
 #[derive(Default)]
 struct Script {
     errors: Vec<String>,
@@ -18,11 +20,15 @@ struct Script {
     on_error: Vec<ErrorChoice>,
     on_conflict: Vec<ConflictChoice>,
     last: Progress,
+    on_progress: Option<OnProgress>,
 }
 
 impl Handler for Script {
     fn progress(&mut self, p: &Progress) {
         self.last = p.clone();
+        if let Some(f) = &mut self.on_progress {
+            f(p);
+        }
     }
     fn error(&mut self, e: &OpError) -> ErrorChoice {
         self.errors.push(e.to_string());
@@ -323,4 +329,277 @@ fn missing_target_directory_is_an_error() {
     assert!(r.stopped);
     assert!(h.errors[0].contains("nothing"), "{:?}", h.errors);
     assert!(s.exists());
+}
+
+fn run(
+    sources: &[PathBuf],
+    dest: &Path,
+    opts: Options,
+    h: &mut Script,
+) -> tuifile_core::ops::Report {
+    run_transfer(sources, dest, opts, &Control::new(), h)
+}
+
+// A8: the target directory is in the source through a link.
+#[test]
+fn copy_and_move_into_itself_through_a_link_are_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let ln = d.path().join("ln");
+    symlink(s.join("sub"), &ln).unwrap();
+    for opts in [copy_opts(), move_opts()] {
+        let mut h = Script::default();
+        let r = run(std::slice::from_ref(&s), &ln, opts, &mut h);
+        assert!(r.stopped);
+        assert!(h.errors[0].contains("into itself"), "{:?}", h.errors);
+        assert!(!s.join("sub/src").exists());
+        assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
+    }
+}
+
+// A8: a move of a directory into its own subdirectory.
+#[test]
+fn move_into_own_subdirectory_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let mut h = Script::default();
+    let r = run(
+        std::slice::from_ref(&s),
+        &s.join("sub/deep"),
+        move_opts(),
+        &mut h,
+    );
+    assert!(r.stopped);
+    assert!(h.errors[0].contains("into itself"), "{:?}", h.errors);
+    assert_eq!(fs::read(s.join("sub/deep/c")).unwrap(), b"c");
+    assert!(!s.join("sub/deep/src").exists());
+}
+
+// A9: the target is a hard link of the source.
+#[test]
+fn hard_link_target_is_the_same_file() {
+    let d = tempfile::tempdir().unwrap();
+    let src_dir = d.path().join("s");
+    let t = d.path().join("t");
+    fs::create_dir(&src_dir).unwrap();
+    fs::create_dir(&t).unwrap();
+    let f = src_dir.join("f");
+    fs::write(&f, b"only copy").unwrap();
+    fs::hard_link(&f, t.join("f")).unwrap();
+    for opts in [copy_opts(), move_opts()] {
+        let mut h = Script {
+            on_conflict: vec![ConflictChoice::OverwriteAll],
+            ..Default::default()
+        };
+        let r = run(std::slice::from_ref(&f), &t, opts, &mut h);
+        assert!(r.stopped);
+        assert!(h.errors[0].contains("the same"), "{:?}", h.errors);
+        assert_eq!(fs::read(&f).unwrap(), b"only copy");
+        assert_eq!(fs::read(t.join("f")).unwrap(), b"only copy");
+    }
+}
+
+// A9: the target directory is the source directory through a link.
+#[test]
+fn same_file_through_a_linked_directory_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("f");
+    fs::write(&f, b"only copy").unwrap();
+    let ln = d.path().join("ln");
+    symlink(d.path(), &ln).unwrap();
+    for opts in [copy_opts(), move_opts()] {
+        let mut h = Script {
+            on_conflict: vec![ConflictChoice::OverwriteAll],
+            ..Default::default()
+        };
+        let r = run(std::slice::from_ref(&f), &ln, opts, &mut h);
+        assert!(r.stopped);
+        assert!(h.errors[0].contains("the same"), "{:?}", h.errors);
+        assert_eq!(fs::read(&f).unwrap(), b"only copy");
+    }
+    no_temp_files(d.path());
+}
+
+// A9: an overwrite of a link to the source replaces the link only.
+#[test]
+fn overwrite_of_a_link_to_the_source_keeps_the_source() {
+    let d = tempfile::tempdir().unwrap();
+    let s = d.path().join("s");
+    let t = d.path().join("t");
+    fs::create_dir(&s).unwrap();
+    fs::create_dir(&t).unwrap();
+    let f = s.join("f");
+    fs::write(&f, b"only copy").unwrap();
+    symlink(&f, t.join("f")).unwrap();
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&f), &t, copy_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(&f).unwrap(), b"only copy");
+    assert!(fs::symlink_metadata(t.join("f")).unwrap().is_file());
+    assert_eq!(fs::read(t.join("f")).unwrap(), b"only copy");
+}
+
+// A9: in a merged directory, the target file is a hard link of the source.
+#[test]
+fn move_onto_a_hard_link_in_a_merged_directory_keeps_the_data() {
+    let d = tempfile::tempdir().unwrap();
+    let s = d.path().join("dir");
+    let t = d.path().join("t");
+    fs::create_dir(&s).unwrap();
+    fs::create_dir_all(t.join("dir")).unwrap();
+    fs::write(s.join("f"), b"only copy").unwrap();
+    fs::hard_link(s.join("f"), t.join("dir/f")).unwrap();
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::OverwriteAll],
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert!(h.errors.is_empty(), "{:?}", h.errors);
+    assert_eq!(fs::read(t.join("dir/f")).unwrap(), b"only copy");
+    assert!(!s.exists());
+    no_temp_files(d.path());
+}
+
+// A10: a write error in the target keeps the source.
+#[test]
+fn write_error_in_a_move_keeps_the_source() {
+    if rustix::process::geteuid().is_root() {
+        return;
+    }
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let t = d.path().join("dst");
+    fs::create_dir_all(t.join("src/sub")).unwrap();
+    fs::set_permissions(t.join("src/sub"), fs::Permissions::from_mode(0o500)).unwrap();
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        on_error: vec![ErrorChoice::SkipAll],
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    fs::set_permissions(t.join("src/sub"), fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(s.join("sub/b.bin")).unwrap().len(), 100_000);
+    assert_eq!(fs::read(s.join("sub/deep/c")).unwrap(), b"c");
+    assert!(s.join("sub/link").exists() || fs::symlink_metadata(s.join("sub/link")).is_ok());
+    assert!(!s.join("a.txt").exists());
+    assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"alpha");
+    no_temp_files(d.path());
+}
+
+// A10: a source that another program replaced after its copy stays.
+#[test]
+fn source_replaced_after_its_copy_is_not_removed() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let t = d.path().join("dst");
+    fs::create_dir_all(t.join("src")).unwrap();
+    let a = s.join("a.txt");
+    let b = s.join("sub/b.bin");
+    let mut done = false;
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        on_error: vec![ErrorChoice::Skip],
+        on_progress: Some(Box::new(move |p: &Progress| {
+            if !done && p.current == b {
+                done = true;
+                fs::remove_file(&a).unwrap();
+                fs::write(&a, b"new data").unwrap();
+            }
+        })),
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+    assert!(h.errors[0].contains("changed"), "{:?}", h.errors);
+    assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"new data");
+    assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"alpha");
+}
+
+// A10, A11: a source directory that another program replaced with a
+// link. The removal does not go through the link.
+#[test]
+fn move_does_not_remove_through_a_replaced_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let out = d.path().join("out");
+    fs::create_dir(&out).unwrap();
+    fs::write(out.join("b.bin"), b"precious").unwrap();
+    let t = d.path().join("dst");
+    fs::create_dir_all(t.join("src")).unwrap();
+    let (sub, real, link) = (s.join("sub"), d.path().join("real"), s.join("sub/link"));
+    let out2 = out.clone();
+    let mut done = false;
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        on_error: vec![ErrorChoice::SkipAll],
+        on_progress: Some(Box::new(move |p: &Progress| {
+            if !done && p.current == link {
+                done = true;
+                fs::rename(&sub, &real).unwrap();
+                symlink(&out2, &sub).unwrap();
+            }
+        })),
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(out.join("b.bin")).unwrap(), b"precious");
+}
+
+// A11: a copy copies a link to a directory as a link.
+#[test]
+fn copy_keeps_a_link_to_a_directory_as_a_link() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let keep = d.path().join("keep");
+    fs::create_dir(&keep).unwrap();
+    fs::write(keep.join("k"), b"k").unwrap();
+    symlink(&keep, s.join("dirlink")).unwrap();
+    let t = d.path().join("dst");
+    fs::create_dir(&t).unwrap();
+    let mut h = Script::default();
+    let r = run(std::slice::from_ref(&s), &t, copy_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    let m = fs::symlink_metadata(t.join("src/dirlink")).unwrap();
+    assert!(m.file_type().is_symlink());
+    assert_eq!(fs::read_link(t.join("src/dirlink")).unwrap(), keep);
+}
+
+// A12: "all" choices apply to each file in a merged directory.
+#[test]
+fn conflict_choice_for_all_applies_in_merged_directories() {
+    for (choice, expect) in [
+        (ConflictChoice::SkipAll, &b"old"[..]),
+        (ConflictChoice::OverwriteAll, &b"alpha"[..]),
+    ] {
+        let d = tempfile::tempdir().unwrap();
+        let s = tree(d.path());
+        let t = d.path().join("dst");
+        fs::create_dir_all(t.join("src/sub/deep")).unwrap();
+        fs::write(t.join("src/a.txt"), b"old").unwrap();
+        fs::write(t.join("src/sub/deep/c"), b"old").unwrap();
+        let mut h = Script {
+            on_conflict: vec![choice],
+            ..Default::default()
+        };
+        let r = run(std::slice::from_ref(&s), &t, copy_opts(), &mut h);
+        assert!(!r.stopped, "{:?}", h.errors);
+        assert_eq!(h.conflicts.len(), 1, "{:?}", h.conflicts);
+        assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), expect);
+        let c = if choice == ConflictChoice::SkipAll {
+            &b"old"[..]
+        } else {
+            &b"c"[..]
+        };
+        assert_eq!(fs::read(t.join("src/sub/deep/c")).unwrap(), c);
+        assert_eq!(fs::read(t.join("src/sub/b.bin")).unwrap().len(), 100_000);
+    }
 }

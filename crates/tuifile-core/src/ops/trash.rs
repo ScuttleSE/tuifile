@@ -244,4 +244,43 @@ mod tests {
         let second = move_to_trash_in(&f, Some(&trash)).unwrap();
         assert_eq!(second, trash.join("files/doc.txt.2"));
     }
+
+    #[test]
+    fn failed_trash_keeps_the_entry() {
+        // The trash is a link, for example from another user. The move
+        // fails. Nothing deletes the entry: the job asks the user.
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("doc.txt");
+        fs::write(&f, b"x").unwrap();
+        let real = d.path().join("other");
+        fs::create_dir(&real).unwrap();
+        let trash = d.path().join("T");
+        std::os::unix::fs::symlink(&real, &trash).unwrap();
+        let r = move_to_trash_in(&f, Some(&trash));
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&f).unwrap(), b"x");
+        assert!(fs::read_dir(&real).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn rename_error_keeps_the_entry_and_removes_the_info_file() {
+        // A rename error, for example EXDEV or EACCES, gives an error.
+        // The entry stays at its place. The function never copies or
+        // deletes.
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("doc.txt");
+        fs::write(&f, b"x").unwrap();
+        let trash = d.path().join("T");
+        make_dirs(&trash).unwrap();
+        fs::set_permissions(trash.join("files"), fs::Permissions::from_mode(0o500)).unwrap();
+        let r = move_to_trash_in(&f, Some(&trash));
+        fs::set_permissions(trash.join("files"), fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(fs::read(&f).unwrap(), b"x");
+        assert!(fs::read_dir(trash.join("info")).unwrap().next().is_none());
+    }
 }

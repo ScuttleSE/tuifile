@@ -9,9 +9,6 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::Path;
 
-use rustix::fs::{CWD, RenameFlags, renameat_with};
-use rustix::io::Errno;
-
 use super::copy::{sync_dir, temp_path_with};
 use super::run::{ErrorChoice, Handler, Progress, Report};
 use super::{Control, OpError};
@@ -50,12 +47,7 @@ struct Runner<'a> {
 }
 
 fn rename_no_replace(dir: &Path, from: &OsString, to: &OsString) -> Result<(), OpError> {
-    let (f, t) = (dir.join(from), dir.join(to));
-    match renameat_with(CWD, &f, CWD, &t, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(Errno::EXIST) => Err(OpError::Exists(t)),
-        Err(e) => Err(OpError::io("rename", &f)(e)),
-    }
+    super::copy::rename_no_replace(&dir.join(from), &dir.join(to))
 }
 
 impl Runner<'_> {
@@ -406,6 +398,26 @@ mod tests {
         assert_eq!(read(d.path(), "a"), "b");
         assert_eq!(read(d.path(), "b"), "a");
         assert!(h.errors.is_empty());
+        no_temp(d.path());
+    }
+
+    /// The test file system is case-sensitive. The test checks that a
+    /// change of the case only is a normal rename in the runner. The
+    /// tests in `copy.rs` check the path of a file system that ignores
+    /// the case.
+    #[test]
+    fn case_only_renames_and_a_case_swap() {
+        let d = setup(&["a", "B", "x"]);
+        let mut h = H::default();
+        let r = run_with(
+            d.path(),
+            &[pair("a", "A"), pair("B", "b"), pair("x", "X")],
+            &mut h,
+        );
+        assert_eq!(r.done, 3, "{:?}", h.errors);
+        assert_eq!(names(d.path()), ["A", "X", "b"]);
+        assert_eq!(read(d.path(), "A"), "a");
+        assert_eq!(read(d.path(), "b"), "B");
         no_temp(d.path());
     }
 

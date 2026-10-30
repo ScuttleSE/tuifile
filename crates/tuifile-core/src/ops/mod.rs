@@ -23,7 +23,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use compare::run_compare;
 pub use copy::{
-    TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file, sync_dir,
+    TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file, rename_no_replace,
+    sync_dir,
 };
 pub use extract::run_extract;
 pub use multi_rename::{RENAME_SUFFIX, run_multi_rename};

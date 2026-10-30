@@ -399,12 +399,7 @@ fn vfs_op_error(op: &'static str, path: &Path) -> impl FnOnce(VfsError) -> OpErr
 }
 
 fn rename_no_replace(from: &Path, to: &Path) -> Result<(), OpError> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-    match renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => {}
-        Err(rustix::io::Errno::EXIST) => return Err(OpError::Exists(to.to_path_buf())),
-        Err(e) => return Err(OpError::io("rename", from)(e)),
-    }
+    tuifile_core::ops::rename_no_replace(from, to)?;
     if let Some(dir) = to.parent() {
         sync_logged(dir);
     }

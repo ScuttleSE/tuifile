@@ -107,6 +107,20 @@ struct Item {
     rel: PathBuf,
     /// The metadata of the source.
     entry: Entry,
+    /// The device and the inode of a local source at the time of the
+    /// scan. A move removes the source only when they did not change.
+    id: Option<(u64, u64)>,
+}
+
+/// The device and the inode of a local source. `None` for other VFS.
+fn local_id(location: &Location) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    if !location.is_local() {
+        return None;
+    }
+    std::fs::symlink_metadata(&location.path)
+        .ok()
+        .map(|m| (m.dev(), m.ino()))
 }
 
 /// Read the tree of `src`. Directories come before their content. The
@@ -127,6 +141,7 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
         location: src.clone(),
         rel: PathBuf::from(name),
         entry,
+        id: local_id(src),
     }];
     while let Some(item) = stack.pop() {
         if ctl.is_stopped() {
@@ -142,8 +157,10 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
                 children.extend(batch.map_err(vfs_error("read", &item.location.path))?);
             }
             for child in children.into_iter().rev() {
+                let location = item.location.join(child.name());
                 stack.push(Item {
-                    location: item.location.join(child.name()),
+                    id: local_id(&location),
+                    location,
                     rel: item.rel.join(child.name()),
                     entry: child,
                 });
@@ -516,7 +533,7 @@ impl<'a> Runner<'a> {
         let dir = item.entry.kind() == EntryKind::Dir;
         if location.is_local() {
             // The removal does not follow a link in the path.
-            remove_rel(base, &item.rel, dir)?;
+            remove_rel(base, &item.rel, dir, item.id)?;
         } else {
             let result = if dir {
                 self.block(location.vfs.remove_dir(path))
@@ -807,10 +824,25 @@ mod tests {
         errors: Vec<String>,
         conflicts: usize,
         stop_after_bytes: Option<Control>,
+        /// Two files. When the job reaches the second of them, replace
+        /// the first with a new file. The order of a read is not known.
+        replace_first: Vec<PathBuf>,
+        seen: Option<PathBuf>,
     }
 
     impl Handler for Script {
         fn progress(&mut self, p: &Progress) {
+            if self.replace_first.contains(&p.current) {
+                match self.seen.take() {
+                    None => self.seen = Some(p.current.clone()),
+                    Some(first) if first == p.current => self.seen = Some(first),
+                    Some(first) => {
+                        std::fs::remove_file(&first).unwrap();
+                        std::fs::write(&first, "new data").unwrap();
+                        self.replace_first.clear();
+                    }
+                }
+            }
             if p.bytes_done > 0
                 && let Some(c) = &self.stop_after_bytes
             {
@@ -1087,6 +1119,35 @@ mod tests {
         assert!(e.l().join("big").exists());
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_keeps_a_source_replaced_after_its_copy() {
+        let e = env().await;
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        std::fs::write(d.join("b"), "beta").unwrap();
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            replace_first: vec![d.join("a"), d.join("b")],
+            ..Script::default()
+        };
+        let (r, s) = up(vec![Location::local(&d)], e.remote("/"), Mode::Move, s).await;
+        assert!(!r.stopped, "{:?}", s.errors);
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert!(s.errors[0].contains("changed"), "{:?}", s.errors);
+        let (a, b) = (
+            std::fs::read_to_string(d.join("a")).ok(),
+            std::fs::read_to_string(d.join("b")).ok(),
+        );
+        assert!(
+            (a.as_deref(), b.as_deref()) == (Some("new data"), None)
+                || (a.as_deref(), b.as_deref()) == (None, Some("new data")),
+            "{a:?} {b:?}"
+        );
+        assert_eq!(read(e.r().join("d/a")), "alpha");
+        assert_eq!(read(e.r().join("d/b")), "beta");
+    }
+
     #[test]
     fn local_removal_does_not_follow_a_link_in_the_path() {
         let d = tempfile::tempdir().unwrap();
@@ -1096,12 +1157,12 @@ mod tests {
         std::fs::write(out.join("f"), "keep").unwrap();
         // Another program replaced the directory `m/s` with a link.
         symlink(&out, base.join("m/s")).unwrap();
-        assert!(remove_rel(&base, Path::new("m/s/f"), false).is_err());
+        assert!(remove_rel(&base, Path::new("m/s/f"), false, None).is_err());
         assert_eq!(read(out.join("f")), "keep");
         // The link itself is removed as a file.
-        remove_rel(&base, Path::new("m/s"), false).unwrap();
+        remove_rel(&base, Path::new("m/s"), false, None).unwrap();
         assert!(std::fs::symlink_metadata(base.join("m/s")).is_err());
-        remove_rel(&base, Path::new("m"), true).unwrap();
+        remove_rel(&base, Path::new("m"), true, None).unwrap();
         assert!(!base.join("m").exists());
     }
 

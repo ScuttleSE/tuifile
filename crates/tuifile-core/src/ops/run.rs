@@ -10,6 +10,7 @@ use rustix::io::Errno;
 
 use super::copy::{copy_file, copy_symlink, finish_dir, sync_dir};
 use super::plan::{ItemKind, Plan, scan, scan_dir_into};
+use super::remove::remove_rel;
 use super::{Control, OpError};
 
 /// The type of a transfer.
@@ -228,16 +229,30 @@ impl Runner<'_> {
 /// The marker of a stopped job.
 struct Stop;
 
+/// A source to remove after its copy (move only).
+struct Removal {
+    /// The parent of the source that the user selected.
+    base: PathBuf,
+    /// The source.
+    path: PathBuf,
+    /// The device and the inode at the time of the scan.
+    id: Option<(u64, u64)>,
+}
+
 /// One open directory of the plan.
 struct Frame {
     src: PathBuf,
     dst: PathBuf,
+    /// The parent of the source that the user selected.
+    base: PathBuf,
+    /// The device and the inode of `src` at the time of the scan.
+    id: Option<(u64, u64)>,
     /// The job does not copy the entries of this directory.
     skipped: bool,
     /// All entries of the directory are complete.
     complete: bool,
     /// The sources to remove after the `fsync` of `dst` (move only).
-    remove: Vec<PathBuf>,
+    remove: Vec<Removal>,
 }
 
 /// Copy or move `sources` into the directory `dest_dir`.
@@ -395,10 +410,7 @@ fn move_by_rename(
                 }
                 Err(Errno::EXIST) => Err(OpError::Exists(dst.clone())),
                 Err(Errno::INVAL | Errno::NOSYS) if !replace => {
-                    if fs::symlink_metadata(&dst).is_ok() {
-                        return Err(OpError::Exists(dst.clone()));
-                    }
-                    fs::rename(src, &dst).map_err(OpError::io("move", src))
+                    super::copy::rename_fallback(src, &dst)
                 }
                 Err(e) => Err(OpError::io("move", src)(e)),
             }
@@ -424,17 +436,29 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
     let mut stack = vec![Frame {
         src: PathBuf::new(),
         dst: dest_dir.to_path_buf(),
+        base: PathBuf::new(),
+        id: None,
         skipped: false,
         complete: true,
         remove: Vec::new(),
     }];
+    let mut base = PathBuf::new();
     let mut i = 0;
     while i < plan.items.len() {
         if r.ctl.is_stopped() {
             return Err(Stop);
         }
         let item = &plan.items[i];
-        let (src, dst, kind, size) = (item.src.clone(), item.dst.clone(), item.kind, item.size);
+        let (src, dst, kind, size, id) = (
+            item.src.clone(),
+            item.dst.clone(),
+            item.kind,
+            item.size,
+            item.id,
+        );
+        if item.top && kind != ItemKind::DirEnd {
+            base = parent_of(&src).to_path_buf();
+        }
         let parent_skipped = stack.last().is_some_and(|f| f.skipped);
         r.progress.current = src.clone();
         r.h.progress(&r.progress);
@@ -456,6 +480,8 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                 stack.push(Frame {
                     src,
                     dst,
+                    base: base.clone(),
+                    id,
                     skipped: !ok,
                     complete: ok,
                     remove: Vec::new(),
@@ -551,7 +577,11 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                     if ok {
                         r.report.done += 1;
                         if is_move {
-                            f.remove.push(src);
+                            f.remove.push(Removal {
+                                base: base.clone(),
+                                path: src,
+                                id,
+                            });
                         }
                     } else {
                         f.complete = false;
@@ -612,16 +642,42 @@ fn finish_frame(
         return Ok(false);
     }
     r.attempt(&frame.src, &frame.src, |_, _| {
-        fs::remove_dir(&frame.src).map_err(OpError::io("remove", &frame.src))
+        remove_source(&frame.base, &frame.src, true, frame.id)
     })
 }
 
-fn remove_sources(r: &mut Runner<'_>, paths: &[PathBuf]) -> Result<bool, Stop> {
+fn remove_sources(r: &mut Runner<'_>, list: &[Removal]) -> Result<bool, Stop> {
     let mut all = true;
-    for p in paths {
-        all &= r.attempt(p, p, |_, _| {
-            fs::remove_file(p).map_err(OpError::io("remove", p))
+    for x in list {
+        all &= r.attempt(&x.path, &x.path, |_, _| {
+            remove_source(&x.base, &x.path, false, x.id)
         })?;
     }
     Ok(all)
+}
+
+fn parent_of(p: &Path) -> &Path {
+    match p.parent() {
+        Some(x) if !x.as_os_str().is_empty() => x,
+        _ => Path::new("."),
+    }
+}
+
+/// Remove the source `path` of a move. The function does not follow a
+/// link in the part of `path` below `base`. It does not remove an entry
+/// that another program put at the path after the scan.
+fn remove_source(
+    base: &Path,
+    path: &Path,
+    dir: bool,
+    id: Option<(u64, u64)>,
+) -> Result<(), OpError> {
+    match path.strip_prefix(base) {
+        Ok(rel) if !rel.as_os_str().is_empty() => remove_rel(base, rel, dir, id),
+        _ => {
+            let parent = parent_of(path);
+            let rel = path.strip_prefix(parent).unwrap_or(path);
+            remove_rel(parent, rel, dir, id)
+        }
+    }
 }

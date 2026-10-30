@@ -3670,6 +3670,45 @@ mod tests {
         }
     }
 
+    /// A15: a refresh between the mark and the confirmation does not
+    /// change the entries of the job. The dialog keeps the paths.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn refresh_does_not_change_the_targets_of_a_dialog() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        for n in ["a", "b", "c"] {
+            std::fs::write(d.join(n), n).expect("write");
+        }
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "b");
+        app.handle_action(Action::ToggleMark);
+        put_cursor_on(&mut app, "c");
+        app.handle_action(Action::Delete);
+        assert_eq!(app.dialogs.len(), 1);
+        // Another program changes the directory. The order of the rows changes.
+        std::fs::remove_file(d.join("a")).expect("remove");
+        std::fs::write(d.join("0"), "0").expect("write");
+        app.reload_panels();
+        settle(&mut app, &mut rx).await;
+        assert_eq!(
+            app.dialogs[0].purpose,
+            Purpose::Delete {
+                paths: vec![d.join("b")]
+            }
+        );
+        assert_eq!(
+            app.panels[0]
+                .tab()
+                .marked_entries()
+                .iter()
+                .map(|e| e.name().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            ["b"]
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn file_commands_through_keys() {
         use crossterm::event::{KeyCode, KeyModifiers};

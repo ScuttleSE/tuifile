@@ -120,6 +120,136 @@ pub(crate) fn install(tmp: &Path, dst: &Path, replace: bool) -> Result<(), OpErr
     }
 }
 
+/// Rename `from` to `to`. Never replace an entry at `to`.
+///
+/// The function uses `renameat2` with `RENAME_NOREPLACE`. An existing
+/// `to` gives [`OpError::Exists`]. When the file system does not support
+/// the flag, the function uses [`rename_fallback`].
+///
+/// A rename that changes only the case of the name works also on a file
+/// system that ignores the case. On such a file system, `to` is the same
+/// entry as `from`. The function then renames the entry to a temporary
+/// name first and then to `to`.
+pub fn rename_no_replace(from: &Path, to: &Path) -> Result<(), OpError> {
+    match rename_once(from, to) {
+        Err(OpError::Exists(p)) if is_case_change(from, to) => {
+            case_rename(from, to).map_err(|e| match e {
+                OpError::Exists(_) => OpError::Exists(p),
+                e => e,
+            })
+        }
+        r => r,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests set it to make `renameat2` look unsupported.
+    static NO_RENAMEAT2: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn renameat2_no_replace(from: &Path, to: &Path) -> Result<(), Errno> {
+    #[cfg(test)]
+    if NO_RENAMEAT2.with(std::cell::Cell::get) {
+        return Err(Errno::INVAL);
+    }
+    rfs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE)
+}
+
+fn rename_once(from: &Path, to: &Path) -> Result<(), OpError> {
+    match renameat2_no_replace(from, to) {
+        Ok(()) => Ok(()),
+        Err(Errno::EXIST) => Err(OpError::Exists(to.to_path_buf())),
+        Err(Errno::INVAL | Errno::NOSYS | Errno::OPNOTSUPP) => rename_fallback(from, to),
+        Err(e) => Err(OpError::io("rename", from)(e)),
+    }
+}
+
+/// Rename without `RENAME_NOREPLACE`. Never replace an entry at `to`.
+///
+/// For a file, the function makes a hard link `to` and then removes
+/// `from`. A hard link fails when `to` exists, thus it has no race. When
+/// the file system has no hard links, or for a directory, the function
+/// checks that `to` does not exist and then renames. Another program can
+/// make `to` between the check and the rename. This race is accepted:
+/// the file systems without the flag are rare, and the other program
+/// must make the same name in the same moment.
+pub(crate) fn rename_fallback(from: &Path, to: &Path) -> Result<(), OpError> {
+    let meta = fs::symlink_metadata(from).map_err(OpError::io("rename", from))?;
+    if !meta.is_dir() {
+        match fs::hard_link(from, to) {
+            Ok(()) => return remove_old_name(from, to, &meta),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                return Err(OpError::Exists(to.to_path_buf()));
+            }
+            Err(_) => {}
+        }
+    }
+    if fs::symlink_metadata(to).is_ok() {
+        return Err(OpError::Exists(to.to_path_buf()));
+    }
+    fs::rename(from, to).map_err(OpError::io("rename", from))
+}
+
+/// Remove `from` after the hard link `to`. When this fails, remove `to`
+/// again, so that the entry keeps only its old name.
+fn remove_old_name(from: &Path, to: &Path, meta: &Metadata) -> Result<(), OpError> {
+    let Err(e) = fs::remove_file(from) else {
+        return Ok(());
+    };
+    let same =
+        fs::symlink_metadata(to).is_ok_and(|m| (m.dev(), m.ino()) == (meta.dev(), meta.ino()));
+    if same && let Err(e2) = fs::remove_file(to) {
+        tracing::warn!("cannot remove the new name {}: {e2}", to.display());
+    }
+    Err(OpError::io("rename", from)(e))
+}
+
+/// True when `to` is `from` with a different case in the same directory,
+/// and both names are the same entry.
+fn is_case_change(from: &Path, to: &Path) -> bool {
+    let (Some(a), Some(b)) = (from.file_name(), to.file_name()) else {
+        return false;
+    };
+    if a == b || from.parent() != to.parent() {
+        return false;
+    }
+    if a.to_string_lossy().to_lowercase() != b.to_string_lossy().to_lowercase() {
+        return false;
+    }
+    match (fs::symlink_metadata(from), fs::symlink_metadata(to)) {
+        (Ok(x), Ok(y)) => (x.dev(), x.ino()) == (y.dev(), y.ino()),
+        _ => false,
+    }
+}
+
+/// Rename `from` to a temporary name, then to `to`. When the second
+/// rename fails, give the entry its old name again.
+fn case_rename(from: &Path, to: &Path) -> Result<(), OpError> {
+    let dir = parent_of(from);
+    let mut last = None;
+    for _ in 0..8 {
+        let tmp = temp_path_with(dir, super::RENAME_SUFFIX);
+        match rename_once(from, &tmp) {
+            Ok(()) => {
+                return match rename_once(&tmp, to) {
+                    Ok(()) => Ok(()),
+                    Err(e) => match rename_once(&tmp, from) {
+                        Ok(()) => Err(e),
+                        Err(_) => Err(OpError::io("rename", from)(io::Error::other(format!(
+                            "{e}. The entry has the temporary name {}",
+                            tmp.display()
+                        )))),
+                    },
+                };
+            }
+            Err(OpError::Exists(p)) => last = Some(OpError::Exists(p)),
+            Err(e) => return Err(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| OpError::Exists(to.to_path_buf())))
+}
+
 fn timestamps(meta: &Metadata) -> Timestamps {
     Timestamps {
         last_access: rfs::Timespec {
@@ -557,6 +687,133 @@ mod tests {
         );
         assert!(matches!(r, Err(OpError::Special(_))), "{r:?}");
         assert!(temp_files(d.path()).is_empty());
+    }
+
+    /// The test file system is case-sensitive. Thus the test checks the
+    /// normal path only. `rename_onto_a_hard_link_with_other_case_keeps_both_names`
+    /// checks the path of a file system that ignores the case.
+    #[test]
+    fn rename_changes_only_the_case() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, big) = (d.path().join("a"), d.path().join("A"));
+        fs::write(&a, b"data").unwrap();
+        rename_no_replace(&a, &big).unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read(&big).unwrap(), b"data");
+        assert!(temp_files(d.path()).is_empty());
+    }
+
+    #[test]
+    fn rename_onto_a_hard_link_with_other_case_keeps_both_names() {
+        // On a file system that ignores the case, `A` is the same entry
+        // as `a`. Here `A` is a hard link, which looks the same to the
+        // function. Thus the two-step rename runs. Its second step fails
+        // and it must keep both names.
+        let d = tempfile::tempdir().unwrap();
+        let (a, big) = (d.path().join("a"), d.path().join("A"));
+        fs::write(&a, b"data").unwrap();
+        fs::hard_link(&a, &big).unwrap();
+        assert!(is_case_change(&a, &big));
+        let r = rename_no_replace(&a, &big);
+        assert!(matches!(r, Err(OpError::Exists(_))), "{r:?}");
+        assert_eq!(fs::read(&a).unwrap(), b"data");
+        assert_eq!(fs::read(&big).unwrap(), b"data");
+        assert!(temp_files(d.path()).is_empty());
+    }
+
+    #[test]
+    fn rename_never_replaces_a_different_entry() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, big) = (d.path().join("a"), d.path().join("b"), d.path().join("A"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        fs::write(&big, b"A").unwrap();
+        assert!(matches!(rename_no_replace(&a, &b), Err(OpError::Exists(_))));
+        assert!(matches!(
+            rename_no_replace(&a, &big),
+            Err(OpError::Exists(_))
+        ));
+        assert_eq!(fs::read(&a).unwrap(), b"a");
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        assert_eq!(fs::read(&big).unwrap(), b"A");
+    }
+
+    #[test]
+    fn case_rename_goes_through_a_temporary_name() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, big) = (d.path().join("a"), d.path().join("A"));
+        fs::write(&a, b"data").unwrap();
+        case_rename(&a, &big).unwrap();
+        assert_eq!(fs::read(&big).unwrap(), b"data");
+        assert!(!a.exists());
+        assert!(temp_files(d.path()).is_empty());
+    }
+
+    #[test]
+    fn fallback_rename_never_replaces() {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, c) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        let r = rename_fallback(&a, &b);
+        assert!(matches!(r, Err(OpError::Exists(_))), "{r:?}");
+        assert_eq!(fs::read(&a).unwrap(), b"a");
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        rename_fallback(&a, &c).unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read(&c).unwrap(), b"a");
+        let (x, y) = (d.path().join("x"), d.path().join("y"));
+        fs::create_dir(&x).unwrap();
+        fs::create_dir(&y).unwrap();
+        assert!(matches!(rename_fallback(&x, &y), Err(OpError::Exists(_))));
+        assert!(matches!(rename_fallback(&x, &b), Err(OpError::Exists(_))));
+        rename_fallback(&x, &d.path().join("z")).unwrap();
+        assert!(d.path().join("z").is_dir() && !x.exists());
+    }
+
+    #[test]
+    fn rename_without_renameat2_uses_the_fallback() {
+        struct Reset;
+        impl Drop for Reset {
+            fn drop(&mut self) {
+                NO_RENAMEAT2.with(|c| c.set(false));
+            }
+        }
+        NO_RENAMEAT2.with(|c| c.set(true));
+        let _reset = Reset;
+        let d = tempfile::tempdir().unwrap();
+        let (a, b, c) = (d.path().join("a"), d.path().join("b"), d.path().join("c"));
+        fs::write(&a, b"a").unwrap();
+        fs::write(&b, b"b").unwrap();
+        assert!(matches!(rename_no_replace(&a, &b), Err(OpError::Exists(_))));
+        assert_eq!(fs::read(&b).unwrap(), b"b");
+        rename_no_replace(&a, &c).unwrap();
+        assert!(!a.exists());
+        assert_eq!(fs::read(&c).unwrap(), b"a");
+        rename_no_replace(&c, &d.path().join("C")).unwrap();
+        assert_eq!(fs::read(d.path().join("C")).unwrap(), b"a");
+        assert!(temp_files(d.path()).is_empty());
+    }
+
+    #[test]
+    fn failed_removal_of_the_old_name_removes_the_new_name() {
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        let d = tempfile::tempdir().unwrap();
+        let (src_dir, dst_dir) = (d.path().join("s"), d.path().join("t"));
+        fs::create_dir(&src_dir).unwrap();
+        fs::create_dir(&dst_dir).unwrap();
+        let (from, to) = (src_dir.join("f"), dst_dir.join("f"));
+        fs::write(&from, b"data").unwrap();
+        let meta = fs::symlink_metadata(&from).unwrap();
+        fs::hard_link(&from, &to).unwrap();
+        fs::set_permissions(&src_dir, Permissions::from_mode(0o500)).unwrap();
+        let r = remove_old_name(&from, &to, &meta);
+        fs::set_permissions(&src_dir, Permissions::from_mode(0o700)).unwrap();
+        assert!(matches!(r, Err(OpError::Io { .. })), "{r:?}");
+        assert_eq!(fs::read(&from).unwrap(), b"data");
+        assert!(fs::symlink_metadata(&to).is_err());
     }
 
     #[test]
