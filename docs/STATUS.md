@@ -17,8 +17,22 @@
 | 5 | Complete |
 | 6 | Complete |
 | 7 | Complete |
-| 8 | Next |
+| 8 | In progress |
 | 9 to 11 | Not started |
+
+## Steps of milestone 8
+
+Read the section "Viewer" in `docs/PLAN.md` before each step.
+
+| Step | Content | State |
+|---|---|---|
+| 8.1 | `tuifile-view`: Markdown with `egui_commonmark`. Formatted JSON, TOML and YAML. Split `load.rs` into one module for each file type. Tests. | Next |
+| 8.2 | `tuifile-view`: PDF with `hayro`. `pdftoppm` when `hayro` cannot show a page. Keys for the next page and the previous page. | Not started |
+| 8.3 | `tuifile-view`: audio tags and cover art with `lofty`. Fonts with sample text and `ab_glyph`. | Not started |
+| 8.4 | `tuifile-view`: video thumbnails with `ffmpegthumbnailer`, metadata with `ffprobe`. A key plays the video with `mpv`. A message gives the name of a missing tool. | Not started |
+| 8.5 | `tuifile-core` and `tuifile-view`: previewers from the config. A pattern gives a command. The viewer shows the text or image output. A time limit stops the command. | Not started |
+| 8.6 | `tuifile-view`: large text files with `memmap2` and a line index. The search in a background thread. The EXIF orientation of images. | Not started |
+| UAT 08 | The user tests the look and feel of milestone 8. `docs/uat/08-viewer-2.md`. | Not started |
 
 ## Steps of milestone 7
 
