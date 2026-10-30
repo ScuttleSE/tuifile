@@ -10,6 +10,8 @@ mod images;
 mod list;
 pub mod pdf;
 mod text;
+pub mod tool;
+pub mod video;
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -26,6 +28,7 @@ pub use hex::hex_row;
 pub use images::{ImageDoc, decode_image};
 pub use list::ListRow;
 pub use text::{Span, TextDoc};
+pub use video::VideoDoc;
 
 use hex::hex_loaded;
 
@@ -80,6 +83,8 @@ pub enum Content {
     Image(ImageDoc),
     /// The tags and the cover of an audio file.
     Audio(AudioDoc),
+    /// The metadata and the thumbnail of a video file.
+    Video(VideoDoc),
     /// A list of names, for a directory or an archive.
     List {
         /// The lines above the list.
@@ -115,6 +120,8 @@ pub enum Kind {
     Pdf,
     /// An audio file.
     Audio,
+    /// A video file.
+    Video,
     /// A TrueType or OpenType font.
     Font,
     /// Text.
@@ -145,6 +152,9 @@ pub fn classify(head: &[u8], name: &OsStr) -> Kind {
     }
     if audio::is_audio(head, name) {
         return Kind::Audio;
+    }
+    if video::is_video(head, name) {
+        return Kind::Video;
     }
     if font::has_magic(head, name) {
         return Kind::Font;
@@ -250,10 +260,15 @@ pub async fn load(
     let mut bytes = Vec::new();
     let more = read_more(&mut reader, &mut bytes, HEAD, path, cancel).await?;
     let kind = classify(&bytes, name);
+    if kind == Kind::Video {
+        check(cancel)?;
+        return video::load(location, bytes, &mut reader, size, cancel).await;
+    }
     let limit = match kind {
         Kind::Raster(_) | Kind::Svg => MAX_IMAGE,
         Kind::Pdf => pdf::MAX_PDF,
         Kind::Audio => audio::MAX_AUDIO,
+        Kind::Video => 0,
         Kind::Font => font::MAX_FONT,
         Kind::Text => MAX_TEXT,
         Kind::Binary => MAX_HEX,

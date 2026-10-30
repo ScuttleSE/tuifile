@@ -190,7 +190,14 @@ pub fn show(
                 image_view(ui, doc, texture, view, p);
             }
         }
-        Content::Audio(doc) => audio_view(ui, doc, ready.texture.as_ref(), sc, p, generation),
+        Content::Audio(doc) => {
+            let cover = doc.cover.as_ref().zip(ready.texture.as_ref());
+            media_view(ui, "audio", &doc.info, cover, sc, p, generation);
+        }
+        Content::Video(doc) => {
+            let thumb = doc.thumb.as_ref().zip(ready.texture.as_ref());
+            media_view(ui, "video", &doc.info, thumb, sc, p, generation);
+        }
         Content::List { header, rows } => list_view(ui, header, rows, sc, p, generation),
     }
 }
@@ -455,17 +462,19 @@ fn list_view(
     );
 }
 
-fn audio_view(
+/// Show a picture and a list of keys and values. Audio files and video
+/// files use this view.
+fn media_view(
     ui: &mut egui::Ui,
-    doc: &load::AudioDoc,
-    texture: Option<&egui::TextureHandle>,
+    id: &'static str,
+    info: &[(String, String)],
+    cover: Option<(&ImageDoc, &egui::TextureHandle)>,
     sc: &mut Scroller,
     p: Palette,
     generation: u64,
 ) {
     const MARGIN: f32 = 12.0;
     let avail = ui.available_size();
-    let cover = doc.cover.as_ref().zip(texture);
     let layout = load::audio::layout(avail.x, avail.y, cover.is_some(), MARGIN);
     let (_, row_h) = metrics(ui, &FontId::monospace(FONT_SIZE));
     let draw_cover = |ui: &mut egui::Ui| {
@@ -484,18 +493,18 @@ fn audio_view(
         }
     };
     let list = |ui: &mut egui::Ui| {
-        egui::Grid::new("audio-grid")
+        egui::Grid::new((id, "grid"))
             .num_columns(2)
             .spacing([16.0, 4.0])
             .show(ui, |ui| {
-                for (key, value) in &doc.info {
+                for (key, value) in info {
                     ui.label(RichText::new(key).color(p.muted));
                     ui.label(value);
                     ui.end_row();
                 }
             });
     };
-    sc.run_free(ui, ("audio", generation), row_h, |ui| {
+    sc.run_free(ui, (id, generation), row_h, |ui| {
         egui::Frame::new().inner_margin(MARGIN).show(ui, |ui| {
             if layout.stacked {
                 ui.vertical(|ui| {
