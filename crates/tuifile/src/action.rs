@@ -1,0 +1,38 @@
+//! Actions that the keymap sends to the application.
+
+/// A command that the user can start with a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    /// Leave the program.
+    Quit,
+    /// Move the cursor one entry up.
+    CursorUp,
+    /// Move the cursor one entry down.
+    CursorDown,
+    /// Move the cursor one page up.
+    PageUp,
+    /// Move the cursor one page down.
+    PageDown,
+    /// Move the cursor to the first entry.
+    CursorHome,
+    /// Move the cursor to the last entry.
+    CursorEnd,
+    /// Open the entry under the cursor.
+    Open,
+    /// Go to the parent directory.
+    Parent,
+    /// Make the other panel the active panel.
+    SwitchPanel,
+    /// Show or hide the hidden entries.
+    ToggleHidden,
+    /// Sort the entries by name.
+    SortByName,
+    /// Sort the entries by extension.
+    SortByExtension,
+    /// Sort the entries by size.
+    SortBySize,
+    /// Sort the entries by modification time.
+    SortByTime,
+    /// Read the directory again.
+    Refresh,
+}

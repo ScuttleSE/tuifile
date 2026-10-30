@@ -8,6 +8,13 @@ repository.workspace = true
 
 [dependencies]
 tuifile-core.workspace = true
+ratatui = "0.29"
+crossterm = { version = "0.28", features = ["event-stream"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures = "0.3"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+anyhow = "1"
 
 [lints]
 workspace = true

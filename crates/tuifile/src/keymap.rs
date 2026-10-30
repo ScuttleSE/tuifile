@@ -1,0 +1,175 @@
+//! The keymap: it converts key events to actions.
+
+use std::collections::HashMap;
+
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+
+use crate::action::Action;
+
+/// A key and its modifiers, in a normalized form.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct KeyChord {
+    /// The key.
+    pub code: KeyCode,
+    /// The modifier keys that the user holds.
+    pub modifiers: KeyModifiers,
+}
+
+impl KeyChord {
+    /// Make a normalized chord.
+    ///
+    /// Shift is removed for character keys. `BackTab` becomes `Tab`
+    /// with Shift. Letters become lower case. Only Shift, Control and
+    /// Alt stay in the modifiers.
+    pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
+        let mut modifiers =
+            modifiers & (KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let code = match code {
+            KeyCode::BackTab => {
+                modifiers |= KeyModifiers::SHIFT;
+                KeyCode::Tab
+            }
+            KeyCode::Char(c) => {
+                modifiers.remove(KeyModifiers::SHIFT);
+                KeyCode::Char(c.to_ascii_lowercase())
+            }
+            other => other,
+        };
+        Self { code, modifiers }
+    }
+}
+
+impl From<&KeyEvent> for KeyChord {
+    fn from(e: &KeyEvent) -> Self {
+        Self::new(e.code, e.modifiers)
+    }
+}
+
+/// A map from key chords to actions.
+#[derive(Debug, Clone, Default)]
+pub struct Keymap {
+    map: HashMap<KeyChord, Action>,
+}
+
+#[allow(dead_code)] // The config step uses `bind`.
+impl Keymap {
+    /// Make the default keymap. It uses the keys of Double Commander.
+    pub fn double_commander() -> Self {
+        let none = KeyModifiers::NONE;
+        let ctrl = KeyModifiers::CONTROL;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Up, none, Action::CursorUp),
+            (KeyCode::Down, none, Action::CursorDown),
+            (KeyCode::PageUp, none, Action::PageUp),
+            (KeyCode::PageDown, none, Action::PageDown),
+            (KeyCode::Home, none, Action::CursorHome),
+            (KeyCode::End, none, Action::CursorEnd),
+            (KeyCode::Enter, none, Action::Open),
+            (KeyCode::Backspace, none, Action::Parent),
+            (KeyCode::Tab, none, Action::SwitchPanel),
+            (KeyCode::Tab, KeyModifiers::SHIFT, Action::SwitchPanel),
+            (KeyCode::Char('h'), ctrl, Action::ToggleHidden),
+            (KeyCode::F(10), none, Action::Quit),
+            (KeyCode::Char('q'), ctrl, Action::Quit),
+            (KeyCode::F(3), ctrl, Action::SortByName),
+            (KeyCode::F(4), ctrl, Action::SortByExtension),
+            (KeyCode::F(5), ctrl, Action::SortByTime),
+            (KeyCode::F(6), ctrl, Action::SortBySize),
+            (KeyCode::Char('r'), ctrl, Action::Refresh),
+        ];
+        for (code, modifiers, action) in table {
+            k.bind(KeyChord::new(code, modifiers), action);
+        }
+        k
+    }
+
+    /// Bind a chord to an action. An older binding is replaced.
+    pub fn bind(&mut self, chord: KeyChord, action: Action) {
+        self.map.insert(chord, action);
+    }
+
+    /// Find the action for a key event. Release events give `None`.
+    pub fn action(&self, event: &KeyEvent) -> Option<Action> {
+        if event.kind == KeyEventKind::Release {
+            return None;
+        }
+        self.map.get(&KeyChord::from(event)).copied()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(code: KeyCode, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(code, m)
+    }
+
+    #[test]
+    fn basic_keys() {
+        let k = Keymap::double_commander();
+        assert_eq!(
+            k.action(&key(KeyCode::Up, KeyModifiers::NONE)),
+            Some(Action::CursorUp)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Enter, KeyModifiers::NONE)),
+            Some(Action::Open)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Backspace, KeyModifiers::NONE)),
+            Some(Action::Parent)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::F(10), KeyModifiers::NONE)),
+            Some(Action::Quit)
+        );
+    }
+
+    #[test]
+    fn ctrl_keys() {
+        let k = Keymap::double_commander();
+        assert_eq!(
+            k.action(&key(KeyCode::Char('h'), KeyModifiers::CONTROL)),
+            Some(Action::ToggleHidden)
+        );
+        assert_eq!(
+            k.action(&key(
+                KeyCode::Char('H'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
+            Some(Action::ToggleHidden)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::F(6), KeyModifiers::CONTROL)),
+            Some(Action::SortBySize)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::F(5), KeyModifiers::CONTROL)),
+            Some(Action::SortByTime)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::Char('q'), KeyModifiers::CONTROL)),
+            Some(Action::Quit)
+        );
+    }
+
+    #[test]
+    fn backtab_switches_panel() {
+        let k = Keymap::double_commander();
+        assert_eq!(
+            k.action(&key(KeyCode::BackTab, KeyModifiers::SHIFT)),
+            Some(Action::SwitchPanel)
+        );
+    }
+
+    #[test]
+    fn release_and_unknown_are_ignored() {
+        let k = Keymap::double_commander();
+        let mut e = key(KeyCode::Up, KeyModifiers::NONE);
+        e.kind = KeyEventKind::Release;
+        assert_eq!(k.action(&e), None);
+        assert_eq!(k.action(&key(KeyCode::Char('x'), KeyModifiers::NONE)), None);
+    }
+}
