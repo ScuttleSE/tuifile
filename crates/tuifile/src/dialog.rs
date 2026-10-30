@@ -27,6 +27,14 @@ impl Button {
 
 /// The buttons of a dialog that asks for a confirmation.
 pub const OK_CANCEL: [Button; 2] = [Button::new("OK", 'o'), Button::new("Cancel", 'c')];
+/// The buttons of the copy and move dialog.
+pub const TRANSFER_BUTTONS: [Button; 3] = [
+    Button::new("OK", 'o'),
+    Button::new("OK and check", 'k'),
+    Button::new("Cancel", 'c'),
+];
+/// The buttons of the permanent delete. "Cancel" is first and is the default.
+pub const DELETE_BUTTONS: [Button; 2] = [Button::new("Cancel", 'c'), Button::new("Delete", 'd')];
 /// The buttons of the error question.
 pub const ERROR_BUTTONS: [Button; 4] = [
     Button::new("Retry", 'r'),

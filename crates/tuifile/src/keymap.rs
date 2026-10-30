@@ -56,6 +56,7 @@ impl Keymap {
     pub fn double_commander() -> Self {
         let none = KeyModifiers::NONE;
         let ctrl = KeyModifiers::CONTROL;
+        let shift = KeyModifiers::SHIFT;
         let mut k = Self::default();
         let table = [
             (KeyCode::Up, none, Action::CursorUp),
@@ -67,7 +68,7 @@ impl Keymap {
             (KeyCode::Enter, none, Action::Open),
             (KeyCode::Backspace, none, Action::Parent),
             (KeyCode::Tab, none, Action::SwitchPanel),
-            (KeyCode::Tab, KeyModifiers::SHIFT, Action::SwitchPanel),
+            (KeyCode::Tab, shift, Action::SwitchPanel),
             (KeyCode::Char('h'), ctrl, Action::ToggleHidden),
             (KeyCode::F(10), none, Action::Quit),
             (KeyCode::Char('q'), ctrl, Action::Quit),
@@ -80,6 +81,15 @@ impl Keymap {
             (KeyCode::Char(' '), none, Action::ToggleMark),
             (KeyCode::Char('*'), none, Action::InvertMarks),
             (KeyCode::Char('a'), ctrl, Action::MarkAll),
+            (KeyCode::F(5), none, Action::Copy),
+            (KeyCode::F(6), none, Action::Move),
+            (KeyCode::F(6), shift, Action::Rename),
+            (KeyCode::F(2), none, Action::Rename),
+            (KeyCode::F(7), none, Action::MakeDir),
+            (KeyCode::F(8), none, Action::Trash),
+            (KeyCode::Delete, none, Action::Trash),
+            (KeyCode::F(8), shift, Action::Delete),
+            (KeyCode::Delete, shift, Action::Delete),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -220,6 +230,19 @@ mod tests {
             k.action(&key(KeyCode::Char('a'), KeyModifiers::CONTROL)),
             Some(Action::MarkAll)
         );
+    }
+
+    #[test]
+    fn file_operation_keys() {
+        let k = Keymap::double_commander();
+        let none = KeyModifiers::NONE;
+        let shift = KeyModifiers::SHIFT;
+        assert_eq!(k.action(&key(KeyCode::F(5), none)), Some(Action::Copy));
+        assert_eq!(k.action(&key(KeyCode::F(6), none)), Some(Action::Move));
+        assert_eq!(k.action(&key(KeyCode::F(6), shift)), Some(Action::Rename));
+        assert_eq!(k.action(&key(KeyCode::F(7), none)), Some(Action::MakeDir));
+        assert_eq!(k.action(&key(KeyCode::F(8), none)), Some(Action::Trash));
+        assert_eq!(k.action(&key(KeyCode::F(8), shift)), Some(Action::Delete));
     }
 
     #[test]

@@ -43,6 +43,18 @@ pub enum Action {
     InvertMarks,
     /// Set the mark of all visible entries.
     MarkAll,
+    /// Copy the marked entries or the cursor entry to the other panel.
+    Copy,
+    /// Move the marked entries or the cursor entry to the other panel.
+    Move,
+    /// Rename the cursor entry.
+    Rename,
+    /// Make a directory.
+    MakeDir,
+    /// Move the marked entries or the cursor entry to the trash.
+    Trash,
+    /// Delete the marked entries or the cursor entry permanently.
+    Delete,
     /// An action in the open dialog.
     Dialog(DialogAction),
 }

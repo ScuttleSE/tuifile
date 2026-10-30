@@ -10,14 +10,14 @@ use futures::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend};
 use std::{io, pin::Pin};
 use tokio::sync::mpsc;
-use tuifile_core::ops::{ConflictChoice, ErrorChoice, Report};
+use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, Report};
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, VfsError};
 
 use crate::{
     action::Action,
     dialog::{
-        CONFLICT_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, Outcome, PROGRESS_BUTTONS, Purpose,
-        Tone,
+        CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, Outcome,
+        PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, Tone,
     },
     keymap::Keymap,
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
@@ -380,6 +380,12 @@ impl App {
             Action::ToggleMark => self.panels[id].tab_mut().toggle_mark_cursor(),
             Action::InvertMarks => self.panels[id].tab_mut().invert_marks(),
             Action::MarkAll => self.panels[id].tab_mut().mark_all(true),
+            Action::Copy => self.open_transfer(Mode::Copy),
+            Action::Move => self.open_transfer(Mode::Move),
+            Action::Rename => self.open_rename(),
+            Action::MakeDir => self.open_make_dir(),
+            Action::Trash => self.open_remove(false),
+            Action::Delete => self.open_remove(true),
             Action::Dialog(_) => {}
         }
         self.dispatch_sorts();
@@ -607,20 +613,169 @@ impl App {
         }
     }
 
-    /// Do the work of a dialog that starts a command. Later steps add the commands.
-    fn finish_command_dialog(&mut self, purpose: Purpose, button: Option<usize>, _text: &str) {
-        if button != Some(0) {
+    /// The paths of the marked entries, or of the cursor entry.
+    fn target_paths(&self) -> Vec<PathBuf> {
+        let tab = self.panels[self.active].tab();
+        let dir = &tab.location().path;
+        tab.target_entries()
+            .iter()
+            .map(|e| dir.join(e.name()))
+            .collect()
+    }
+
+    /// A short text for a list of entries: the name of one entry, or a count.
+    fn describe(paths: &[PathBuf]) -> String {
+        match paths {
+            [one] => format!(
+                "\"{}\"",
+                one.file_name()
+                    .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+            ),
+            many => format!("{} entries", many.len()),
+        }
+    }
+
+    fn open_transfer(&mut self, mode: Mode) {
+        let sources = self.target_paths();
+        if sources.is_empty() {
             return;
         }
-        let spec = match purpose {
-            Purpose::Delete { paths } => JobSpec::Delete { paths },
-            Purpose::Trash { paths } => JobSpec::Trash { paths },
+        let (title, verb) = match mode {
+            Mode::Copy => ("Copy", "Copy"),
+            Mode::Move => ("Move", "Move"),
+        };
+        let dest = self.panels[1 - self.active].tab().location().path.clone();
+        let mut d = Dialog::input(
+            title,
+            format!("{verb} {} to:", Self::describe(&sources)),
+            dest.to_string_lossy(),
+            Purpose::Transfer { mode, sources },
+        );
+        d.buttons = TRANSFER_BUTTONS.to_vec();
+        self.open_dialog(d);
+    }
+
+    fn open_rename(&mut self) {
+        let tab = self.panels[self.active].tab();
+        let Some(e) = tab.cursor_entry() else {
+            return;
+        };
+        let from = tab.location().path.join(e.name());
+        let name = e.name().to_string_lossy().into_owned();
+        let mut d = Dialog::input(
+            "Rename",
+            format!("New name for \"{name}\":"),
+            name,
+            Purpose::Rename { from },
+        );
+        if let Some(i) = &mut d.input {
+            i.cursor_before_extension();
+        }
+        self.open_dialog(d);
+    }
+
+    fn open_make_dir(&mut self) {
+        let dir = self.panels[self.active].tab().location().path.clone();
+        self.open_dialog(Dialog::input(
+            "Make directory",
+            "Name of the new directory:",
+            "",
+            Purpose::MakeDir { dir },
+        ));
+    }
+
+    fn open_remove(&mut self, permanent: bool) {
+        let paths = self.target_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let what = Self::describe(&paths);
+        let d = if permanent {
+            Dialog::confirm(
+                "Delete",
+                vec![
+                    format!("Delete {what} permanently?"),
+                    "You cannot restore the entries.".to_string(),
+                ],
+                &DELETE_BUTTONS,
+                Tone::Danger,
+                Purpose::Delete { paths },
+            )
+        } else {
+            Dialog::confirm(
+                "Trash",
+                vec![format!("Move {what} to the trash?")],
+                &crate::dialog::OK_CANCEL,
+                Tone::Warn,
+                Purpose::Trash { paths },
+            )
+        };
+        self.open_dialog(d);
+    }
+
+    /// Check a name from an input dialog. Show an error in the status bar
+    /// when the name is not valid.
+    fn valid_name(&mut self, name: &str) -> bool {
+        let problem = if name.is_empty() {
+            Some("The name is empty")
+        } else if name.contains('/') {
+            Some("The name must not contain \"/\"")
+        } else if name == "." || name == ".." {
+            Some("The name is not valid")
+        } else {
+            None
+        };
+        if let Some(p) = problem {
+            self.status_message = Some((p.to_string(), Severity::Error));
+        }
+        problem.is_none()
+    }
+
+    /// Do the work of a dialog that starts a command.
+    fn finish_command_dialog(&mut self, purpose: Purpose, button: Option<usize>, text: &str) {
+        let active_dir = self.panels[self.active].tab().location().path.clone();
+        let (spec, select) = match (purpose, button) {
+            (Purpose::Transfer { mode, sources }, Some(b @ (0 | 1))) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return;
+                }
+                let dest = active_dir.join(text);
+                let spec = JobSpec::Transfer {
+                    mode,
+                    sources,
+                    dest,
+                    check_content: b == 1,
+                };
+                (spec, None)
+            }
+            (Purpose::Delete { paths }, Some(1)) => (JobSpec::Delete { paths }, None),
+            (Purpose::Trash { paths }, Some(0)) => (JobSpec::Trash { paths }, None),
+            (Purpose::MakeDir { dir }, Some(0)) => {
+                if !self.valid_name(text) {
+                    return;
+                }
+                let spec = JobSpec::MakeDir {
+                    path: dir.join(text),
+                };
+                (spec, Some(OsString::from(text)))
+            }
+            (Purpose::Rename { from }, Some(0)) => {
+                if !self.valid_name(text) {
+                    return;
+                }
+                let to = from.with_file_name(text);
+                if to == from {
+                    return;
+                }
+                (JobSpec::Rename { from, to }, Some(OsString::from(text)))
+            }
             _ => return,
         };
         self.push_job(Job {
             spec,
             source_panel: Some(self.active),
-            select: None,
+            select,
         });
     }
 
@@ -771,6 +926,87 @@ mod tests {
             let ev = rx.recv().await.expect("channel open");
             app.handle_app_event(ev);
         }
+    }
+
+    fn type_text(app: &mut App, s: &str) {
+        for c in s.chars() {
+            app.handle_input(key(crossterm::event::KeyCode::Char(c)));
+        }
+    }
+
+    fn put_cursor_on(app: &mut App, name: &str) {
+        let tab = app.panels[app.active].tab_mut();
+        tab.cursor_home();
+        while tab.cursor_entry().is_none_or(|e| e.name() != name) {
+            let before = tab.cursor();
+            tab.move_cursor(1);
+            assert_ne!(before, tab.cursor(), "{name} not found");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn file_commands_through_keys() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        std::fs::create_dir(d.join("t")).expect("mkdir");
+        std::fs::write(d.join("a.txt"), b"a").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+
+        // F7 makes a directory and puts the cursor on it.
+        app.handle_input(key(KeyCode::F(7)));
+        type_text(&mut app, "new");
+        app.handle_input(key(KeyCode::Enter));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert!(d.join("new").is_dir());
+        assert_eq!(
+            app.panels[0].tab().cursor_entry().map(|e| e.name()),
+            Some("new".as_ref())
+        );
+
+        // F5 copies to the path in the input line.
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(key(KeyCode::F(5)));
+        assert_eq!(app.dialogs[0].text(), d.to_string_lossy());
+        type_text(&mut app, "/t");
+        app.handle_input(key(KeyCode::Enter));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert_eq!(std::fs::read(d.join("t/a.txt")).expect("copy"), b"a");
+
+        // Shift+F6 renames. The cursor is before the extension.
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::F(6),
+            KeyModifiers::SHIFT,
+        )));
+        type_text(&mut app, "2");
+        app.handle_input(key(KeyCode::Enter));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert!(d.join("a2.txt").exists());
+
+        // Shift+F8: Enter selects "Cancel". The letter d deletes.
+        put_cursor_on(&mut app, "a2.txt");
+        let shift_f8 = Input::Key(KeyEvent::new(KeyCode::F(8), KeyModifiers::SHIFT));
+        app.handle_input(shift_f8);
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.jobs.is_idle());
+        assert!(d.join("a2.txt").exists());
+        app.handle_input(shift_f8);
+        app.handle_input(key(KeyCode::Char('d')));
+        run_jobs(&mut app, &mut rx).await;
+        assert!(!d.join("a2.txt").exists());
+
+        // A name with "/" is refused.
+        app.handle_input(key(KeyCode::F(7)));
+        type_text(&mut app, "x/y");
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.jobs.is_idle());
+        assert!(matches!(&app.status_message, Some((_, Severity::Error))));
     }
 
     #[tokio::test(flavor = "multi_thread")]

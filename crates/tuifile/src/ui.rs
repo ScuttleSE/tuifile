@@ -305,13 +305,13 @@ fn buttons_line(d: &Dialog, width: usize, t: &Theme) -> Line<'static> {
 /// The labels of the function key bar and the state of each action.
 const FUNCTION_KEYS: [(&str, bool); 10] = [
     ("Help", false),
-    ("Rename", false),
+    ("Rename", true),
     ("View", false),
     ("Edit", false),
-    ("Copy", false),
-    ("Move", false),
-    ("MkDir", false),
-    ("Delete", false),
+    ("Copy", true),
+    ("Move", true),
+    ("MkDir", true),
+    ("Trash", true),
     ("Term", false),
     ("Exit", true),
 ];
