@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 1: the TUI skeleton |
 | Commit | `0f91d16` |
-| Result | Changes necessary |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -84,14 +84,14 @@ remove the border.
 
 | No. | Do this | Expected result | Result |
 |---|---|---|---|
-| R1 | Start the program without a path. | The program shows its own window without a terminal. The panels show the directories of the last session. | |
-| R2 | Look at the function key bar. | The bar has no background. The numbers are green. The labels are easy to read. | |
-| R3 | Look at `link-dangling` and `loop-a`. | The names show in red. | |
-| R4 | Open `noaccess-dir`. | The panel stays in the current directory. The status bar shows the error in red. The next key removes the message. | |
-| R5 | Push Ctrl+F6, then Ctrl+F3. | The sort changes to size, then to name. | |
-| R6 | Make the window as small as possible. Then make it large again. | A small window shows "Terminal too small". The layout comes back without errors. | |
-| R7 | Close the window with the close button of the compositor. | The program stops. The next start opens the same directories. | |
-| R8 | Run `target/release/tuifile --terminal` in a terminal. | The program operates in the terminal as in the first round. | |
+| R1 | Start the program without a path. | The program shows its own window without a terminal. The panels show the directories of the last session. | OK |
+| R2 | Look at the function key bar. | The bar has no background. The numbers are green. The labels are easy to read. | OK |
+| R3 | Look at `link-dangling` and `loop-a`. | The names show in red. | OK |
+| R4 | Open `noaccess-dir`. | The panel stays in the current directory. The status bar shows the error in red. The next key removes the message. | OK |
+| R5 | Push Ctrl+F6, then Ctrl+F3. | The sort changes to size, then to name. | OK |
+| R6 | Make the window as small as possible. Then make it large again. | A small window shows "Terminal too small". The layout comes back without errors. | OK |
+| R7 | Close the window with the close button of the compositor. | The program stops. The next start opens the same directories. | OK |
+| R8 | Run `target/release/tuifile --terminal` in a terminal. | The program operates in the terminal as in the first round. | OK |
 
 ## Changes from this UAT
 
@@ -103,3 +103,4 @@ remove the border.
 | 4 | Show a message when the terminal is too small. The program must not stop at any size. | |
 | 5 | Open the last directories of the two panels again when the start has no path. | |
 | 6 | Show the TUI in a Wayland window. Get the keys directly from the window. This fixes Ctrl+F3. | `82cbfda`, `9e294e1`, `3a9ce6b` |
+| 7 | In an SSH session, use terminal mode. | `e75b187` |
