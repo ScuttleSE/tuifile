@@ -320,6 +320,29 @@ impl Tab {
         }
     }
 
+    /// Remove all marks. Then mark the entries in `indices`, but only the
+    /// entries that show. The numbers are indices in [`Tab::all_entries`].
+    /// Return the number of marks that the tab set.
+    pub fn replace_marks(&mut self, indices: &[usize]) -> usize {
+        self.marks.fill(false);
+        self.marked_stats = Stats::default();
+        let mut want = vec![false; self.entries.len()];
+        for &i in indices {
+            if let Some(w) = want.get_mut(i) {
+                *w = true;
+            }
+        }
+        let mut n = 0;
+        for k in 0..self.view.len() {
+            let i = self.view[k] as usize;
+            if want[i] {
+                self.set_mark(i, true);
+                n += 1;
+            }
+        }
+        n
+    }
+
     fn set_mark(&mut self, i: usize, on: bool) {
         if self.marks[i] == on {
             return;
@@ -372,6 +395,23 @@ impl Tab {
     /// True while a sort job runs or waits to start.
     pub fn is_sorting(&self) -> bool {
         self.sort_in_flight || self.job.is_some()
+    }
+
+    /// The number of the last read. A compare uses it to find out that the
+    /// directory did not change.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    /// True when the read and the sort are complete and all entries are in
+    /// the list.
+    pub fn is_settled(&self) -> bool {
+        !self.loading && !self.is_sorting() && self.pending.is_empty() && self.error.is_none()
+    }
+
+    /// A shared copy of the entries. The copy does not copy the entries.
+    pub fn entries_shared(&self) -> Arc<Vec<Entry>> {
+        Arc::clone(&self.entries)
     }
 
     /// The text of the last read error, if any.
@@ -1611,6 +1651,33 @@ mod tests {
         assert_eq!(t.fail_load(g, "denied".into()), LoadFail::Kept);
         assert_eq!(t.filter(), "g");
         assert_eq!(names(&t), ["..", "g"]);
+    }
+
+    #[test]
+    fn replace_marks_removes_old_marks_and_skips_hidden_rows() {
+        let mut t = tab_at(
+            "/x",
+            vec![file("a.txt", 1), file("b.txt", 2), file("c.md", 4)],
+        );
+        t.mark_all(true);
+        assert_eq!(t.marked_stats().count(), 3);
+        type_filter(&mut t, "txt");
+        t.keep_filter();
+        // The indices are the indices in `all_entries`.
+        let c = t.all_entries().iter().position(|e| e.name() == "c.md");
+        let b = t.all_entries().iter().position(|e| e.name() == "b.txt");
+        let set = t.replace_marks(&[c.unwrap(), b.unwrap(), 99]);
+        assert_eq!(set, 1);
+        assert_eq!(t.marked_stats().count(), 1);
+        t.clear_filter();
+        let names: Vec<_> = t
+            .marked_entries()
+            .iter()
+            .map(|e| e.name().to_owned())
+            .collect();
+        assert_eq!(names, ["b.txt"]);
+        assert_eq!(t.replace_marks(&[]), 0);
+        assert_eq!(t.marked_stats().count(), 0);
     }
 
     #[test]
