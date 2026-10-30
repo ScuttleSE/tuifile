@@ -1,6 +1,6 @@
 //! The index of an archive: the members, the directories and the source.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::ffi::OsString;
 use std::fs::File;
@@ -142,15 +142,40 @@ pub(crate) struct Index {
 }
 
 /// Collects members while a reader scans an archive.
-#[derive(Default)]
 pub(crate) struct Builder {
     members: BTreeMap<PathBuf, Member>,
+    path_bytes: usize,
+    limit: usize,
 }
+
+impl Default for Builder {
+    fn default() -> Self {
+        Builder {
+            members: BTreeMap::new(),
+            path_bytes: 0,
+            limit: MAX_MEMBERS,
+        }
+    }
+}
+
+/// The maximum number of members that an index holds. A larger archive is an error.
+pub(crate) const MAX_MEMBERS: usize = 1_000_000;
+
+/// The maximum total length of all paths in an index, in bytes. Each
+/// parent directory of a member counts as a path.
+pub(crate) const MAX_PATH_BYTES: usize = 128 * 1024 * 1024;
+
+/// The maximum length of the name of a member, in bytes.
+pub(crate) const MAX_NAME: usize = 4096;
 
 /// Make a safe absolute path from the name of a member.
 ///
-/// Return `None` when the name has a `..` component or no name.
+/// Return `None` when the name has a `..` component, a NUL byte, no name
+/// or more than [`MAX_NAME`] bytes.
 pub(crate) fn normalize(name: &[u8]) -> Option<PathBuf> {
+    if name.len() > MAX_NAME || name.contains(&0) {
+        return None;
+    }
     let mut out = PathBuf::from("/");
     let mut any = false;
     for part in name.split(|&c| c == b'/') {
@@ -202,8 +227,14 @@ fn type_bits(kind: EntryKind) -> u32 {
 
 impl Builder {
     /// Add a member. A later member with the same path replaces the earlier one.
-    pub(crate) fn add(&mut self, path: PathBuf, info: Info, loc: Loc) {
-        self.add_parents(&path);
+    ///
+    /// Return an error when the archive has more than [`MAX_MEMBERS`] members.
+    pub(crate) fn add(&mut self, path: PathBuf, info: Info, loc: Loc) -> Result<(), String> {
+        if self.members.len() >= self.limit {
+            return Err(format!("the archive has more than {} members", self.limit));
+        }
+        self.add_parents(&path)?;
+        self.count(&path)?;
         let name = path.file_name().unwrap_or(path.as_os_str()).to_os_string();
         let mode = type_bits(info.kind) | (info.perm & 0o7777);
         let entry = Entry::new(
@@ -220,14 +251,24 @@ impl Builder {
             false,
         );
         self.members.insert(path, Member { entry, loc });
+        Ok(())
     }
 
-    fn add_parents(&mut self, path: &Path) {
+    fn count(&mut self, path: &Path) -> Result<(), String> {
+        self.path_bytes += path.as_os_str().len();
+        if self.path_bytes > MAX_PATH_BYTES {
+            return Err("the names in the archive use too much memory".to_string());
+        }
+        Ok(())
+    }
+
+    fn add_parents(&mut self, path: &Path) -> Result<(), String> {
         let mut cur = path.parent();
         while let Some(p) = cur {
             if p == Path::new("/") || self.members.contains_key(p) {
                 break;
             }
+            self.count(p)?;
             let name = p.file_name().unwrap_or(p.as_os_str()).to_os_string();
             let entry = Entry::new(
                 name.into_boxed_os_str(),
@@ -246,14 +287,31 @@ impl Builder {
             );
             cur = p.parent();
         }
+        Ok(())
     }
 
     pub(crate) fn finish(
-        self,
+        mut self,
         format: Format,
         source: Source,
         sevenz: Option<sevenz_rust2::Archive>,
     ) -> Index {
+        // A member below a link or a file is not reachable. Remove it.
+        // The map is sorted, so a parent comes before its children.
+        let mut blocked: HashSet<PathBuf> = HashSet::new();
+        let mut hidden = Vec::new();
+        for (path, m) in &self.members {
+            let parent_blocked = path.parent().is_some_and(|p| blocked.contains(p));
+            if parent_blocked {
+                hidden.push(path.clone());
+            }
+            if parent_blocked || m.entry.kind() != EntryKind::Dir {
+                blocked.insert(path.clone());
+            }
+        }
+        for p in hidden {
+            self.members.remove(&p);
+        }
         let mut dirs: HashMap<PathBuf, Vec<Entry>> = HashMap::new();
         dirs.insert(PathBuf::from("/"), Vec::new());
         let mut members = HashMap::with_capacity(self.members.len());
@@ -304,4 +362,118 @@ pub(crate) fn clean_query(path: &Path) -> PathBuf {
         }
     }
     out
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    fn info(kind: EntryKind) -> Info {
+        Info {
+            kind,
+            size: 0,
+            mtime: 0,
+            perm: 0o644,
+            link: None,
+        }
+    }
+
+    #[test]
+    fn normalize_table() {
+        let table: &[(&[u8], Option<&str>)] = &[
+            (b"a/b", Some("/a/b")),
+            (b"/abs/x", Some("/abs/x")),
+            (b"//abs//x/", Some("/abs/x")),
+            (b"./a/./b", Some("/a/b")),
+            (b"a/../b", None),
+            (b"../x", None),
+            (b"a/..", None),
+            (b"..", None),
+            (b"/..", None),
+            (b"", None),
+            (b"/", None),
+            (b".", None),
+            (b"./", None),
+            (b"a\0b", None),
+            (b"\0", None),
+            (b"..\\..\\x", Some("/..\\..\\x")),
+            (b"a/...", Some("/a/...")),
+        ];
+        for (name, want) in table {
+            let got = normalize(name);
+            assert_eq!(got, want.map(PathBuf::from), "{name:?}");
+        }
+        assert!(normalize(b"\xff\xfe/x").is_some());
+        assert!(normalize(&vec![b'a'; MAX_NAME]).is_some());
+        assert_eq!(normalize(&vec![b'a'; MAX_NAME + 1]), None);
+    }
+
+    #[test]
+    fn member_limit_is_an_error() {
+        let mut b = Builder {
+            limit: 5,
+            ..Builder::default()
+        };
+        let mut result = Ok(());
+        for i in 0..10 {
+            result = b.add(
+                PathBuf::from(format!("/f{i}")),
+                info(EntryKind::File),
+                Loc::None,
+            );
+            if result.is_err() {
+                break;
+            }
+        }
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn path_budget_stops_deep_names() {
+        let mut b = Builder::default();
+        let mut result = Ok(());
+        for i in 0..200_000 {
+            let name = format!("/{i}/{}", "d/".repeat(1000));
+            result = b.add(PathBuf::from(name), info(EntryKind::File), Loc::None);
+            if result.is_err() {
+                break;
+            }
+        }
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn members_below_a_link_or_file_are_removed() {
+        let mut b = Builder::default();
+        let mut add = |p: &str, k| b.add(PathBuf::from(p), info(k), Loc::None).unwrap();
+        add("/link", EntryKind::Symlink);
+        add("/link/a/b", EntryKind::File);
+        add("/late/x/y", EntryKind::File);
+        add("/late", EntryKind::Symlink);
+        add("/f", EntryKind::File);
+        add("/f/g", EntryKind::File);
+        add("/d/ok", EntryKind::File);
+        let src = Source::new(File::open("/dev/null").unwrap(), OsStr::new("x"));
+        let i = b.finish(Format::Tar, src, None);
+        let mut keys: Vec<_> = i.members.keys().map(|p| p.display().to_string()).collect();
+        keys.sort();
+        assert_eq!(keys, ["/d", "/d/ok", "/f", "/late", "/link"]);
+        assert!(!i.dirs.contains_key(Path::new("/link")));
+    }
+
+    #[test]
+    fn lookups_use_the_full_path() {
+        let mut b = Builder::default();
+        for p in ["/a/x", "/b/x", "/x"] {
+            b.add(PathBuf::from(p), info(EntryKind::File), Loc::None)
+                .unwrap();
+        }
+        let src = Source::new(File::open("/dev/null").unwrap(), OsStr::new("x"));
+        let i = b.finish(Format::Tar, src, None);
+        assert_eq!(i.members.len(), 5);
+        assert_eq!(i.dirs[Path::new("/")].len(), 3);
+        assert_eq!(i.dirs[Path::new("/a")].len(), 1);
+        assert!(!i.members.contains_key(Path::new("/c/x")));
+    }
 }

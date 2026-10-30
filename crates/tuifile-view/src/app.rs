@@ -231,7 +231,9 @@ impl ViewerApp {
                     .enable_all()
                     .build()
                 {
-                    Ok(rt) => rt.block_on(load::load(&location, options, &cancel)),
+                    Ok(rt) => {
+                        load::guard_load(|| rt.block_on(load::load(&location, options, &cancel)))
+                    }
                     Err(e) => Err(LoadError::Failed(e.to_string())),
                 };
                 let _ = tx.send((generation, result));

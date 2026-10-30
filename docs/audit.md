@@ -30,9 +30,9 @@ checks. The step column gives the step that does the check.
 | A2 | MC CVE-2000-1109, CVE-2004-1175, CVE-2012-4463 | A name with shell characters runs a command. | `tuifile/src/external.rs`, the associations, the previewers in `tuifile-view/src/load/tool.rs`. | Give each name as one argument. Do not put a name in a shell command. Test names with `;`, `$()`, quotes, a newline and a leading `-`. | 11.3 | Fixed |
 | A3 | MC CVE-2004-0231, DC #2022 | A temporary file has a name that other users can know. | The extract to a temporary directory, the viewer, the pack job. | Make each temporary directory with a random name and mode 0700. Open each temporary file with `O_EXCL`. | 11.3 | Fixed |
 | A4 | General | Other users can connect to the IPC socket. | `tuifile-core/src/ipc.rs`, `tuifile/src/view_link.rs`. | Put the socket in a directory with mode 0700, or set mode 0600 on the socket. | 11.3 | Fixed |
-| A5 | MC extfs, DC Mantis 475 | An archive entry writes outside the target directory with `..`, an absolute path or a symbolic link. | `tuifile-core/src/archive/`, `ops/extract.rs`. | Refuse each entry that goes outside the target. Do not follow a link from the archive during the extract. | 11.4 | Open |
-| A6 | MC CVE-2003-1023, CVE-2004-0226, CVE-2004-0232, CVE-2004-1004, CVE-2004-1005, CVE-2004-1009, CVE-2004-1090 to CVE-2004-1176, CVE-2005-0763 | A bad archive causes a crash, an infinite loop or a large use of memory. | The archive readers and the parsers of `7z` and `bsdtar` output. | Return an error for bad input. Limit the depth of links and the size of the index. Test with bad archives. | 11.4 | Open |
-| A7 | DC Mantis 1987 | An operation in an archive changes all entries with the same base name. | The archive index. | Find entries by the full path only. | 11.4 | Open |
+| A5 | MC extfs, DC Mantis 475 | An archive entry writes outside the target directory with `..`, an absolute path or a symbolic link. | `tuifile-core/src/archive/`, `ops/extract.rs`. | Refuse each entry that goes outside the target. Do not follow a link from the archive during the extract. | 11.4 | Fixed |
+| A6 | MC CVE-2003-1023, CVE-2004-0226, CVE-2004-0232, CVE-2004-1004, CVE-2004-1005, CVE-2004-1009, CVE-2004-1090 to CVE-2004-1176, CVE-2005-0763 | A bad archive causes a crash, an infinite loop or a large use of memory. | The archive readers and the parsers of `7z` and `bsdtar` output. | Return an error for bad input. Limit the depth of links and the size of the index. Test with bad archives. | 11.4 | Fixed |
+| A7 | DC Mantis 1987 | An operation in an archive changes all entries with the same base name. | The archive index. | Find entries by the full path only. | 11.4 | Fixed |
 | A8 | DC Mantis 311, 522 | A copy puts a directory into itself. | `tuifile-core/src/ops/plan.rs`. | Compare the resolved paths. Refuse a target in the source. | 11.5 | Open |
 | A9 | MC, DC | A copy or a move of a file onto the same file deletes the data. The same file can have two names through a link. | The copy engine and the move. | Compare the device and the inode. Refuse the operation. | 11.5 | Open |
 | A10 | MC, DC #2131, #1964 | A move removes the source before the copy is complete. A copy does not find a short write. | The copy engine, the extract job, the upload job. | Remove a source only after `fsync` and the check. Test with a failed write. | 11.5 | Open |
@@ -48,7 +48,7 @@ checks. The step column gives the step that does the check.
 | A20 | MC CVE-2023-45925 | An optional part, for example the clipboard, causes a crash. | `tuifile/src/clipboard`, the viewer start. | Show an error when the part is not available. | 11.6 | Open |
 | A21 | MC CVE-1999-1337 | Other users can read the user names, the passwords and the history in a file. | The state file, the config, the hotlist, the history, the log file and `known_hosts`. | Do not write a password to a file. Write each file with mode 0600. | 11.3 | Fixed |
 | A22 | MC CVE-1999-0480, CVE-2000-1108 | Another user puts a link at a path. The program writes through the link to a different file. | The state file, the config, the log file, the temporary files and the socket. | Do not follow a link at the final path when the program makes a file. Test with a link at each path. | 11.3 | Fixed |
-| A23 | MC CVE-2001-1429 | A bad file causes a crash of the viewer or the editor. | `tuifile-view/src/load/`, the terminal viewer. | Return an error for bad input. Do not stop the program. Test with bad files of each type. | 11.4 | Open |
+| A23 | MC CVE-2001-1429 | A bad file causes a crash of the viewer or the editor. | `tuifile-view/src/load/`, the terminal viewer. | Return an error for bad input. Do not stop the program. Test with bad files of each type. | 11.4 | Fixed |
 
 ## Notes on step 11.3
 
@@ -66,3 +66,78 @@ checks. The step column gives the step that does the check.
 - A22: Accepted: the user can start the program with a link as the
   config file or state file. The rename replaces the link. It does not
   write through the link.
+
+## Notes on step 11.4
+
+- A5: The index holds only names without `..`. The extract job builds
+  each path from the tree of the index. The open of a file with Enter
+  uses only the last name of the location, in a new private directory. It never follows a link from the archive. The
+  tests of `tests/archive_safety.rs` show it for tar, zip and 7z. They
+  use `../x`, an absolute name, a link and then a write through the
+  link, and a link with a later member below it.
+- A5: Fixed: `normalize` refuses a name with a NUL byte or with more than
+  4096 bytes. The zip reader reads a backslash as `/`. Thus the name
+  `..\..\x` is refused like `../../x`. The single-file reader uses
+  `normalize` for the name of its member. A name like `...gz` gave the
+  member `..`.
+- A5: Fixed: a member below a link or a file is not in the index. In an
+  archive, the member `link/passwd` could come after the link `link`.
+  The extract job did not write through the link. The index showed the
+  member in the directory `link`. The index now removes it.
+- A5: Fixed: the extract job refuses a name from a VFS that is not one
+  normal path component. This check is a second line of defence.
+- A5: The tools `7z`, `bsdtar` and `unrar` write the content of one member
+  to the standard output. Our code reads the output. The tools never write
+  a file. The extract job writes each file with `create_new` and
+  `O_NOFOLLOW` in its own staging directory. A link in the target
+  directory that the user made before is not followed. The test
+  `existing_link_in_the_target_is_not_followed_for_a_new_directory` shows it.
+- A6: Fixed: an index has a maximum of 1,000,000 members and 128 MiB of
+  path text. Each parent directory of a member counts as a path. Without
+  this limit, one name with 4096 bytes made 4 MiB of parent paths.
+- A6: Fixed: the parsers of dates in the `7z` and `bsdtar` output
+  overflowed on large numbers. They now refuse a value that is not in the
+  range of a date. A table test in `external.rs` has the malformed lines.
+- A6: Safe: the index has no resolution of links. Thus a link loop
+  `a -> b`, `b -> a` has no effect. The extract job and the lists use
+  stacks, not recursion. The test `bad_archives_give_errors_not_panics` cuts
+  and changes zip, tar, tar.gz, tar.xz, tar.bz2, tar.zst, 7z, gz, xz, bz2
+  and zst files. It gives an error or a result for each file. A panic of a
+  reader in the blocking task gives an error text with `panicked`. The test
+  checks that the text does not occur.
+- A6: Safe: the viewer reads a member with a limit for each type of file
+  (`read_more` in `load/mod.rs`). The terminal viewer uses `take`. The
+  archive reader writes to a pipe of 64 KiB. It stops when the reader
+  closes the pipe. The test `a_decompression_bomb_is_read_in_small_parts`
+  shows it.
+- A6: Accepted: the output of `7z` or `bsdtar` for one list is in memory
+  before the index limit applies. The size of the output is in proportion
+  to the size of the archive.
+- A7: Safe: the index is a map from the full path. Each lookup uses
+  `clean_query` and the full path. The tests use the members `a/x`, `b/x`
+  and `x` in the unit tests of `index.rs` and in `archive_safety.rs`.
+  The tests read, show and extract each member alone. The external tools
+  find a member by the full name. The `7z` call has `-spd`. `bsdtar` gets
+  a name with escaped pattern characters.
+- A23: Fixed: the loader thread of the viewer did not catch a panic. The
+  thread then ended without a result. The window showed "Loading" for
+  ever. `guard_load` now catches a panic and shows an error. The calls of
+  the image, audio, font, JSON, TOML and YAML libraries use `guarded`.
+  The viewer then shows the hex view. The library `ttf-parser` has a
+  real panic: a bad font gave `assertion failed` in `parser.rs`. The test
+  `garbage_with_each_extension_does_not_panic` finds it.
+- A23: Fixed: the image decoder has limits. The maximum side is 16,384
+  pixels. The maximum allocation is 512 MiB.
+- A23: Safe: `serde_json`, `toml` and `serde_yaml_ng` have a limit for the
+  depth of nesting. A file with 100,000 levels gives an error. The text of
+  a file that is larger than 8 MiB is not formatted. The YAML alias bomb
+  test ends in less than 20 seconds. The PDF worker catches the panics of
+  `hayro` already. A huge single line loads.
+- A23: Accepted: a local text file larger than 16 MiB is a memory map. A
+  program that cuts the file while it is mapped gives the signal SIGBUS
+  to the viewer. A fix needs a signal handler or a copy of the file. The
+  viewer is a separate program, and the cut of a file that the user views
+  is rare. The viewer in the TUI reads the bytes. It does not map files.
+- A23: Accepted: the terminal viewer makes one cell for each character of
+  a line. A line of 16 MiB uses much memory for each frame. The file
+  limit of 16 MiB bounds it. The viewer does not stop.

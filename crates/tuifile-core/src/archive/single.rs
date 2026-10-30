@@ -8,7 +8,7 @@ use std::io::{self, BufReader, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
-use super::index::{Builder, Info, Loc, Source};
+use super::index::{Builder, Info, Loc, Source, normalize};
 use super::{Codec, decompress};
 use crate::entry::EntryKind;
 
@@ -23,7 +23,7 @@ fn member_name(source: &OsStr) -> PathBuf {
     } else {
         stem
     };
-    PathBuf::from("/").join(OsStr::from_bytes(stem))
+    normalize(stem).unwrap_or_else(|| PathBuf::from("/data"))
 }
 
 /// Add the one member to the builder.
@@ -50,7 +50,7 @@ pub(crate) fn list(source: &Source, codec: Codec, b: &mut Builder) -> Result<(),
             link: None,
         },
         Loc::Single,
-    );
+    )?;
     Ok(())
 }
 

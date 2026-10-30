@@ -10,6 +10,8 @@ mod images;
 mod list;
 pub mod pdf;
 pub mod preview;
+#[cfg(test)]
+mod robust;
 mod text;
 pub mod tool;
 pub mod video;
@@ -202,6 +204,48 @@ pub fn format_size(size: u64) -> String {
     format!("{v:.1} {}", UNITS[unit])
 }
 
+/// Run a call into a library. A panic of the library gives an error text.
+///
+/// A parser can panic on a bad file. The viewer must show a fallback
+/// and must not stop.
+pub(crate) fn guarded<T>(f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|p| {
+        let text = p
+            .downcast_ref::<&str>()
+            .map(|s| (*s).to_string())
+            .or_else(|| p.downcast_ref::<String>().cloned())
+            .unwrap_or_default();
+        tracing::error!("a library panicked: {text}");
+        Err("the file has an error that stopped the reader".to_string())
+    })
+}
+
+fn guard_load_font(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+) -> Result<(ImageDoc, font::FontInfo), LoadError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        font::render_sample(bytes, cancel)
+    }))
+    .unwrap_or_else(|_| {
+        Err(LoadError::Failed(
+            "the file has an error that stopped the reader".to_string(),
+        ))
+    })
+}
+
+/// Run a whole load. A panic gives a `Failed` result.
+///
+/// The loader thread must always send a result. Without a result, the
+/// viewer shows the loading state for ever.
+pub fn guard_load(f: impl FnOnce() -> Result<Loaded, LoadError>) -> Result<Loaded, LoadError> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| {
+        Err(LoadError::Failed(
+            "the file has an error that stopped the viewer".to_string(),
+        ))
+    })
+}
+
 fn check(cancel: &AtomicBool) -> Result<(), LoadError> {
     if cancel.load(Ordering::Relaxed) {
         Err(LoadError::Cancelled)
@@ -340,7 +384,7 @@ async fn load_file(
 
     match kind {
         Kind::Raster(_) | Kind::Svg if !truncated => {
-            match decode_image(&bytes, kind) {
+            match guarded(|| decode_image(&bytes, kind)) {
                 Ok(doc) => {
                     let label = match kind {
                         Kind::Raster(f) => format!("{f:?}").to_lowercase(),
@@ -388,7 +432,7 @@ async fn load_file(
             bytes.truncate(MAX_HEX);
             hex_loaded(bytes, size, note, "hex")
         }
-        Kind::Audio if !truncated => match audio::read(&bytes) {
+        Kind::Audio if !truncated => match guarded(|| audio::read(&bytes)) {
             Ok(doc) => {
                 let kind = audio::kind_text(&doc);
                 bytes.truncate(MAX_HEX);
@@ -410,7 +454,7 @@ async fn load_file(
                 )
             }
         },
-        Kind::Font if !truncated => match font::render_sample(&bytes, cancel) {
+        Kind::Font if !truncated => match guard_load_font(&bytes, cancel) {
             Ok((doc, info)) => {
                 let kind = format!("font {}", info.format);
                 bytes.truncate(MAX_HEX);

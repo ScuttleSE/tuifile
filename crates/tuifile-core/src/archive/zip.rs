@@ -31,7 +31,13 @@ pub(crate) fn list(source: &Source, b: &mut Builder) -> Result<(), String> {
     let mut zip = open(source)?;
     for i in 0..zip.len() {
         let f = zip.by_index_raw(i).map_err(|e| e.to_string())?;
-        let name = f.name_raw().to_vec();
+        // A backslash separates names in zip archives of DOS. Treat it as `/`,
+        // so that `..\..\x` is refused like `../../x`.
+        let name: Vec<u8> = f
+            .name_raw()
+            .iter()
+            .map(|&c| if c == b'\\' { b'/' } else { c })
+            .collect();
         let Some(path) = normalize(&name) else {
             continue;
         };
@@ -70,7 +76,7 @@ pub(crate) fn list(source: &Source, b: &mut Builder) -> Result<(), String> {
                 link,
             },
             Loc::Zip(i),
-        );
+        )?;
     }
     Ok(())
 }

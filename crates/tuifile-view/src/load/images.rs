@@ -8,6 +8,10 @@ use super::Kind;
 
 /// The maximum number of pixels on one side of a decoded image.
 pub const MAX_SIDE: u32 = 4096;
+/// The maximum width or height of an image that the viewer decodes.
+const MAX_DECODE_SIDE: u32 = 16_384;
+/// The maximum number of bytes that a decoder can allocate.
+const MAX_DECODE_ALLOC: u64 = 512 * 1024 * 1024;
 /// The maximum number of EXIF fields that the viewer shows.
 const MAX_EXIF: usize = 40;
 
@@ -39,8 +43,13 @@ pub fn decode_image(bytes: &[u8], kind: Kind) -> Result<ImageDoc, String> {
     match kind {
         Kind::Svg => decode_svg(bytes),
         Kind::Raster(format) => {
-            let img =
-                image::load_from_memory_with_format(bytes, format).map_err(|e| e.to_string())?;
+            let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+            let mut limits = image::Limits::default();
+            limits.max_image_width = Some(MAX_DECODE_SIDE);
+            limits.max_image_height = Some(MAX_DECODE_SIDE);
+            limits.max_alloc = Some(MAX_DECODE_ALLOC);
+            reader.limits(limits);
+            let img = reader.decode().map_err(|e| e.to_string())?;
             let img = if matches!(
                 format,
                 image::ImageFormat::Jpeg | image::ImageFormat::Tiff | image::ImageFormat::WebP

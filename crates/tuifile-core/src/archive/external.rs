@@ -170,7 +170,7 @@ pub(crate) fn list(source: &Source, format: Format, b: &mut Builder) -> Result<(
                             tool: tool.clone(),
                             name: OsString::from_vec(item.name),
                         };
-                        b.add(p, item.info, loc);
+                        b.add(p, item.info, loc)?;
                     }
                 }
                 return Ok(());
@@ -336,6 +336,9 @@ fn parse_datetime(s: &[u8]) -> i64 {
     ) else {
         return 0;
     };
+    if !(1..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
+        return 0;
+    }
     let mut secs = days_from_civil(y, m, d) * 86_400;
     if let Some(time) = s.get(11..19) {
         let mut t = time.split(|&c| c == b':');
@@ -343,7 +346,10 @@ fn parse_datetime(s: &[u8]) -> i64 {
             t.next().and_then(num),
             t.next().and_then(num),
             t.next().and_then(num),
-        ) {
+        ) && (0..=24).contains(&h)
+            && (0..=60).contains(&mi)
+            && (0..=61).contains(&se)
+        {
             secs += h * 3600 + mi * 60 + se;
         }
     }
@@ -365,12 +371,13 @@ fn parse_ls_date(month: &[u8], day: &[u8], third: &[u8], now: i64) -> i64 {
     let Some(m) = MONTHS.iter().position(|x| *x == month) else {
         return 0;
     };
-    let (m, Some(d)) = (m as i64 + 1, num(day)) else {
+    let (m, Some(d)) = (m as i64 + 1, num(day).filter(|d| (1..=31).contains(d))) else {
         return 0;
     };
     if let Some(colon) = third.iter().position(|&c| c == b':') {
-        let (h, mi) = (num(&third[..colon]).unwrap_or(0), num(&third[colon + 1..]));
-        let secs = h * 3600 + mi.unwrap_or(0) * 60;
+        let h = num(&third[..colon]).filter(|h| (0..=24).contains(h));
+        let mi = num(&third[colon + 1..]).filter(|m| (0..=60).contains(m));
+        let secs = h.unwrap_or(0) * 3600 + mi.unwrap_or(0) * 60;
         let guess = 1970 + now / 31_556_952;
         (guess - 1..=guess + 1)
             .map(|y| days_from_civil(y, m, d) * 86_400 + secs)
@@ -378,7 +385,9 @@ fn parse_ls_date(month: &[u8], day: &[u8], third: &[u8], now: i64) -> i64 {
             .max()
             .unwrap_or(0)
     } else {
-        num(third).map_or(0, |y| days_from_civil(y, m, d) * 86_400)
+        num(third)
+            .filter(|y| (1..=9999).contains(y))
+            .map_or(0, |y| days_from_civil(y, m, d) * 86_400)
     }
 }
 
@@ -611,6 +620,65 @@ Attributes = A -rw-r--r--\nSymbolic Link = \n\nPath = w.txt\nAttributes = A\nSiz
         assert_eq!(items[0].info.kind, EntryKind::Dir);
         assert_eq!(items[1].info.perm, 0o644);
         assert_eq!(items[2].info.kind, EntryKind::File);
+    }
+
+    #[test]
+    fn malformed_listing_lines() {
+        let long = "x".repeat(100_000);
+        let table: Vec<&[u8]> = vec![
+            b"",
+            b" ",
+            b"\xff\xfe\xfd",
+            b"drwxr-xr-x",
+            b"drwxr-xr-x  2",
+            b"drwxr-xr-x  2 a b",
+            b"drwxr-xr-x  2 a b 5 Oct",
+            b"drwxr-xr-x  2 a b 5 Oct 30",
+            b"drwxr-xr-x  2 a b 5 Oct 30 15:04",
+            b"drwxr-xr-x  2 a b 5 Oct 30 15:04 ",
+            b"-rw-r--r--  1 a b 99999999999999999999999 Oct 99999999999999999999 99999999999999999999:5 f",
+            b"-rw-r--r--  1 a b 5 Oct 30 :: f",
+            b"-rw-r--r--  1 a b 5 Oct 1 99999999999999999999 f",
+            b"-rw-r--r--  1 a b 5 Oct 1 -9223372036854775808 f",
+            b"lrwxrwxrwx  1 a b 5 Oct 30 15:04 l ->",
+            b"lrwxrwxrwx  1 a b 5 Oct 30 15:04 l -> ",
+            b"brw-r--r--  1 a b 8, 1 Oct 30 15:04 dev",
+            b"brw-r--r--  1 a b 8,",
+            b"\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff \xff \xff",
+            b"Path = ",
+            b" = ",
+            b"=",
+            b"Name: ",
+            b": ",
+            b"mtime: 99999999999999999999-99-99 99:99:99",
+            b"Attributes: \xff",
+            b"Path = \xff\xfe\nSize = \xff\nModified = \xff\nMode = \xff",
+            b"Path = a\nModified = -9999999999-1-1 00:00:00\n",
+            b"Path = a\nModified = 2026-10-30 99999999999:99999999999:99999999999\n",
+        ];
+        for line in &table {
+            let _ = parse_bsdtar(line);
+            let _ = parse_7z(line);
+            let _ = parse_unrar(line);
+        }
+        let _ = parse_bsdtar(long.as_bytes());
+        let _ = parse_7z(format!("Path = {long}").as_bytes());
+        let _ = parse_unrar(format!("Name: {long}").as_bytes());
+        let (m, d, t) = (&b"Oct"[..], &b"99999999999999"[..], &b"2020"[..]);
+        assert_eq!(parse_ls_date(m, d, t, 0), 0);
+        assert_eq!(parse_ls_date(b"Oct", b"1", b"99999999999999", 0), 0);
+        assert_eq!(parse_datetime(b"99999999-1-1"), 0);
+    }
+
+    #[test]
+    fn listing_names_are_normalized() {
+        // The builder gets only names that `normalize` accepts.
+        let out = b"Path = ../x\n\nPath = /abs/y\n\nPath = a/../../z\n\nPath = ok/f\n";
+        let ok: Vec<_> = parse_7z(out)
+            .into_iter()
+            .filter_map(|i| normalize(&i.name))
+            .collect();
+        assert_eq!(ok, vec![PathBuf::from("/abs/y"), PathBuf::from("/ok/f")]);
     }
 
     type Tree = BTreeMap<PathBuf, (bool, u64)>;

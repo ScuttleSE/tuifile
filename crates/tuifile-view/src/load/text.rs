@@ -308,7 +308,7 @@ pub fn format_structured(format: Structured, text: &str) -> Option<Result<String
     if text.len() >= MAX_JSON {
         return None;
     }
-    Some(format.format(text))
+    Some(super::guarded(|| format.format(text)))
 }
 
 /// Make the result for a text file.

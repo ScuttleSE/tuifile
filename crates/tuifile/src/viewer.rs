@@ -649,6 +649,43 @@ mod tests {
         assert!(e.starts_with("Cannot read no: "), "{e}");
     }
 
+    #[test]
+    fn bad_bytes_do_not_panic() {
+        let mut x = 12345u64;
+        let noise: Vec<u8> = (0..20_000)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                (x >> 24) as u8
+            })
+            .collect();
+        let long = vec![b'x'; 1024 * 1024];
+        let cases: Vec<Vec<u8>> = vec![
+            Vec::new(),
+            vec![0xff],
+            vec![0xe2, 0x82],
+            b"\r\r\r\n\n\r".to_vec(),
+            vec![0; 5000],
+            noise,
+            long,
+            "é".repeat(100_000).into_bytes(),
+            b"\x1b[2J\x1b]0;x\x07".to_vec(),
+        ];
+        for data in cases {
+            let size = data.len() as u64;
+            let c = Content::new(data, size);
+            for line in 0..c.line_count().min(50) {
+                let cells = c.line_cells(line);
+                let _ = wrap_cells(&cells, 80);
+            }
+            assert!(c.hex_rows() >= 1);
+            let mut v = Viewer::new(Path::new("/x"), 1);
+            v.loaded(Ok(c));
+            let _ = v.find(true, 40);
+        }
+    }
+
     #[tokio::test]
     async fn load_limited_stops_at_the_limit() {
         let dir = tempfile::tempdir().unwrap();

@@ -49,7 +49,7 @@ pub(crate) fn list(source: &Source, codec: Codec, b: &mut Builder) -> Result<(),
                 link,
             },
             Loc::Seq(n),
-        );
+        )?;
     }
     Ok(())
 }

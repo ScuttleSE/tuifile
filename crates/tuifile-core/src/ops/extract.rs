@@ -53,6 +53,18 @@ pub(super) fn vfs_error(op: &'static str, path: &Path) -> impl FnOnce(VfsError) 
     }
 }
 
+/// A name from a VFS is safe when it is one normal path component.
+///
+/// The check is a second line of defence. It makes sure that
+/// `stage.join(rel)` stays in the staging directory.
+fn is_plain_name(name: &std::ffi::OsStr) -> bool {
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(std::path::Component::Normal(n)), None) if n == name
+    ) && !name.as_encoded_bytes().contains(&0)
+}
+
 /// Read the tree of each source. Directories come before their content.
 fn plan(rt: &Handle, sources: &[Location], ctl: &Control) -> Result<Vec<Item>, OpError> {
     let mut items = Vec::new();
@@ -63,6 +75,7 @@ fn plan(rt: &Handle, sources: &[Location], ctl: &Control) -> Result<Vec<Item>, O
         let name = src
             .path
             .file_name()
+            .filter(|n| is_plain_name(n))
             .map_or_else(|| PathBuf::from("archive"), PathBuf::from);
         let mut stack = vec![Item {
             location: src.clone(),
@@ -83,6 +96,9 @@ fn plan(rt: &Handle, sources: &[Location], ctl: &Control) -> Result<Vec<Item>, O
                     children.extend(batch.map_err(vfs_error("read", &item.location.path))?);
                 }
                 for child in children.into_iter().rev() {
+                    if !is_plain_name(child.name()) {
+                        return Err(OpError::Special(item.location.path.join(child.name())));
+                    }
                     stack.push(Item {
                         location: item.location.join(child.name()),
                         rel: item.rel.join(child.name()),

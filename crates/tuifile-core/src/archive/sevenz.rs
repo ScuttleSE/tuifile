@@ -50,7 +50,7 @@ pub(crate) fn list(source: &Source, b: &mut Builder) -> Result<Archive, String> 
                 link: None,
             },
             Loc::SevenZ(i),
-        );
+        )?;
     }
     Ok(archive)
 }
