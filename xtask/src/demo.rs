@@ -270,6 +270,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     fs::set_permissions(root.join("noaccess-dir"), fs::Permissions::from_mode(0o000))?;
 
     let archives = make_archives(root, &mut put)?;
+    let viewer2 = crate::demo8::make(root)?;
 
     println!("Demo directory: {}", root.display());
     println!("Archives: {archives}");
@@ -277,6 +278,9 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     println!("Fifo: {}", if fifo { "yes" } else { "skipped" });
     println!("No access: noaccess/secret.txt, noaccess-dir/, ops/errors/unreadable.txt");
     println!("Size of ops/big.bin: {big_mib} MiB");
+    for line in viewer2 {
+        println!("{line}");
+    }
     Ok(())
 }
 
@@ -353,7 +357,7 @@ fn make_archives(root: &Path, put: &mut PutFn<'_>) -> std::io::Result<String> {
 /// Compress data with the `gzip` tool. Return the data without
 /// compression when the tool is not available.
 /// Make a 24-bit BMP image with a color gradient.
-fn gradient_bmp(width: u32, height: u32) -> Vec<u8> {
+pub(crate) fn gradient_bmp(width: u32, height: u32) -> Vec<u8> {
     let row = (width * 3).div_ceil(4) * 4;
     let size = 54 + row * height;
     let mut out = Vec::with_capacity(size as usize);
@@ -423,6 +427,13 @@ mod tests {
             1 << 20
         );
         assert!(root.join(MARKER).is_file());
+        assert!(root.join("viewer2/sample.pdf").is_file());
+        assert!(
+            fs::metadata(root.join("viewer2/large-40mb.txt"))
+                .unwrap()
+                .len()
+                > 16 << 20
+        );
         assert_eq!(fs::read_dir(root.join("many")).unwrap().count(), 10);
         assert_eq!(
             fs::metadata(root.join("misc/size-1k.bin")).unwrap().len(),

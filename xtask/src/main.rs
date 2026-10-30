@@ -3,6 +3,7 @@
 //! Usage: `cargo xtask <command>`.
 
 mod demo;
+mod demo8;
 mod doclint;
 mod text;
 
