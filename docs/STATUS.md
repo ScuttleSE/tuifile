@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 8: the viewer, version 2 |
-| Latest handoff | `docs/handoff/0030-step-8-5-previewers.md` |
+| Latest handoff | `docs/handoff/0031-step-8-6-large-text.md` |
 
 ## Milestones
 
@@ -31,8 +31,8 @@ Read the section "Viewer" in `docs/PLAN.md` before each step.
 | 8.3 | `tuifile-view`: audio tags and cover art with `lofty`. Fonts with sample text and `ab_glyph`. | Complete |
 | 8.4 | `tuifile-view`: video thumbnails with `ffmpegthumbnailer`, metadata with `ffprobe`. A key plays the video with `mpv`. A message gives the name of a missing tool. | Complete |
 | 8.5 | `tuifile-core` and `tuifile-view`: previewers from the config. A pattern gives a command. The viewer shows the text or image output. A time limit stops the command. | Complete |
-| 8.6 | `tuifile-view`: large text files with `memmap2` and a line index. The search in a background thread. The EXIF orientation of images. | Next |
-| UAT 08 | The user tests the look and feel of milestone 8. `docs/uat/08-viewer-2.md`. | Not started |
+| 8.6 | `tuifile-view`: large text files with `memmap2` and a line index. The search in a background thread. The EXIF orientation of images. | Complete |
+| UAT 08 | The user tests the look and feel of milestone 8. `docs/uat/08-viewer-2.md`. | Next |
 
 ## Steps of milestone 7
 
