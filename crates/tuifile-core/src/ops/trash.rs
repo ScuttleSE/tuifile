@@ -16,6 +16,9 @@ use rustix::io::Errno;
 use super::OpError;
 use super::copy::sync_dir;
 
+/// The maximum number of names to try for one entry.
+const MAX_NAMES: u32 = 10_000;
+
 /// The home trash: `$XDG_DATA_HOME/Trash` or `~/.local/share/Trash`.
 fn home_trash() -> Option<PathBuf> {
     let data = std::env::var_os("XDG_DATA_HOME")
@@ -42,12 +45,45 @@ fn mount_top(path: &Path, dev: u64) -> PathBuf {
     top.to_path_buf()
 }
 
-/// Select the trash directory for an entry on the device `dev`.
-fn trash_dir_for(entry_parent: &Path, dev: u64) -> Result<PathBuf, OpError> {
+/// True when `p` is a directory of the user and not a link. On a shared
+/// disk, another user can prepare a link to collect the trashed files.
+fn owned_dir(p: &Path, uid: u32) -> bool {
+    fs::symlink_metadata(p).is_ok_and(|m| m.is_dir() && m.uid() == uid)
+}
+
+/// Make the trash directory and its subdirectories. Check each one.
+fn make_dirs(trash: &Path) -> Result<(), OpError> {
+    let uid = rustix::process::getuid().as_raw();
+    for p in [trash.to_path_buf(), trash.join("files"), trash.join("info")] {
+        match fs::DirBuilder::new().mode(0o700).create(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(OpError::io("make", &p)(e)),
+        }
+        if !owned_dir(&p, uid) {
+            return Err(OpError::io("use the trash", &p)(io::Error::other(
+                "the directory is a link or belongs to a different user",
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Select and make the trash directory for an entry on the device `dev`.
+/// The order is the order of the specification.
+fn prepare_trash(entry_parent: &Path, dev: u64) -> Result<PathBuf, OpError> {
     if let Some(home) = home_trash()
         && let Some(base) = existing_ancestor(&home)
         && fs::metadata(base).is_ok_and(|m| m.dev() == dev)
     {
+        if let Some(parent) = home.parent() {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(parent)
+                .map_err(OpError::io("make", parent))?;
+        }
+        make_dirs(&home)?;
         return Ok(home);
     }
     let uid = rustix::process::getuid().as_raw();
@@ -59,21 +95,14 @@ fn trash_dir_for(entry_parent: &Path, dev: u64) -> Result<PathBuf, OpError> {
         && m.is_dir()
         && m.mode() & 0o1000 != 0
     {
-        return Ok(shared.join(uid.to_string()));
+        let t = shared.join(uid.to_string());
+        if make_dirs(&t).is_ok() {
+            return Ok(t);
+        }
     }
-    Ok(top.join(format!(".Trash-{uid}")))
-}
-
-fn make_dirs(trash: &Path) -> Result<(), OpError> {
-    for sub in ["files", "info"] {
-        let p = trash.join(sub);
-        fs::DirBuilder::new()
-            .recursive(true)
-            .mode(0o700)
-            .create(&p)
-            .map_err(OpError::io("make", &p))?;
-    }
-    Ok(())
+    let t = top.join(format!(".Trash-{uid}"));
+    make_dirs(&t)?;
+    Ok(t)
 }
 
 /// Encode a path for the `Path=` key. Keep the characters that RFC 2396
@@ -114,10 +143,12 @@ fn move_to_trash_in(path: &Path, trash: Option<&Path>) -> Result<PathBuf, OpErro
         .file_name()
         .ok_or_else(|| OpError::SameFile(path.clone()))?;
     let trash = match trash {
-        Some(t) => t.to_path_buf(),
-        None => trash_dir_for(parent, meta.dev())?,
+        Some(t) => {
+            make_dirs(t)?;
+            t.to_path_buf()
+        }
+        None => prepare_trash(parent, meta.dev())?,
     };
-    make_dirs(&trash)?;
     let info_dir = trash.join("info");
     let files_dir = trash.join("files");
 
@@ -126,7 +157,7 @@ fn move_to_trash_in(path: &Path, trash: Option<&Path>) -> Result<PathBuf, OpErro
         "[Trash Info]\nPath={}\nDeletionDate={date}\n",
         encode_path(&path)
     );
-    for n in 1u32.. {
+    for n in 1u32..=MAX_NAMES {
         let mut stored = name.to_os_string();
         if n > 1 {
             stored.push(format!(".{n}"));
@@ -147,6 +178,9 @@ fn move_to_trash_in(path: &Path, trash: Option<&Path>) -> Result<PathBuf, OpErro
         let written = file
             .write_all(body.as_bytes())
             .and_then(|()| file.sync_all());
+        // The info file must be on the disk before the entry moves.
+        // Without it, a restore is not possible.
+        let written = written.and_then(|()| fs::File::open(&info_dir).and_then(|d| d.sync_all()));
         if let Err(e) = written {
             let _ = fs::remove_file(&info);
             return Err(OpError::io("write", &info)(e));
@@ -154,8 +188,8 @@ fn move_to_trash_in(path: &Path, trash: Option<&Path>) -> Result<PathBuf, OpErro
         let target = files_dir.join(&stored);
         match renameat_with(CWD, &path, CWD, &target, RenameFlags::NOREPLACE) {
             Ok(()) => {
-                let _ = sync_dir(&files_dir);
-                let _ = sync_dir(parent);
+                sync_dir(&files_dir)?;
+                sync_dir(parent)?;
                 return Ok(target);
             }
             Err(Errno::EXIST) => {

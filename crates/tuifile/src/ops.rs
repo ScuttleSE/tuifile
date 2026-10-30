@@ -153,6 +153,7 @@ struct ChannelHandler {
     id: JobId,
     tx: mpsc::UnboundedSender<AppEvent>,
     last: Option<Instant>,
+    finished_sent: bool,
 }
 
 impl ChannelHandler {
@@ -173,7 +174,9 @@ impl Handler for ChannelHandler {
     fn progress(&mut self, progress: &Progress) {
         let due = self.last.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL);
         let finished = progress.bytes_total > 0 && progress.bytes_done >= progress.bytes_total;
-        if due || finished {
+        let first_finish = finished && !self.finished_sent;
+        if due || first_finish {
+            self.finished_sent |= finished;
             self.last = Some(Instant::now());
             let _ = self.tx.send(AppEvent::Job(JobEvent::Progress {
                 id: self.id,
@@ -204,9 +207,17 @@ impl Handler for ChannelHandler {
 
 /// Run `op` until it succeeds or the user skips or stops. For the jobs
 /// with one operation.
-fn single(h: &mut ChannelHandler, mut op: impl FnMut() -> Result<(), OpError>) -> Report {
+fn single(
+    h: &mut ChannelHandler,
+    ctl: &Control,
+    mut op: impl FnMut() -> Result<(), OpError>,
+) -> Report {
     let mut report = Report::default();
     loop {
+        if ctl.is_stopped() {
+            report.stopped = true;
+            return report;
+        }
         match op() {
             Ok(()) => {
                 report.done = 1;
@@ -235,9 +246,17 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<(), OpError> {
         Err(e) => return Err(OpError::io("rename", from)(e)),
     }
     if let Some(dir) = to.parent() {
-        tuifile_core::ops::sync_dir(dir)?;
+        sync_logged(dir);
     }
     Ok(())
+}
+
+/// Call `fsync` on a directory after an operation that is complete. A
+/// retry of the operation is not possible, thus only log an error.
+fn sync_logged(dir: &Path) {
+    if let Err(e) = tuifile_core::ops::sync_dir(dir) {
+        tracing::warn!("{e}");
+    }
 }
 
 /// Move entries to the trash one by one. A failed entry asks for a decision.
@@ -302,14 +321,14 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
         }
         JobSpec::Delete { paths } => run_delete(paths, ctl, h),
         JobSpec::Trash { paths } => trash_all(h, paths, ctl),
-        JobSpec::MakeDir { path } => single(h, || {
+        JobSpec::MakeDir { path } => single(h, ctl, || {
             fs::create_dir(path).map_err(OpError::io("make", path))?;
-            match path.parent() {
-                Some(dir) => tuifile_core::ops::sync_dir(dir),
-                None => Ok(()),
+            if let Some(dir) = path.parent() {
+                sync_logged(dir);
             }
+            Ok(())
         }),
-        JobSpec::Rename { from, to } => single(h, || rename_no_replace(from, to)),
+        JobSpec::Rename { from, to } => single(h, ctl, || rename_no_replace(from, to)),
     }
 }
 
@@ -387,8 +406,18 @@ impl JobQueue {
                 id,
                 tx: tx2.clone(),
                 last: None,
+                finished_sent: false,
             };
-            let report = run_job(&spec, &task_ctl, &mut h);
+            let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                run_job(&spec, &task_ctl, &mut h)
+            }));
+            let report = result.unwrap_or_else(|_| {
+                tracing::error!("job {id} panicked");
+                Report {
+                    stopped: true,
+                    ..Report::default()
+                }
+            });
             let _ = tx2.send(AppEvent::Job(JobEvent::Done { id, report }));
         });
         self.running = Some(Running {
@@ -403,13 +432,21 @@ impl JobQueue {
     }
 
     /// Ask the running job to stop. A question that waits gets no answer.
-    /// The job takes a closed channel as the answer "stop".
+    /// The job takes a closed channel as the answer "stop". The next job
+    /// in the list starts after the stop. Use [`JobQueue::stop_all`] to
+    /// stop all jobs.
     pub fn stop(&mut self) {
         if let Some(r) = &mut self.running {
             r.ctl.stop();
             r.question = None;
             r.reply = None;
         }
+    }
+
+    /// Remove the jobs that wait and stop the running job.
+    pub fn stop_all(&mut self) {
+        self.waiting.clear();
+        self.stop();
     }
 
     /// Send the answer to the question of the running job.
