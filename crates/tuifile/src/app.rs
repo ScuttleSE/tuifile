@@ -345,6 +345,19 @@ fn suggest_pattern(name: &str) -> String {
 /// The newest list of associations that a write must save.
 type PendingPairs = Arc<std::sync::Mutex<Option<Vec<(String, String)>>>>;
 
+/// The extensions of images. F3 shows them in the viewer window.
+const IMAGE_EXTENSIONS: [&str; 10] = [
+    "png", "jpg", "jpeg", "gif", "webp", "bmp", "ico", "tif", "tiff", "svg",
+];
+
+/// Return true when the name has the extension of an image.
+fn is_image_name(name: &OsStr) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(OsStr::to_str)
+        .is_some_and(|e| IMAGE_EXTENSIONS.iter().any(|i| e.eq_ignore_ascii_case(i)))
+}
+
 /// A function that gets each new theme.
 pub type ThemeListener = Box<dyn Fn(&Theme) + Send>;
 
@@ -426,6 +439,9 @@ pub struct App {
     /// The key of the location that the viewer shows in follow mode.
     followed: Option<(String, PathBuf)>,
     viewer_colors: ViewerColors,
+    /// True when the viewer window can open: a Wayland display is
+    /// available and the session is not an SSH session.
+    pub window_viewer: bool,
     assoc_pending: PendingPairs,
 }
 
@@ -520,6 +536,7 @@ impl App {
             followed: None,
             viewer_colors: ViewerColors::from_theme(&CoreTheme::phosphor()),
             assoc_pending: Arc::default(),
+            window_viewer: crate::window::is_available() && !crate::window::is_ssh(),
         };
         (app, rx)
     }
@@ -1423,6 +1440,10 @@ impl App {
         if e.is_dir_like() {
             let target = tab.open_target();
             self.navigate(target);
+            return;
+        }
+        if self.window_viewer && is_image_name(e.name()) {
+            self.view_focused();
             return;
         }
         let dir = tab.location();
@@ -3468,6 +3489,49 @@ mod tests {
         }
         assert!(!app.follow);
         assert!(!app.view_link.is_running());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn f3_on_an_image_opens_the_viewer_window() {
+        use crossterm::event::KeyCode;
+        use std::io::{BufRead, BufReader};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.BMP"), b"BM").expect("write");
+        std::fs::write(dir.path().join("b.txt"), b"b").expect("write");
+        let socket = dir.path().join("v.sock");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.window_viewer = true;
+        app.view_link = ViewLink::new(
+            vec![
+                "sh".into(),
+                "-c".into(),
+                "exec sleep 30".into(),
+                "sh".into(),
+            ],
+            socket.clone(),
+        );
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "b.txt");
+        app.handle_input(key(KeyCode::F(3)));
+        assert!(app.viewer.is_some());
+        app.viewer = None;
+        put_cursor_on(&mut app, "a.BMP");
+        app.handle_input(key(KeyCode::F(3)));
+        assert!(app.viewer.is_none());
+        let line = tokio::task::spawn_blocking(move || {
+            let stream = std::os::unix::net::UnixStream::connect(socket).expect("connect");
+            let mut reader = BufReader::new(stream);
+            let mut l = String::new();
+            reader.read_line(&mut l).expect("read");
+            l.clear();
+            reader.read_line(&mut l).expect("read");
+            Message::decode(&l).expect("decode")
+        })
+        .await
+        .expect("join");
+        assert!(matches!(line, Message::Show { focus: true, .. }));
+        assert!(!is_image_name(OsStr::new("a.txt")));
     }
 
     #[tokio::test(flavor = "multi_thread")]

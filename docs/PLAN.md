@@ -143,7 +143,7 @@ The default keymap is the keymap of Double Commander.
 | Space | Set or remove the mark. Calculate the size of a directory. |
 | `+` / `-` / `*` | Mark with a pattern. Unmark with a pattern. Invert the marks. |
 | Ctrl+A | Mark all entries. |
-| F3 | Open the terminal viewer. |
+| F3 | Open the terminal viewer. An image opens in the viewer window when Wayland is available. |
 | Shift+F3 | Open the file in the viewer in focused mode. |
 | F4 | Edit the file with `$EDITOR`. |
 | F5 / F6 | Copy or move to the inactive panel. |
