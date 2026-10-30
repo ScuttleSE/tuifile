@@ -332,16 +332,22 @@ fn thumbnail(path: &Path, duration: Option<f64>, cancel: &AtomicBool) -> Result<
 
 /// Write the data of a file in an archive to a temporary file.
 ///
-/// Return `None` when the file is longer than `MAX_VIDEO_TEMP`.
-async fn spill(
+/// Return `None` when the file is longer than `limit` bytes.
+pub(super) async fn spill(
     head: &[u8],
     reader: &mut (dyn AsyncRead + Send + Unpin),
     ext: &str,
+    limit: u64,
     cancel: &AtomicBool,
 ) -> Result<Option<tempfile::NamedTempFile>, LoadError> {
     let io = |e: std::io::Error| LoadError::Failed(format!("cannot write a temporary file: {e}"));
+    let suffix = if ext.is_empty() {
+        String::new()
+    } else {
+        format!(".{ext}")
+    };
     let mut file = tempfile::Builder::new()
-        .suffix(&format!(".{ext}"))
+        .suffix(&suffix)
         .tempfile()
         .map_err(io)?;
     file.write_all(head).map_err(io)?;
@@ -357,7 +363,7 @@ async fn spill(
             break;
         }
         total += n as u64;
-        if total > MAX_VIDEO_TEMP {
+        if total > limit {
             return Ok(None);
         }
         file.write_all(&chunk[..n]).map_err(io)?;
@@ -419,7 +425,14 @@ pub async fn load(
         let path = location.path.to_path_buf();
         (Some(path.clone()), Some(path))
     } else {
-        temp = spill(&head, reader, &extension_lower(name), cancel).await?;
+        temp = spill(
+            &head,
+            reader,
+            &extension_lower(name),
+            MAX_VIDEO_TEMP,
+            cancel,
+        )
+        .await?;
         if temp.is_none() {
             notes.push(format!(
                 "The video is longer than {}. The viewer shows no details.",
@@ -642,7 +655,10 @@ mod tests {
             .unwrap()
             .block_on(super::super::load(
                 &loc,
-                super::super::Options { dark: true },
+                super::super::Options {
+                    dark: true,
+                    ..Default::default()
+                },
                 &AtomicBool::new(false),
             ))
             .unwrap();

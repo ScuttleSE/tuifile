@@ -170,7 +170,7 @@ pub(super) fn load_text(
     size: u64,
     truncated: bool,
     mut note: Option<String>,
-    options: Options,
+    options: &Options,
     cancel: &AtomicBool,
 ) -> Result<Loaded, LoadError> {
     let mut bytes = bytes;

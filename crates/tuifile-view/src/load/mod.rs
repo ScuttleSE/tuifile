@@ -9,6 +9,7 @@ mod hex;
 mod images;
 mod list;
 pub mod pdf;
+pub mod preview;
 mod text;
 pub mod tool;
 pub mod video;
@@ -63,10 +64,13 @@ impl From<VfsError> for LoadError {
 }
 
 /// The options of a load.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Default)]
 pub struct Options {
     /// True when the background is dark. This selects the syntax theme.
     pub dark: bool,
+    /// The previewers of the config. They have priority over the
+    /// built-in previews.
+    pub previewers: Vec<tuifile_core::config::Preview>,
 }
 
 /// The content that the viewer shows.
@@ -231,21 +235,51 @@ async fn read_more(
 }
 
 /// Load a location. A directory gives a list. A file gives its content.
-/// Load a location. A directory gives a list. A file gives its content.
+///
+/// A previewer of the config that matches the name goes first. When it
+/// fails, the built-in preview shows the file and a note tells why.
 pub async fn load(
     location: &Location,
     options: Options,
     cancel: &AtomicBool,
 ) -> Result<Loaded, LoadError> {
-    let vfs = &location.vfs;
-    let path = &location.path;
-    let meta = vfs.metadata(path).await?;
+    let meta = location.vfs.metadata(&location.path).await?;
     check(cancel)?;
     if meta.is_dir_like() {
         return list::load_dir(location, cancel).await;
     }
-    let name = path.file_name().unwrap_or_default();
     let size = meta.size();
+    let name = location.path.file_name().unwrap_or_default();
+    let mut problem = None;
+    if let Some(p) = options.previewers.iter().find(|p| p.matches(name)) {
+        match preview::load(location, p, size, cancel).await {
+            Ok(loaded) => return Ok(loaded),
+            Err(LoadError::Cancelled) => return Err(LoadError::Cancelled),
+            Err(LoadError::Failed(e)) => {
+                tracing::info!("previewer failed: {e}");
+                problem = Some(e);
+            }
+        }
+    }
+    let mut loaded = load_file(location, &options, size, cancel).await?;
+    if let Some(p) = problem {
+        loaded.note = Some(match loaded.note {
+            Some(n) => format!("{p} {n}"),
+            None => p,
+        });
+    }
+    Ok(loaded)
+}
+
+async fn load_file(
+    location: &Location,
+    options: &Options,
+    size: u64,
+    cancel: &AtomicBool,
+) -> Result<Loaded, LoadError> {
+    let vfs = &location.vfs;
+    let path = &location.path;
+    let name = path.file_name().unwrap_or_default();
 
     let archive_format = if location.is_local() {
         archive::detect(path).ok().flatten()
@@ -408,7 +442,10 @@ mod tests {
     use super::*;
     use std::io::{Cursor, Write};
 
-    const OPTIONS: Options = Options { dark: true };
+    const OPTIONS: Options = Options {
+        dark: true,
+        previewers: Vec::new(),
+    };
 
     fn run(location: &Location) -> Result<Loaded, LoadError> {
         let cancel = AtomicBool::new(false);

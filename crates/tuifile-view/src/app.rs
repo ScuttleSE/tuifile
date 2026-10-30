@@ -210,12 +210,14 @@ impl ViewerApp {
         let cancel = Arc::clone(&self.cancel);
         let tx = self.load_tx.clone();
         let ctx = ctx.clone();
-        let options = load::Options {
-            dark: self.palette.is_dark(),
-        };
+        let dark = self.palette.is_dark();
         let spawned = std::thread::Builder::new()
             .name("loader".into())
             .spawn(move || {
+                let options = load::Options {
+                    dark,
+                    previewers: load::preview::configured(),
+                };
                 let result = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
                     .build()

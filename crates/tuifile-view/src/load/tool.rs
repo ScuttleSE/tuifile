@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 /// The maximum number of bytes that the helper keeps from each output.
-const MAX_OUTPUT: u64 = 16 * 1024 * 1024;
+pub const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 /// The time between two checks of the child and of the cancel flag.
 const POLL: Duration = Duration::from_millis(10);
 
