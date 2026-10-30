@@ -17,7 +17,7 @@ and its result is Open.
 
 - `cargo xtask demo-dir` calls `xtask/src/demo9.rs`. The module makes
   `compare/left`, `compare/right`, `rename/` and `find/`. The compare
-  files have fixed times (14 November 2023, one hour later for the
+  files use set times (14 November 2023, one hour later for the
   newer files). `find/` has 2009 files, five with `needle`.
 - `docs/uat/09-search-rename-compare.md` has 29 tests and the known
   limits from the handoffs 0035 to 0040.

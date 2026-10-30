@@ -90,5 +90,6 @@ changes.
 - `crates/tuifile-core/src/rename.rs`: the names and the checks.
 - `crates/tuifile-core/src/ops/multi_rename.rs`: the runner.
 - `crates/tuifile/src/ops.rs`: the job queue and `run_job`.
-- `docs/handoff/0036-step-9-3-quick-filter.md`: the dialog patterns of
+- `docs/handoff/archive/0036-step-9-3-quick-filter.md`: the dialog
+  patterns of
   step 9.3.
