@@ -1,7 +1,89 @@
-//! Conversion of window events to key events.
+//! Conversion of window events to key events and mouse inputs.
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use eframe::egui::{Event, Key, Modifiers};
+use eframe::egui::{Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, Vec2};
+
+use crate::mouse::{MouseInput, MouseKind, WHEEL_ROWS};
+
+/// The number of lines that one page of the wheel scrolls.
+const PAGE_LINES: f32 = 20.0;
+
+/// The cell of the grid at a position. `origin` is the top left corner of
+/// the grid. `cell` is the size of one cell.
+fn cell_at(pos: Pos2, origin: Pos2, cell: Vec2) -> Option<(u16, u16)> {
+    let x = (pos.x - origin.x) / cell.x;
+    let y = (pos.y - origin.y) / cell.y;
+    let ok = |v: f32| v.is_finite() && (0.0..f32::from(u16::MAX)).contains(&v);
+    // The checks make sure that the casts do not saturate.
+    (ok(x) && ok(y)).then_some((x as u16, y as u16))
+}
+
+/// Convert the mouse events of one frame to mouse inputs.
+///
+/// `hover` is the position of the pointer. The wheel inputs use it.
+/// `wheel` keeps the part of a wheel step that is not complete. Each
+/// step of [`WHEEL_ROWS`] lines gives one input.
+pub fn mouse_inputs(
+    events: &[Event],
+    origin: Pos2,
+    cell: Vec2,
+    hover: Option<Pos2>,
+    wheel: &mut f32,
+) -> Vec<MouseInput> {
+    let mut out = Vec::new();
+    for event in events {
+        match event {
+            Event::PointerButton {
+                pos,
+                button,
+                pressed: true,
+                ..
+            } => {
+                let kind = match button {
+                    PointerButton::Primary => MouseKind::Left,
+                    PointerButton::Secondary => MouseKind::Right,
+                    _ => continue,
+                };
+                if let Some((col, row)) = cell_at(*pos, origin, cell) {
+                    out.push(MouseInput { kind, col, row });
+                }
+            }
+            Event::MouseWheel { unit, delta, .. } => {
+                let Some((col, row)) = hover.and_then(|p| cell_at(p, origin, cell)) else {
+                    continue;
+                };
+                let lines = match unit {
+                    MouseWheelUnit::Point => delta.y / cell.y / WHEEL_ROWS as f32,
+                    MouseWheelUnit::Line => delta.y,
+                    MouseWheelUnit::Page => delta.y * PAGE_LINES / WHEEL_ROWS as f32,
+                };
+                if !lines.is_finite() {
+                    continue;
+                }
+                *wheel += lines;
+                // A positive value moves the content down: the list scrolls up.
+                while *wheel >= 1.0 {
+                    *wheel -= 1.0;
+                    out.push(MouseInput {
+                        kind: MouseKind::WheelUp,
+                        col,
+                        row,
+                    });
+                }
+                while *wheel <= -1.0 {
+                    *wheel += 1.0;
+                    out.push(MouseInput {
+                        kind: MouseKind::WheelDown,
+                        col,
+                        row,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
 
 fn key_modifiers(m: &Modifiers) -> KeyModifiers {
     let mut out = KeyModifiers::NONE;
@@ -175,6 +257,60 @@ mod tests {
         let e = key_event(&press(Key::Num5, Modifiers::ALT)).unwrap();
         assert_eq!(e.code, KeyCode::Char('5'));
         assert_eq!(e.modifiers, KeyModifiers::ALT);
+    }
+
+    #[test]
+    fn mouse_events_give_cells() {
+        let cell = Vec2::new(10.0, 20.0);
+        let origin = Pos2::new(5.0, 5.0);
+        let click = |button, x, y| Event::PointerButton {
+            pos: Pos2::new(x, y),
+            button,
+            pressed: true,
+            modifiers: NONE,
+        };
+        let mut wheel = 0.0;
+        let events = [
+            click(PointerButton::Primary, 36.0, 46.0),
+            click(PointerButton::Secondary, 5.0, 5.0),
+            click(PointerButton::Middle, 5.0, 5.0),
+            click(PointerButton::Primary, 0.0, 0.0),
+        ];
+        let got = mouse_inputs(&events, origin, cell, None, &mut wheel);
+        assert_eq!(
+            got,
+            [
+                MouseInput {
+                    kind: MouseKind::Left,
+                    col: 3,
+                    row: 2
+                },
+                MouseInput {
+                    kind: MouseKind::Right,
+                    col: 0,
+                    row: 0
+                },
+            ]
+        );
+        let scroll = |unit, y| Event::MouseWheel {
+            unit,
+            delta: Vec2::new(0.0, y),
+            phase: eframe::egui::TouchPhase::Move,
+            source: eframe::egui::MouseWheelSource::Unknown,
+            modifiers: NONE,
+        };
+        let hover = Some(Pos2::new(50.0, 50.0));
+        let events = [scroll(MouseWheelUnit::Line, -2.0)];
+        let got = mouse_inputs(&events, origin, cell, hover, &mut wheel);
+        assert_eq!(got.len(), 2);
+        assert!(got.iter().all(|m| m.kind == MouseKind::WheelDown));
+        // 30 points are half a step of 3 rows of 20 points.
+        let events = [scroll(MouseWheelUnit::Point, 30.0)];
+        assert!(mouse_inputs(&events, origin, cell, hover, &mut wheel).is_empty());
+        let got = mouse_inputs(&events, origin, cell, hover, &mut wheel);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].kind, MouseKind::WheelUp);
+        assert!(mouse_inputs(&events, origin, cell, None, &mut wheel).is_empty());
     }
 
     #[test]

@@ -60,6 +60,54 @@ pub fn list_rows(height: u16) -> usize {
     usize::from(height.saturating_sub(RESERVED_LINES + BORDER_LINES + HEADER_LINES)).max(1)
 }
 
+/// The areas of the screen. The drawing code and the mouse code use them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Areas {
+    /// The two panels, with their borders. The left panel is first.
+    pub panels: [Rect; 2],
+    /// The column headers of the two panels.
+    pub headers: [Rect; 2],
+    /// The entry rows of the two panels.
+    pub lists: [Rect; 2],
+    /// The status bar.
+    pub status: Rect,
+    /// The function key bar.
+    pub keys: Rect,
+}
+
+impl Areas {
+    /// Calculate the areas for a screen. A screen that is too small gives `None`.
+    pub fn new(area: Rect) -> Option<Self> {
+        if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+            return None;
+        }
+        let [panels, status, keys] = Layout::vertical([
+            Constraint::Min(0),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        let [left, right] =
+            Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
+                .areas(panels);
+        let split = |r: Rect| {
+            let inner = Block::default().borders(Borders::ALL).inner(r);
+            let [h, l] = Layout::vertical([Constraint::Length(HEADER_LINES), Constraint::Min(0)])
+                .areas(inner);
+            (h, l)
+        };
+        let (lh, ll) = split(left);
+        let (rh, rl) = split(right);
+        Some(Self {
+            panels: [left, right],
+            headers: [lh, rh],
+            lists: [ll, rl],
+            status,
+            keys,
+        })
+    }
+}
+
 /// Draw the whole screen.
 pub fn draw(frame: &mut Frame, app: &App) {
     let t = &app.theme;
@@ -67,23 +115,15 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(bg) = t.bg {
         frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
-    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+    let Some(areas) = Areas::new(area) else {
         draw_too_small(frame, area, t);
         return;
-    }
-    let [panels, status, keys] = Layout::vertical([
-        Constraint::Min(0),
-        Constraint::Length(1),
-        Constraint::Length(1),
-    ])
-    .areas(area);
-    let [left, right] =
-        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(panels);
-    for (id, rect) in [left, right].into_iter().enumerate() {
+    };
+    for (id, rect) in areas.panels.into_iter().enumerate() {
         draw_panel(frame, rect, app.panels[id].tab(), id == app.active, t);
     }
-    draw_status(frame, status, app);
-    draw_key_bar(frame, keys, t);
+    draw_status(frame, areas.status, app);
+    draw_key_bar(frame, areas.keys, t);
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
     } else if app.progress_visible()

@@ -4,7 +4,10 @@ use std::io::{self, Stdout, stdout};
 
 use crossterm::{
     cursor::{Hide, Show},
-    event::{KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags},
+    event::{
+        DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
+        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    },
     execute,
     terminal::{
         EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
@@ -22,11 +25,11 @@ pub struct TerminalGuard {
 }
 
 impl TerminalGuard {
-    /// Enable raw mode and the alternate screen. Hide the cursor.
+    /// Enable raw mode, the alternate screen and the mouse. Hide the cursor.
     pub fn new() -> io::Result<Self> {
         enable_raw_mode()?;
         let mut out = stdout();
-        execute!(out, EnterAlternateScreen, Hide)?;
+        execute!(out, EnterAlternateScreen, EnableMouseCapture, Hide)?;
         let enhanced = supports_keyboard_enhancement().unwrap_or(false);
         if enhanced {
             execute!(
@@ -54,7 +57,7 @@ fn restore(enhanced: bool) {
     if enhanced {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(out, Show, LeaveAlternateScreen);
+    let _ = execute!(out, DisableMouseCapture, Show, LeaveAlternateScreen);
     let _ = disable_raw_mode();
 }
 

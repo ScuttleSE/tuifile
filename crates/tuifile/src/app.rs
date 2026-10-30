@@ -7,7 +7,7 @@ use std::{
 
 use crossterm::event::{Event, EventStream, KeyEvent};
 use futures::{Stream, StreamExt};
-use ratatui::{Terminal, backend::Backend};
+use ratatui::{Terminal, backend::Backend, layout::Rect};
 use std::{io, pin::Pin};
 use tokio::sync::mpsc;
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, Report};
@@ -20,6 +20,7 @@ use crate::{
         PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, Tone,
     },
     keymap::Keymap,
+    mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId},
     state::{SavedState, Side, StartPlan},
@@ -82,6 +83,8 @@ pub enum AppEvent {
 pub enum Input {
     /// The user pressed a key.
     Key(KeyEvent),
+    /// The user used the mouse.
+    Mouse(MouseInput),
     /// The size of the screen changed. The size is in character cells.
     Resize {
         /// The number of columns.
@@ -99,6 +102,7 @@ impl Input {
         match event {
             Event::Key(key) => Some(Self::Key(key)),
             Event::Resize(cols, rows) => Some(Self::Resize { cols, rows }),
+            Event::Mouse(m) => MouseInput::from_crossterm(m).map(Self::Mouse),
             _ => None,
         }
     }
@@ -183,6 +187,9 @@ pub struct App {
     pub progress_selected: usize,
     /// True when the user sent the progress dialog to the background.
     pub progress_hidden: bool,
+    /// The size of the screen in character cells.
+    pub screen: Rect,
+    clicks: ClickTracker,
     quit_pending: bool,
     dialog_keys: Keymap,
     watch: Option<WatchHandle>,
@@ -232,6 +239,8 @@ impl App {
             dialogs: Vec::new(),
             progress_selected: 0,
             progress_hidden: false,
+            screen: Rect::new(0, 0, 80, 24),
+            clicks: ClickTracker::default(),
             quit_pending: false,
             dialog_keys: Keymap::dialog(),
             watch: None,
@@ -273,6 +282,12 @@ impl App {
         self.list_rows = ui::list_rows(height);
         self.fix_scroll();
         self.dirty = true;
+    }
+
+    /// Set the size of the screen in character cells.
+    pub fn set_screen_size(&mut self, cols: u16, rows: u16) {
+        self.screen = Rect::new(0, 0, cols, rows);
+        self.set_terminal_height(rows);
     }
 
     /// Start a read of the directory of a panel in a background task.
@@ -421,6 +436,25 @@ impl App {
                 } else {
                     self.status_message = Some(("No job runs".into(), Severity::Info));
                 }
+            }
+            Action::ActivatePanel(panel) => self.active = panel,
+            Action::ClickRow { panel, row } => {
+                self.active = panel;
+                self.panels[panel].tab_mut().set_cursor(row);
+            }
+            Action::OpenRow { panel, row } => {
+                self.active = panel;
+                self.panels[panel].tab_mut().set_cursor(row);
+                let target = self.panels[panel].tab().open_target();
+                self.navigate(target);
+            }
+            Action::MarkRow { panel, row } => {
+                self.active = panel;
+                self.panels[panel].tab_mut().toggle_mark_at(row);
+            }
+            Action::Scroll { panel, delta } => {
+                let rows = self.list_rows;
+                self.panels[panel].tab_mut().scroll_by(delta, rows);
             }
             Action::Dialog(_) => {}
         }
@@ -905,11 +939,27 @@ impl App {
                     self.handle_action(action);
                 }
             }
-            Input::Resize { rows, .. } => self.set_terminal_height(rows),
+            Input::Mouse(m) => self.handle_mouse(m, std::time::Instant::now()),
+            Input::Resize { cols, rows } => self.set_screen_size(cols, rows),
             Input::Close => {
                 self.request_quit();
                 self.dirty = true;
             }
+        }
+    }
+
+    /// Change the state for a mouse input. `now` is the time of the input.
+    fn handle_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
+        if !self.dialogs.is_empty() || self.progress_visible() {
+            return;
+        }
+        let Some(areas) = ui::Areas::new(self.screen) else {
+            return;
+        };
+        let double = m.kind == MouseKind::Left && self.clicks.click(m.col, m.row, now);
+        let tabs = [self.panels[0].tab(), self.panels[1].tab()];
+        if let Some(action) = mouse::action(&areas, tabs, m, double) {
+            self.handle_action(action);
         }
     }
 
@@ -924,7 +974,8 @@ impl App {
         mut input: InputStream,
         mut rx: mpsc::UnboundedReceiver<AppEvent>,
     ) -> anyhow::Result<()> {
-        self.set_terminal_height(terminal.size()?.height);
+        let size = terminal.size()?;
+        self.set_screen_size(size.width, size.height);
         self.start();
         while !self.quit {
             if self.dirty {
@@ -1214,6 +1265,37 @@ mod tests {
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("~user/x"), PathBuf::from("~user/x"));
         assert_eq!(expand_home("/a"), PathBuf::from("/a"));
+    }
+
+    #[tokio::test]
+    async fn mouse_moves_marks_and_opens() {
+        use crate::mouse::{MouseInput, MouseKind};
+        use std::time::{Duration, Instant};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        std::fs::write(dir.path().join("z.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let at = |kind, col, row| MouseInput { kind, col, row };
+        let t = Instant::now();
+        // Rows: line 2 is "..", line 3 is "sub", line 4 is "z.txt".
+        app.handle_mouse(at(MouseKind::Left, 60, 4), t);
+        assert_eq!(app.active, 1);
+        assert_eq!(app.panels[1].tab().cursor(), 2);
+        app.handle_mouse(at(MouseKind::Right, 3, 4), t);
+        assert_eq!(app.active, 0);
+        assert!(app.panels[0].tab().is_marked(2));
+        assert_eq!(app.panels[0].tab().cursor(), 0);
+        app.handle_mouse(at(MouseKind::Left, 3, 3), t);
+        app.handle_mouse(at(MouseKind::Left, 3, 3), t + Duration::from_millis(100));
+        settle(&mut app, &mut rx).await;
+        assert!(app.panels[0].tab().location().path.ends_with("sub"));
+        // An open dialog takes the mouse away from the panels.
+        app.handle_action(Action::MakeDir);
+        app.handle_mouse(at(MouseKind::Left, 60, 2), t);
+        assert_eq!(app.active, 0);
     }
 
     #[test]

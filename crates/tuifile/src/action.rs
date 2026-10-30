@@ -1,6 +1,6 @@
 //! Actions that the keymap sends to the application.
 
-use crate::dialog::DialogAction;
+use crate::{dialog::DialogAction, panel::PanelId};
 
 /// A command that the user can start with a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +61,36 @@ pub enum Action {
     Delete,
     /// Show the progress dialog of the running job again.
     ShowJobs,
+    /// Make a panel the active panel. A mouse click gives it.
+    ActivatePanel(PanelId),
+    /// Make a panel the active panel and move its cursor to a row.
+    ClickRow {
+        /// The panel.
+        panel: PanelId,
+        /// The row index.
+        row: usize,
+    },
+    /// Move the cursor to a row and open the entry. A double click gives it.
+    OpenRow {
+        /// The panel.
+        panel: PanelId,
+        /// The row index.
+        row: usize,
+    },
+    /// Set or remove the mark of the entry in a row. A right click gives it.
+    MarkRow {
+        /// The panel.
+        panel: PanelId,
+        /// The row index.
+        row: usize,
+    },
+    /// Scroll the list of a panel. The wheel gives it.
+    Scroll {
+        /// The panel.
+        panel: PanelId,
+        /// The number of rows. A negative number scrolls up.
+        delta: isize,
+    },
     /// An action in the open dialog.
     Dialog(DialogAction),
 }

@@ -231,6 +231,13 @@ impl Tab {
         self.move_cursor(1);
     }
 
+    /// Set or remove the mark of the entry in row `index`. The cursor does not move.
+    pub fn toggle_mark_at(&mut self, index: usize) {
+        if let Some(i) = self.entry_index(index) {
+            self.set_mark(i, !self.marks[i]);
+        }
+    }
+
     /// Invert the marks of all visible entries.
     pub fn invert_marks(&mut self) {
         for k in 0..self.view.len() {
@@ -607,6 +614,22 @@ impl Tab {
         self.cursor = self.cursor.saturating_add_signed(delta).min(last);
     }
 
+    /// Move the cursor to row `index`. The cursor stops at the last row.
+    pub fn set_cursor(&mut self, index: usize) {
+        self.cursor = index.min(self.row_count().saturating_sub(1));
+    }
+
+    /// Scroll a list of `rows` rows by `delta` rows. The cursor moves
+    /// only when it goes out of the visible rows.
+    pub fn scroll_by(&mut self, delta: isize, rows: usize) {
+        let rows = rows.max(1);
+        let max = self.row_count().saturating_sub(rows);
+        self.scroll = self.scroll.saturating_add_signed(delta).min(max);
+        let last = self.scroll + rows - 1;
+        self.cursor = self.cursor.clamp(self.scroll, last);
+        self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+    }
+
     /// Move the cursor to the first row.
     pub fn cursor_home(&mut self) {
         self.cursor = 0;
@@ -939,6 +962,26 @@ mod tests {
         t.move_cursor(-1);
         t.fix_scroll(10);
         assert_eq!(t.scroll(), 40);
+    }
+
+    #[test]
+    fn scroll_by_keeps_cursor_visible() {
+        let entries: Vec<Entry> = (0..50).map(|i| file(&format!("f{i:02}"), 1)).collect();
+        let mut t = tab_at("/x", entries);
+        t.set_cursor(2);
+        t.scroll_by(3, 10);
+        assert_eq!((t.scroll(), t.cursor()), (3, 3));
+        t.scroll_by(-100, 10);
+        assert_eq!((t.scroll(), t.cursor()), (0, 3));
+        t.scroll_by(100, 10);
+        assert_eq!((t.scroll(), t.cursor()), (41, 41));
+        t.set_cursor(500);
+        assert_eq!(t.cursor(), 50);
+        t.toggle_mark_at(5);
+        assert!(t.is_marked(5));
+        assert_eq!(t.cursor(), 50);
+        t.toggle_mark_at(0);
+        assert!(!t.is_marked(0));
     }
 
     #[test]
