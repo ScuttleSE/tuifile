@@ -83,6 +83,24 @@ fn build_view(
         .collect()
 }
 
+/// The result of [`Tab::fail_load`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadFail {
+    /// The error belongs to an older read. The tab ignored it.
+    Stale,
+    /// The tab shows the error in its list.
+    Shown,
+    /// The new directory cannot be read. The tab stays in the old directory.
+    Kept,
+}
+
+/// A directory that the tab reads but does not show yet.
+#[derive(Debug)]
+struct Incoming {
+    location: Location,
+    select: Option<OsString>,
+}
+
 /// One directory view. The tab owns the entries and the order of the rows.
 ///
 /// When the location has a parent, row 0 is the row `..`. The other rows
@@ -108,6 +126,7 @@ pub struct Tab {
     abort: Option<AbortHandle>,
     select_name: Option<OsString>,
     clear_pending: bool,
+    incoming: Option<Incoming>,
     pending: Vec<Entry>,
     sort_seq: u64,
     sort_in_flight: bool,
@@ -136,6 +155,7 @@ impl Tab {
             abort: None,
             select_name: None,
             clear_pending: false,
+            incoming: None,
             pending: Vec::new(),
             sort_seq: 0,
             sort_in_flight: false,
@@ -241,6 +261,7 @@ impl Tab {
         self.loading = true;
         self.error = None;
         self.reset_sort_state();
+        self.incoming = None;
         self.load_started = Some(Instant::now());
         self.first_batch_seen = false;
         if keep_old {
@@ -256,14 +277,33 @@ impl Tab {
         self.abort = Some(handle);
     }
 
-    /// Change the location and put the cursor on `select` after the read.
+    /// Start a read of another directory. Return the generation number.
     ///
-    /// Call [`Tab::begin_load`] after this call.
-    pub fn set_location(&mut self, location: Location, select: Option<OsString>) {
-        self.location = location;
+    /// The tab keeps the old location, the old entries and the cursor
+    /// until the first batch or the end of the read arrives. Then the
+    /// tab changes to the new location and puts the cursor on `select`.
+    /// When the read fails, the tab stays in the old directory. See
+    /// [`Tab::fail_load`].
+    pub fn begin_navigate(&mut self, location: Location, select: Option<OsString>) -> u64 {
+        let generation = self.begin_load(true);
+        self.incoming = Some(Incoming { location, select });
+        generation
+    }
+
+    /// Start a new read of the same directory. Return the generation number.
+    ///
+    /// The tab puts the cursor on `select` when the entry exists.
+    pub fn reload(&mut self, select: Option<OsString>) -> u64 {
+        let generation = self.begin_load(true);
         self.select_name = select;
-        self.cursor = 0;
-        self.scroll = 0;
+        generation
+    }
+
+    /// The location that the current read uses.
+    pub fn load_location(&self) -> &Location {
+        self.incoming
+            .as_ref()
+            .map_or(&self.location, |i| &i.location)
     }
 
     /// Where the Open action goes. Return the location and the name to select.
@@ -339,17 +379,24 @@ impl Tab {
 
     /// Record a read error of the read with number `generation`.
     ///
-    /// Return false when the number is not the current one.
-    pub fn fail_load(&mut self, generation: u64, message: String) -> bool {
+    /// When the read was for another directory, the tab stays in the old
+    /// directory and returns [`LoadFail::Kept`]. Otherwise the tab shows
+    /// the error in its list.
+    pub fn fail_load(&mut self, generation: u64, message: String) -> LoadFail {
         if generation != self.generation {
-            return false;
+            return LoadFail::Stale;
         }
-        self.flush_clear();
         self.loading = false;
         self.abort = None;
+        self.load_started = None;
+        if self.incoming.take().is_some() {
+            self.clear_pending = false;
+            return LoadFail::Kept;
+        }
+        self.flush_clear();
         self.select_name = None;
         self.error = Some(message);
-        true
+        LoadFail::Shown
     }
 
     /// Ask for a new sort and a new set of visible rows.
@@ -533,6 +580,12 @@ impl Tab {
         if self.clear_pending {
             self.clear_pending = false;
             self.clear_entries();
+        }
+        if let Some(i) = self.incoming.take() {
+            self.location = i.location;
+            self.select_name = i.select;
+            self.cursor = 0;
+            self.scroll = 0;
         }
     }
 
@@ -729,8 +782,7 @@ mod tests {
         let (loc, select) = t.parent_target().expect("has parent");
         assert_eq!(loc, Location::local("/x"));
         assert_eq!(select.as_deref(), Some(OsStr::new("y")));
-        t.set_location(loc, select);
-        let g = t.begin_load(false);
+        let g = t.begin_navigate(loc, select);
         t.apply_batch(g, vec![dir("a"), dir("y"), dir("z")], false);
         assert_eq!(cursor_name(&t), "y");
         t.apply_batch(g, vec![dir("b")], false);
@@ -762,7 +814,7 @@ mod tests {
         assert_ne!(g1, g2);
         assert!(!t.apply_batch(g1, vec![file("old", 1)], false));
         assert!(!t.finish_load(g1));
-        assert!(!t.fail_load(g1, "x".into()));
+        assert_eq!(t.fail_load(g1, "x".into()), LoadFail::Stale);
         assert_eq!(t.entry_count(), 0);
         assert!(t.is_loading());
         assert!(t.apply_batch(g2, vec![file("new", 1)], false));
@@ -785,7 +837,7 @@ mod tests {
     fn error_is_recorded() {
         let mut t = Tab::new(Location::local("/x"));
         let g = t.begin_load(false);
-        assert!(t.fail_load(g, "denied".into()));
+        assert_eq!(t.fail_load(g, "denied".into()), LoadFail::Shown);
         assert_eq!(t.error(), Some("denied"));
         assert!(!t.is_loading());
         t.begin_load(false);
@@ -867,5 +919,48 @@ mod tests {
         t.apply_sort(jg, seq, job.run(), false);
         let again = t.take_sort_job().expect("second job");
         assert_eq!(again.sort_seq, seq + 1);
+    }
+
+    #[test]
+    fn navigation_keeps_old_directory_until_first_batch() {
+        let mut t = tab_at("/x/y", vec![file("f", 1), file("g", 1)]);
+        t.move_cursor(2);
+        let g = t.begin_navigate(Location::local("/x/z"), Some("q".into()));
+        assert_eq!(t.location(), &Location::local("/x/y"));
+        assert_eq!(t.load_location(), &Location::local("/x/z"));
+        assert_eq!(cursor_name(&t), "g");
+        assert!(!t.apply_batch(g - 1, vec![dir("stale")], false));
+        assert_eq!(t.location(), &Location::local("/x/y"));
+        assert!(t.apply_batch(g, vec![dir("p"), dir("q")], false));
+        assert_eq!(t.location(), &Location::local("/x/z"));
+        assert_eq!(t.load_location(), &Location::local("/x/z"));
+        assert_eq!(t.entry_count(), 2);
+        assert_eq!(cursor_name(&t), "q");
+    }
+
+    #[test]
+    fn navigation_to_empty_directory_switches_on_done() {
+        let mut t = tab_at("/x/y", vec![file("f", 1)]);
+        let g = t.begin_navigate(Location::local("/x/z"), None);
+        assert!(t.finish_load(g));
+        assert_eq!(t.location(), &Location::local("/x/z"));
+        assert_eq!(t.entry_count(), 0);
+    }
+
+    #[test]
+    fn failed_navigation_keeps_old_directory() {
+        let mut t = tab_at("/x/y", vec![file("f", 1), file("g", 1)]);
+        t.move_cursor(2);
+        let g = t.begin_navigate(Location::local("/x/z"), Some("q".into()));
+        assert_eq!(t.fail_load(g, "denied".into()), LoadFail::Kept);
+        assert_eq!(t.location(), &Location::local("/x/y"));
+        assert_eq!(t.load_location(), &Location::local("/x/y"));
+        assert_eq!(t.error(), None);
+        assert!(!t.is_loading());
+        assert_eq!(t.entry_count(), 2);
+        assert_eq!(cursor_name(&t), "g");
+        // The pending cursor name of the failed read does not stay.
+        t.resort(false);
+        assert_eq!(cursor_name(&t), "g");
     }
 }

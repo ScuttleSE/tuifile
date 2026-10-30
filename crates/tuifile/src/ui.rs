@@ -12,7 +12,7 @@ use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
-    app::App,
+    app::{App, Severity},
     panel::{Row, Tab},
     theme::Theme,
 };
@@ -117,10 +117,18 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
     let right_width = right.content.width() as u16;
     let [left_rect, right_rect] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(rect);
-    let left = match tab.row(tab.cursor()) {
-        Some(Row::Entry(e)) => entry_info(e, t),
-        Some(Row::Parent) => vec![Span::styled("..", base)],
-        None => Vec::new(),
+    let left = match (&app.status_message, tab.row(tab.cursor())) {
+        (Some((text, severity)), _) => {
+            let color = match severity {
+                Severity::Info => t.fg,
+                Severity::Warn => t.warn,
+                Severity::Error => t.crit,
+            };
+            vec![Span::styled(text.clone(), base.fg(color))]
+        }
+        (None, Some(Row::Entry(e))) => entry_info(e, t),
+        (None, Some(Row::Parent)) => vec![Span::styled("..", base)],
+        (None, None) => Vec::new(),
     };
     frame.render_widget(Paragraph::new(Line::from(left)).style(base), left_rect);
     frame.render_widget(Paragraph::new(Line::from(right)).style(base), right_rect);

@@ -1,16 +1,19 @@
 //! The state of the application and the event loop.
 
-use std::{ffi::OsString, path::PathBuf};
+use std::{
+    ffi::OsString,
+    path::{Path, PathBuf},
+};
 
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use tokio::sync::mpsc;
-use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey};
+use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, VfsError};
 
 use crate::{
     action::Action,
     keymap::Keymap,
-    panel::{Panel, PanelId},
+    panel::{LoadFail, Panel, PanelId},
     terminal::Tui,
     theme::Theme,
     ui,
@@ -58,6 +61,35 @@ pub enum AppEvent {
     },
 }
 
+/// How important a message in the status bar is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    /// Normal information.
+    Info,
+    /// A warning.
+    Warn,
+    /// An error.
+    Error,
+}
+
+/// Make the text of a read error, for example `Cannot open docs: Permission denied`.
+fn read_error_text(path: &Path, error: &VfsError) -> String {
+    let name = path.file_name().map_or_else(
+        || path.display().to_string(),
+        |n| n.to_string_lossy().into_owned(),
+    );
+    let reason = match error {
+        VfsError::Io { source, .. } => {
+            let text = source.to_string();
+            let cut = text.find(" (os error").unwrap_or(text.len());
+            text[..cut].to_string()
+        }
+        VfsError::NotFound(_) => "No such directory".to_string(),
+        other => other.to_string(),
+    };
+    format!("Cannot open {name}: {reason}")
+}
+
 /// The state of the application.
 pub struct App {
     /// The two panels. The left panel is first.
@@ -68,6 +100,8 @@ pub struct App {
     pub show_hidden: bool,
     /// The number of entry rows that a panel can show.
     pub list_rows: usize,
+    /// A message for the status bar. The next action clears it.
+    pub status_message: Option<(String, Severity)>,
     /// The colors.
     pub theme: Theme,
     /// True when the program must leave the loop.
@@ -94,6 +128,7 @@ impl App {
             active: 0,
             show_hidden: false,
             list_rows: ui::list_rows(24),
+            status_message: None,
             theme: Theme::phosphor(),
             quit: false,
             dirty: true,
@@ -106,8 +141,10 @@ impl App {
 
     /// Start the first read of both panels. Call it inside the runtime.
     pub fn start(&mut self) {
-        self.load(0, false, None);
-        self.load(1, false, None);
+        for id in 0..2 {
+            let generation = self.panels[id].tab_mut().begin_load(false);
+            self.spawn_read(id, generation);
+        }
     }
 
     /// Set the size of the lists from the height of the terminal.
@@ -121,14 +158,8 @@ impl App {
     ///
     /// The task sends its data as [`AppEvent`] messages. The tab stops
     /// the task of the previous read.
-    fn load(&mut self, id: PanelId, keep_old: bool, select: Option<OsString>) {
-        let tab = self.panels[id].tab_mut();
-        if select.is_some() {
-            let loc = tab.location().clone();
-            tab.set_location(loc, select);
-        }
-        let generation = tab.begin_load(keep_old);
-        let location = tab.location().clone();
+    fn spawn_read(&mut self, id: PanelId, generation: u64) {
+        let location = self.panels[id].tab().load_location().clone();
         let tx = self.tx.clone();
         let handle = tokio::spawn(async move {
             let mut rx = location.vfs.read_dir(&location.path, DEFAULT_BATCH);
@@ -143,7 +174,7 @@ impl App {
                         let _ = tx.send(AppEvent::DirError {
                             panel: id,
                             generation,
-                            message: e.to_string(),
+                            message: read_error_text(&location.path, &e),
                         });
                         return;
                     }
@@ -163,8 +194,8 @@ impl App {
     fn navigate(&mut self, target: Option<(Location, Option<OsString>)>) {
         if let Some((location, select)) = target {
             let id = self.active;
-            self.panels[id].tab_mut().set_location(location, select);
-            self.load(id, false, None);
+            let generation = self.panels[id].tab_mut().begin_navigate(location, select);
+            self.spawn_read(id, generation);
         }
     }
 
@@ -198,6 +229,7 @@ impl App {
 
     /// Change the state for an action.
     pub fn handle_action(&mut self, action: Action) {
+        self.status_message = None;
         let show_hidden = self.show_hidden;
         let page = self.list_rows.saturating_sub(1).max(1) as isize;
         let id = self.active;
@@ -241,7 +273,8 @@ impl App {
                     .tab()
                     .cursor_entry()
                     .map(|e| e.name().to_os_string());
-                self.load(id, true, name);
+                let generation = self.panels[id].tab_mut().reload(name);
+                self.spawn_read(id, generation);
             }
         }
         self.dispatch_sorts();
@@ -270,7 +303,12 @@ impl App {
                 generation,
                 message,
             } => {
-                self.panels[panel].tab_mut().fail_load(generation, message);
+                let result = self.panels[panel]
+                    .tab_mut()
+                    .fail_load(generation, message.clone());
+                if result == LoadFail::Kept {
+                    self.status_message = Some((message, Severity::Error));
+                }
             }
             AppEvent::SortDone {
                 panel,
@@ -482,5 +520,44 @@ mod tests {
         assert!(!header.contains("Name↑"), "{header:?}");
         // The first row follows the header.
         assert!(line(&term, 2).contains(".."));
+    }
+
+    #[tokio::test]
+    async fn unreadable_directory_is_not_entered() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let locked = dir.path().join("noaccess-dir");
+        std::fs::create_dir(&locked).expect("mkdir");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).expect("chmod");
+        if std::fs::read_dir(&locked).is_ok() {
+            // The user is root. The test cannot make an unreadable directory.
+            std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod");
+            return;
+        }
+        std::fs::write(dir.path().join("zfile"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::CursorDown);
+        app.handle_action(Action::Open);
+        settle(&mut app, &mut rx).await;
+        let t = app.panels[0].tab();
+        assert_eq!(t.location().path, dir.path());
+        assert_eq!(t.error(), None);
+        assert_eq!(t.entry_count(), 2);
+        assert_eq!(
+            app.status_message,
+            Some((
+                "Cannot open noaccess-dir: Permission denied".to_string(),
+                Severity::Error
+            ))
+        );
+        let mut term = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        assert!(line(&term, 22).contains("Cannot open noaccess-dir: Permission denied"));
+        app.handle_action(Action::CursorUp);
+        assert_eq!(app.status_message, None);
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
     }
 }
