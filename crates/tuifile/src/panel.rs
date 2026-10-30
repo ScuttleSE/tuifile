@@ -178,6 +178,11 @@ impl Tab {
         self.order
     }
 
+    /// Set the sort order. Call it before the first read.
+    pub fn set_order(&mut self, order: SortOrder) {
+        self.order = order;
+    }
+
     /// The index of the cursor row.
     pub fn cursor(&self) -> usize {
         self.cursor

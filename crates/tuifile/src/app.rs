@@ -8,12 +8,13 @@ use std::{
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use tokio::sync::mpsc;
-use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, VfsError};
+use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, VfsError};
 
 use crate::{
     action::Action,
     keymap::Keymap,
     panel::{LoadFail, Panel, PanelId},
+    state::{SavedState, Side, StartPlan},
     terminal::Tui,
     theme::Theme,
     ui,
@@ -116,17 +117,35 @@ pub struct App {
 impl App {
     /// Make the state and the channel for background tasks.
     ///
-    /// Both panels show `start_dir`. Call [`App::start`] to read the
-    /// directories.
+    /// Both panels show `start_dir`.
     pub fn new(start_dir: PathBuf) -> (Self, mpsc::UnboundedReceiver<AppEvent>) {
-        let (tx, rx) = mpsc::unbounded_channel();
-        let app = Self {
-            panels: [
-                Panel::new(Location::local(start_dir.clone())),
-                Panel::new(Location::local(start_dir)),
-            ],
-            active: 0,
+        Self::from_plan(&StartPlan {
+            left: start_dir.clone(),
+            right: start_dir,
+            active: Side::Left,
             show_hidden: false,
+            orders: [SortOrder::default(); 2],
+        })
+    }
+
+    /// Make the state from a start plan. Call [`App::start`] to read the
+    /// directories.
+    pub fn from_plan(plan: &StartPlan) -> (Self, mpsc::UnboundedReceiver<AppEvent>) {
+        let (tx, rx) = mpsc::unbounded_channel();
+        let mut panels = [
+            Panel::new(Location::local(plan.left.clone())),
+            Panel::new(Location::local(plan.right.clone())),
+        ];
+        for (p, order) in panels.iter_mut().zip(plan.orders) {
+            p.tab_mut().set_order(order);
+        }
+        let app = Self {
+            panels,
+            active: match plan.active {
+                Side::Left => 0,
+                Side::Right => 1,
+            },
+            show_hidden: plan.show_hidden,
             list_rows: ui::list_rows(24),
             status_message: None,
             theme: Theme::phosphor(),
@@ -137,6 +156,23 @@ impl App {
             tx,
         };
         (app, rx)
+    }
+
+    /// Collect the data for the state file.
+    pub fn snapshot(&self) -> SavedState {
+        let [l, r] = &self.panels;
+        SavedState {
+            left: Some(l.tab().location().path.clone()),
+            right: Some(r.tab().location().path.clone()),
+            active: if self.active == 0 {
+                Side::Left
+            } else {
+                Side::Right
+            },
+            show_hidden: self.show_hidden,
+            left_sort: l.tab().order().into(),
+            right_sort: r.tab().order().into(),
+        }
     }
 
     /// Start the first read of both panels. Call it inside the runtime.
@@ -559,5 +595,30 @@ mod tests {
         app.handle_action(Action::CursorUp);
         assert_eq!(app.status_message, None);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    }
+
+    #[test]
+    fn plan_and_snapshot_round_trip() {
+        let plan = StartPlan {
+            left: "/tmp".into(),
+            right: "/usr".into(),
+            active: Side::Right,
+            show_hidden: true,
+            orders: [
+                SortOrder {
+                    key: SortKey::Size,
+                    descending: true,
+                },
+                SortOrder::default(),
+            ],
+        };
+        let (app, _rx) = App::from_plan(&plan);
+        assert_eq!(app.active, 1);
+        let s = app.snapshot();
+        assert_eq!(s.left.as_deref(), Some(Path::new("/tmp")));
+        assert_eq!(s.right.as_deref(), Some(Path::new("/usr")));
+        assert_eq!(s.active, Side::Right);
+        assert!(s.show_hidden);
+        assert_eq!(SortOrder::from(s.left_sort), plan.orders[0]);
     }
 }

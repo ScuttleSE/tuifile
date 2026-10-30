@@ -1,13 +1,19 @@
 //! tuifile: a terminal file manager with two panels.
 
-use std::{env, fs::OpenOptions, path::PathBuf};
+use std::{
+    env,
+    fs::OpenOptions,
+    path::{Path, PathBuf},
+};
 
 use anyhow::Context;
-use tuifile::{app, process_start, terminal};
+use tuifile::{app, process_start, state, terminal};
 
 const HELP: &str = "tuifile: a terminal file manager with two panels
 
 Usage: tuifile [DIRECTORY]
+
+Without DIRECTORY, tuifile opens the directories of the last run.
 
 Options:
   -h, --help     Show this text.
@@ -15,11 +21,7 @@ Options:
 ";
 
 fn init_logging() -> anyhow::Result<()> {
-    let base = match env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
-        Some(v) => PathBuf::from(v),
-        None => PathBuf::from(env::var_os("HOME").context("HOME is not set")?).join(".local/state"),
-    };
-    let dir = base.join("tuifile");
+    let dir = state::state_dir().context("HOME is not set")?;
     std::fs::create_dir_all(&dir)?;
     let file = OpenOptions::new()
         .create(true)
@@ -52,22 +54,36 @@ async fn main() -> anyhow::Result<()> {
             _ => start = Some(PathBuf::from(arg)),
         }
     }
-    let start = match start {
-        Some(p) => p,
-        None => env::current_dir()?,
+    let cwd = env::current_dir()?;
+    let arg = match start {
+        Some(p) => Some(
+            std::fs::canonicalize(&p)
+                .with_context(|| format!("Cannot open directory {}", p.display()))?,
+        ),
+        None => None,
     };
-    let start = std::fs::canonicalize(&start)
-        .with_context(|| format!("Cannot open directory {}", start.display()))?;
 
     init_logging()?;
-    tracing::info!("start in {}", start.display());
+    let state_path = state::state_path();
+    let saved = state_path.as_deref().and_then(state::load);
+    let plan = state::plan_start(saved.as_ref(), arg.as_deref(), &cwd, Path::is_dir);
+    tracing::info!(
+        "start in {} and {}",
+        plan.left.display(),
+        plan.right.display()
+    );
     terminal::install_panic_hook();
 
     let guard = terminal::TerminalGuard::new()?;
     let mut tui = guard.terminal()?;
-    let (mut app, rx) = app::App::new(start);
+    let (mut app, rx) = app::App::from_plan(&plan);
     let result = app.run(&mut tui, rx).await;
     drop(guard);
+    if let Some(path) = &state_path
+        && let Err(e) = state::save(path, &app.snapshot())
+    {
+        tracing::error!("cannot save {}: {e}", path.display());
+    }
     if let Err(e) = &result {
         tracing::error!("exit with error: {e:#}");
     }

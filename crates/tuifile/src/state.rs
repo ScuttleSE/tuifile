@@ -1,0 +1,348 @@
+//! The state file. It keeps the directories and the sort orders between runs.
+
+use std::{
+    env,
+    fs::{self, File},
+    io::{self, Write},
+    path::{Path, PathBuf},
+};
+
+use serde::{Deserialize, Serialize};
+use tuifile_core::{SortKey, SortOrder};
+
+/// The panel that is active.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Side {
+    /// The left panel.
+    #[default]
+    Left,
+    /// The right panel.
+    Right,
+}
+
+/// The key of a sort in the state file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SavedKey {
+    /// Sort by name.
+    #[default]
+    Name,
+    /// Sort by extension.
+    Extension,
+    /// Sort by size.
+    Size,
+    /// Sort by modification time.
+    Time,
+}
+
+/// The sort order of one panel in the state file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedSort {
+    /// The sort key.
+    pub key: SavedKey,
+    /// True for the reverse order.
+    pub descending: bool,
+}
+
+impl From<SortOrder> for SavedSort {
+    fn from(o: SortOrder) -> Self {
+        let key = match o.key {
+            SortKey::Name => SavedKey::Name,
+            SortKey::Extension => SavedKey::Extension,
+            SortKey::Size => SavedKey::Size,
+            SortKey::Time => SavedKey::Time,
+        };
+        Self {
+            key,
+            descending: o.descending,
+        }
+    }
+}
+
+impl From<SavedSort> for SortOrder {
+    fn from(s: SavedSort) -> Self {
+        let key = match s.key {
+            SavedKey::Name => SortKey::Name,
+            SavedKey::Extension => SortKey::Extension,
+            SavedKey::Size => SortKey::Size,
+            SavedKey::Time => SortKey::Time,
+        };
+        Self {
+            key,
+            descending: s.descending,
+        }
+    }
+}
+
+/// The data in the state file. Each field has a default.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedState {
+    /// The directory of the left panel.
+    pub left: Option<PathBuf>,
+    /// The directory of the right panel.
+    pub right: Option<PathBuf>,
+    /// The active panel.
+    pub active: Side,
+    /// True when the panels show hidden entries.
+    pub show_hidden: bool,
+    /// The sort order of the left panel.
+    pub left_sort: SavedSort,
+    /// The sort order of the right panel.
+    pub right_sort: SavedSort,
+}
+
+/// What the program needs at the start: the directories and the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartPlan {
+    /// The directory of the left panel.
+    pub left: PathBuf,
+    /// The directory of the right panel.
+    pub right: PathBuf,
+    /// The active panel.
+    pub active: Side,
+    /// True when the panels show hidden entries.
+    pub show_hidden: bool,
+    /// The sort orders of the left and the right panel.
+    pub orders: [SortOrder; 2],
+}
+
+/// The directory of the state file and of the log file.
+///
+/// It is `$XDG_STATE_HOME/tuifile`, or `~/.local/state/tuifile`.
+pub fn state_dir() -> Option<PathBuf> {
+    let base = match env::var_os("XDG_STATE_HOME").filter(|v| !v.is_empty()) {
+        Some(v) => PathBuf::from(v),
+        None => PathBuf::from(env::var_os("HOME").filter(|v| !v.is_empty())?).join(".local/state"),
+    };
+    Some(base.join("tuifile"))
+}
+
+/// The path of the state file.
+pub fn state_path() -> Option<PathBuf> {
+    state_dir().map(|d| d.join("state.toml"))
+}
+
+/// Read the state file. A missing or a damaged file gives `None`.
+pub fn load(path: &Path) -> Option<SavedState> {
+    let text = match fs::read_to_string(path) {
+        Ok(t) => t,
+        Err(e) => {
+            if e.kind() != io::ErrorKind::NotFound {
+                tracing::warn!("cannot read {}: {e}", path.display());
+            }
+            return None;
+        }
+    };
+    match toml::from_str(&text) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            tracing::warn!("cannot parse {}: {e}", path.display());
+            None
+        }
+    }
+}
+
+/// Write the state file.
+///
+/// The function writes a temporary file in the same directory, calls
+/// `fsync` and then renames it. A crash does not leave a partial file.
+pub fn save(path: &Path, state: &SavedState) -> io::Result<()> {
+    let text = toml::to_string_pretty(state).map_err(io::Error::other)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("the state path has no directory"))?;
+    fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".state.toml.tmp{}", std::process::id()));
+    let result = (|| {
+        let mut file = File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, path)?;
+        File::open(dir)?.sync_all()
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Find the directory to show for a saved path.
+///
+/// Walk up from `path` to the nearest directory that exists. When no
+/// directory exists, use `fallback`. `is_dir` checks one path.
+pub fn resolve_dir(path: &Path, fallback: &Path, is_dir: impl Fn(&Path) -> bool) -> PathBuf {
+    path.ancestors()
+        .find(|p| !p.as_os_str().is_empty() && is_dir(p))
+        .map_or_else(|| fallback.to_path_buf(), Path::to_path_buf)
+}
+
+/// Decide the start directories and settings.
+///
+/// Without `arg`, both panels use the saved directories. With `arg`,
+/// the left panel is the active panel and uses `arg`. The right panel
+/// uses its saved directory, or `arg` when there is none. `cwd` is the
+/// last choice for a directory.
+pub fn plan_start(
+    saved: Option<&SavedState>,
+    arg: Option<&Path>,
+    cwd: &Path,
+    is_dir: impl Fn(&Path) -> bool,
+) -> StartPlan {
+    let default = SavedState::default();
+    let saved = saved.unwrap_or(&default);
+    let resolve = |p: &Path| resolve_dir(p, cwd, &is_dir);
+    let saved_left = saved.left.as_deref().map(resolve);
+    let saved_right = saved.right.as_deref().map(resolve);
+    let (left, right, active) = match arg {
+        Some(a) => {
+            let a = a.to_path_buf();
+            let right = saved_right.unwrap_or_else(|| a.clone());
+            (a, right, Side::Left)
+        }
+        None => {
+            let left = saved_left.unwrap_or_else(|| cwd.to_path_buf());
+            let right = saved_right.unwrap_or_else(|| left.clone());
+            (left, right, saved.active)
+        }
+    };
+    StartPlan {
+        left,
+        right,
+        active,
+        show_hidden: saved.show_hidden,
+        orders: [saved.left_sort.into(), saved.right_sort.into()],
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    fn sample() -> SavedState {
+        SavedState {
+            left: Some("/home/a".into()),
+            right: Some("/tmp".into()),
+            active: Side::Right,
+            show_hidden: true,
+            left_sort: SavedSort {
+                key: SavedKey::Size,
+                descending: true,
+            },
+            right_sort: SavedSort::default(),
+        }
+    }
+
+    #[test]
+    fn round_trip() {
+        let s = sample();
+        let text = toml::to_string_pretty(&s).unwrap();
+        assert!(text.contains("active = \"right\""), "{text}");
+        assert!(text.contains("key = \"size\""), "{text}");
+        assert_eq!(toml::from_str::<SavedState>(&text).unwrap(), s);
+    }
+
+    #[test]
+    fn missing_fields_use_defaults() {
+        let s: SavedState = toml::from_str("left = \"/x\"\n").unwrap();
+        assert_eq!(s.left.as_deref(), Some(Path::new("/x")));
+        assert_eq!(s.right, None);
+        assert_eq!(s.active, Side::Left);
+        assert!(!s.show_hidden);
+        assert!(toml::from_str::<SavedState>("active = \"up\"").is_err());
+    }
+
+    #[test]
+    fn sort_order_conversion() {
+        let o = SortOrder {
+            key: SortKey::Time,
+            descending: true,
+        };
+        assert_eq!(SortOrder::from(SavedSort::from(o)), o);
+    }
+
+    #[test]
+    fn save_and_load_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/state.toml");
+        assert_eq!(load(&path), None);
+        save(&path, &sample()).unwrap();
+        assert_eq!(load(&path), Some(sample()));
+        let mut changed = sample();
+        changed.show_hidden = false;
+        save(&path, &changed).unwrap();
+        assert_eq!(load(&path), Some(changed));
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names, ["state.toml"]);
+        fs::write(&path, "not [valid").unwrap();
+        assert_eq!(load(&path), None);
+    }
+
+    fn dirs(list: &'static [&'static str]) -> impl Fn(&Path) -> bool {
+        move |p| list.iter().any(|d| Path::new(d) == p)
+    }
+
+    #[test]
+    fn resolve_walks_up() {
+        let is_dir = dirs(&["/", "/a", "/a/b"]);
+        let cwd = Path::new("/cwd");
+        assert_eq!(
+            resolve_dir(Path::new("/a/b"), cwd, &is_dir),
+            Path::new("/a/b")
+        );
+        assert_eq!(
+            resolve_dir(Path::new("/a/b/c/d"), cwd, &is_dir),
+            Path::new("/a/b")
+        );
+        assert_eq!(resolve_dir(Path::new("/x/y"), cwd, &is_dir), Path::new("/"));
+        assert_eq!(resolve_dir(Path::new("/x"), cwd, dirs(&[])), cwd);
+        assert_eq!(
+            resolve_dir(Path::new("rel"), cwd, dirs(&["rel"])),
+            Path::new("rel")
+        );
+        assert_eq!(resolve_dir(Path::new("rel/x"), cwd, dirs(&[])), cwd);
+    }
+
+    #[test]
+    fn plan_without_argument_restores_all() {
+        let is_dir = dirs(&["/", "/home", "/tmp"]);
+        let plan = plan_start(Some(&sample()), None, Path::new("/cwd"), is_dir);
+        assert_eq!(plan.left, Path::new("/home"));
+        assert_eq!(plan.right, Path::new("/tmp"));
+        assert_eq!(plan.active, Side::Right);
+        assert!(plan.show_hidden);
+        assert!(plan.orders[0].descending);
+        assert_eq!(plan.orders[0].key, SortKey::Size);
+    }
+
+    #[test]
+    fn plan_without_state_uses_cwd() {
+        let plan = plan_start(None, None, Path::new("/cwd"), dirs(&[]));
+        assert_eq!(plan.left, Path::new("/cwd"));
+        assert_eq!(plan.right, Path::new("/cwd"));
+        assert_eq!(plan.active, Side::Left);
+        assert!(!plan.show_hidden);
+    }
+
+    #[test]
+    fn plan_with_argument() {
+        let is_dir = dirs(&["/", "/tmp"]);
+        let plan = plan_start(
+            Some(&sample()),
+            Some(Path::new("/arg")),
+            Path::new("/cwd"),
+            is_dir,
+        );
+        assert_eq!(plan.left, Path::new("/arg"));
+        assert_eq!(plan.right, Path::new("/tmp"));
+        assert_eq!(plan.active, Side::Left);
+        let plan = plan_start(None, Some(Path::new("/arg")), Path::new("/cwd"), dirs(&[]));
+        assert_eq!(plan.right, Path::new("/arg"));
+    }
+}
