@@ -58,6 +58,12 @@ use". The tool `doclint` finds these words.
 | **base theme** | The built-in theme that gives the missing colors of a theme file. | |
 | **config** | The settings file `~/.config/tuifile/config.toml`. | |
 | **hotlist** | The list of directories that the user saved for fast access. | "bookmarks", "favorites" |
+| **remote VFS** | A VFS that gives access to the files on a server through SFTP or FTP. The user can read and write. | |
+| **connection** | The data that tuifile needs to open a remote VFS: the protocol, the user, the host, the port and the start path. | "site", "bookmark" |
+| **connection menu** | The list of connections that Ctrl+F opens. | "site manager" |
+| **host key** | The public key of an SSH server. tuifile compares it with `~/.ssh/known_hosts`. | |
+| **upload** | A copy to a remote VFS. | |
+| **download** | A copy from a remote VFS to a local directory. | |
 | **milestone** | One part of the plan in `docs/PLAN.md`. | |
 | **step** | One part of a milestone. One session of an agent does one step. | |
 | **UAT** | User acceptance test. A test of the look and feel by the user at the end of a milestone. | |

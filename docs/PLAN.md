@@ -175,6 +175,8 @@ The default keymap is the keymap of Double Commander.
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
 | Alt+O | Open the menu "Open with" for the cursor file. |
 | Alt+T | Open the theme menu. |
+| Ctrl+F | Open the connection menu. |
+| Ctrl+Shift+F | Close the remote VFS of the active panel. |
 | Other text keys | Write in the command line. |
 
 ### Keymap changes
@@ -204,7 +206,7 @@ rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
 back forward history hotlist pack follow view_focused clip_copy
 clip_cut clip_paste copy_paths open_with find multi_rename
-quick_filter compare preview_panel stop_search
+quick_filter compare preview_panel stop_search connect disconnect
 ```
 
 Example:
@@ -874,6 +876,136 @@ time and the permissions. The preview reads a maximum of 1 MiB of a
 file. The read occurs in a background task. A fast change of the
 cursor does not show an old result. The mouse wheel scrolls the
 preview. The state file keeps the state of the preview panel.
+
+## Remote file systems
+
+A remote VFS gives access to the files on a server. Milestone 10 adds
+SFTP first, then FTP and FTPS.
+
+| Protocol | Crate | URL |
+|---|---|---|
+| SFTP | `russh` with the `ring` backend, `russh-sftp` | `sftp://user@host:port/path` |
+| FTP | `suppaftp` with the `tokio` feature | `ftp://user@host:port/path` |
+| FTPS (explicit TLS) | `suppaftp` with `tokio-rustls-ring` | `ftps://user@host:port/path` |
+
+All crates have the license MIT or Apache-2.0. The default ports are 22
+for SFTP and 21 for FTP and FTPS. The default path is the home
+directory of the user on the server.
+
+### Connections
+
+The section `[[connection]]` of the config keeps the connections. The
+config does not keep passwords.
+
+    [[connection]]
+    name = "web server"
+    url = "sftp://deploy@example.org/var/www"
+    identity = "~/.ssh/id_ed25519"
+
+The key `identity` is optional. It is the path of a private key file.
+
+Ctrl+F opens the connection menu. The menu shows the connections of
+the config and the entry "Quick connect". Enter on a connection opens
+it in the active panel. "Quick connect" asks for a URL. Insert saves
+the current remote location of the active panel as a new connection.
+Delete removes the connection from the config. The program writes the
+config with a temporary file and a rename. Ctrl+Shift+F closes the
+remote VFS of the active panel. The panel goes back to the last local
+directory of the tab.
+
+### Open a connection
+
+The connection opens in a background task. The status bar shows
+"Connecting to host". The TUI does not stop. A connection that does not
+open in 15 seconds gives an error.
+
+SFTP uses these steps:
+
+1. Read the host key of the server. Compare it with
+   `~/.ssh/known_hosts`.
+2. When the host is not in the file, show a dialog with the SHA256
+   fingerprint of the key. The user accepts the key or stops. An
+   accepted key goes into `~/.ssh/known_hosts`.
+3. When the key is different from the key in the file, show an error.
+   Do not connect. The user must correct the file.
+4. Try the keys of the SSH agent (`SSH_AUTH_SOCK`).
+5. Try the key `identity` of the connection. Then try
+   `~/.ssh/id_ed25519`, `~/.ssh/id_ecdsa` and `~/.ssh/id_rsa`. A key
+   with a passphrase asks for the passphrase in a dialog.
+6. Ask for the password in a dialog. The dialog shows `*` for each
+   character.
+
+FTP sends the user and the password. The user `anonymous` does not
+need a password. FTP sends the password as clear text. The password
+dialog of FTP shows this warning. FTPS checks the certificate of the
+server with the root certificates of `webpki-roots`.
+
+The program keeps a password only in memory, only while the program
+runs. All tabs that show the same user, host and port use one
+connection. When a connection is lost, the next operation opens it
+again one time. Then it shows an error.
+
+### Remote VFS in the panel
+
+The title of the panel shows the URL, for example
+`sftp://deploy@example.org/var/www`. The tab bar shows the name of the
+directory. Backspace at the root does nothing.
+
+| Key | Action on a remote VFS |
+|---|---|
+| Enter on a file | Download the file to a temporary directory. Then open the copy. |
+| F3 | Show the file in the terminal viewer. |
+| Shift+F3, F9 | Download the file to a temporary directory. Then show the copy in the viewer. The limit is 64 MiB. |
+| F4 | Show an error. Use F5 to download the file first. |
+| F5 / F6 | Copy or move to the inactive panel. Each direction is possible: remote to local, local to remote and remote to remote. |
+| F7 | Make a directory. |
+| F8, Shift+F8 | Delete permanently after a confirm dialog. A remote VFS has no trash. |
+| Shift+F6 | Rename the cursor entry. |
+| Ctrl+R | Read the directory again. |
+
+The notify watcher does not watch a remote VFS. The program reads a
+remote directory again after each job that changes it. Search,
+multi-rename, the directory compare with content and Alt+F5 work only
+in local directories. They show an error on a remote VFS.
+
+The state file does not keep remote tabs. A remote tab starts in the
+last local directory of the tab after a restart. The history keeps
+remote locations while the program runs.
+
+### Integrity of a remote write
+
+A download uses the extract job. Thus the rules in "Integrity of files"
+apply without a change.
+
+An upload obeys these rules:
+
+1. Write each file to a temporary file `.tuifile-<random>.part` in the
+   target directory on the server.
+2. After the write, call `fsync@openssh.com` when the SFTP server has
+   it. FTP has no `fsync`.
+3. Rename the temporary file to the final name with
+   `posix-rename@openssh.com`. FTP and some SFTP servers do not have
+   it. On these servers, an overwrite uses this procedure. Rename the
+   old file to
+   `.tuifile-<random>.old`, rename the new file, then delete the old
+   file.
+4. Compare the size of the target with the size of the source before
+   the rename. A different size is an error.
+5. When the job fails or the user stops it, delete the temporary file.
+6. A move to or from a remote VFS is a copy, then the removal of the
+   source. Remove a source only after its copy is complete. A move in
+   one connection uses rename.
+7. A delete on a remote VFS does not follow links.
+8. Copy the modification time and the permissions when the protocol
+   can set them. SFTP can set both. FTP sets the time with `MFMT` when
+   the server has it.
+
+### Test servers
+
+`cargo xtask demo-server <dir>` starts an SFTP server and an FTP
+server on `127.0.0.1`. The servers give access to `<dir>`. They use
+`russh` and `libunftp` and accept one test user. The tests of the
+remote VFS use the same servers in the process of the test.
 
 ## Milestones
 

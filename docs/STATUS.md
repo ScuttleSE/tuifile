@@ -19,8 +19,22 @@
 | 7 | Complete |
 | 8 | Complete |
 | 9 | Complete |
-| 10 | Next |
+| 10 | In progress |
 | 11 | Not started |
+
+## Steps of milestone 10
+
+Read the sections "Remote file systems" and "Integrity of files" in
+`docs/PLAN.md` before each step.
+
+| Step | Content | State |
+|---|---|---|
+| 10.1 | `tuifile-core`: the write functions of the VFS trait, the URL of a location, the URL parser and the section `[[connection]]` of the config. The SFTP test server. Tests. | Not started |
+| 10.2 | `tuifile-core`: the SFTP VFS. Host keys, the authentication, read access and write access. Tests with the test server. | Not started |
+| 10.3 | `tuifile`: Ctrl+F, the connection menu, quick connect, the host key dialog and the password dialog. The panel on a remote VFS. F3, Enter, the viewer and the state file. Ctrl+Shift+F. | Not started |
+| 10.4 | `tuifile-core` and `tuifile`: the upload job, move, F7, F8 and Shift+F6 on a remote VFS. Integrity tests. Review by Opus. | Not started |
+| 10.5 | `tuifile-core`: the FTP and FTPS VFS. The FTP test server and `cargo xtask demo-server`. Tests. | Not started |
+| UAT 10 | The user tests the look and feel of milestone 10. | Not started |
 
 ## Steps of milestone 9
 
