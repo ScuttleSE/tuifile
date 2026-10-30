@@ -13,7 +13,7 @@ use std::{io, pin::Pin};
 use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::config::Settings;
-use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, Report};
+use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
 
@@ -664,6 +664,7 @@ impl App {
                 ));
             }
             Action::Copy => self.open_transfer(Mode::Copy),
+            Action::Pack => self.open_pack(),
             Action::Move => self.open_transfer(Mode::Move),
             Action::Rename => self.open_rename(),
             Action::MakeDir => self.open_make_dir(),
@@ -1485,6 +1486,47 @@ impl App {
         self.open_dialog(d);
     }
 
+    /// Open the dialog of Alt+F5. The archive goes to the directory of
+    /// the other panel. The extension of the name gives the format.
+    fn open_pack(&mut self) {
+        if !self.active_writable() {
+            return;
+        }
+        let sources = self.target_paths();
+        let Some(first) = sources.first() else {
+            return;
+        };
+        let stem = if sources.len() == 1 {
+            first.file_name().map(OsStr::to_os_string)
+        } else {
+            first
+                .parent()
+                .and_then(Path::file_name)
+                .map(OsStr::to_os_string)
+        }
+        .unwrap_or_else(|| OsString::from("archive"));
+        let mut name = stem;
+        name.push(".zip");
+        let other = self.panels[1 - self.active].tab().location();
+        let dir = if other.is_local() {
+            other.path.clone()
+        } else {
+            local_dir(self.panels[self.active].tab().location())
+        };
+        let formats: Vec<&str> = PackFormat::ALL.iter().map(|f| f.extension()).collect();
+        let d = Dialog::input(
+            "Pack",
+            format!(
+                "Pack {} into the archive. Formats: {}",
+                Self::describe(&sources),
+                formats.join(", ")
+            ),
+            dir.join(name).to_string_lossy(),
+            Purpose::Pack { sources },
+        );
+        self.open_dialog(d);
+    }
+
     fn open_rename(&mut self) {
         if !self.active_writable() {
             return;
@@ -1623,6 +1665,25 @@ impl App {
                 }
                 let dest = active_dir.join(expand_home(text));
                 (JobSpec::Extract { sources, dest }, None)
+            }
+            (Purpose::Pack { sources }, Some(0)) => {
+                let text = text.trim();
+                let archive = active_dir.join(expand_home(text));
+                let name = archive
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let Some(format) = PackFormat::from_name(&name) else {
+                    let text = "Unknown archive format. Use an extension, for example .zip";
+                    self.status_message = Some((text.into(), Severity::Error));
+                    return;
+                };
+                let spec = JobSpec::Pack {
+                    sources,
+                    archive,
+                    format,
+                };
+                (spec, None)
             }
             (Purpose::Delete { paths }, Some(1)) => (JobSpec::Delete { paths }, None),
             (Purpose::Trash { paths }, Some(0)) => (JobSpec::Trash { paths }, None),
@@ -2241,6 +2302,22 @@ mod tests {
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("~user/x"), PathBuf::from("~user/x"));
         assert_eq!(expand_home("/a"), PathBuf::from("/a"));
+    }
+
+    #[tokio::test]
+    async fn alt_f5_packs_into_the_other_panel() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(Input::Key(KeyEvent::new(KeyCode::F(5), KeyModifiers::ALT)));
+        assert!(app.dialogs[0].text().ends_with("a.txt.zip"));
+        app.handle_input(key(KeyCode::Enter));
+        run_jobs(&mut app, &mut rx).await;
+        assert!(dir.path().join("a.txt.zip").is_file());
     }
 
     #[tokio::test]

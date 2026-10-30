@@ -72,6 +72,12 @@ pub enum Purpose {
         /// The entries.
         sources: Vec<tuifile_core::Location>,
     },
+    /// Pack entries into a new archive. The input line has the path of
+    /// the archive.
+    Pack {
+        /// The entries.
+        sources: Vec<PathBuf>,
+    },
     /// Delete entries permanently.
     Delete {
         /// The entries.

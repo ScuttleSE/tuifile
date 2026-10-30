@@ -1,11 +1,12 @@
-//! File operations on the local file system: copy, move, delete and
-//! extract.
+//! File operations on the local file system: copy, move, delete, extract
+//! and pack.
 //!
 //! The functions in this module block. Run them in a blocking task. They
 //! obey the rules in "Integrity of files" in `docs/PLAN.md`.
 
 mod copy;
 mod extract;
+mod pack;
 mod plan;
 mod remove;
 mod run;
@@ -21,6 +22,7 @@ pub use copy::{
     TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file, sync_dir,
 };
 pub use extract::run_extract;
+pub use pack::{PackFormat, run_pack};
 pub use plan::{Item, ItemKind, Plan, scan};
 pub use remove::run_delete;
 pub use run::{
@@ -74,6 +76,8 @@ pub enum OpError {
     Special(PathBuf),
     /// The target exists.
     Exists(PathBuf),
+    /// The archive format cannot store the entry, for example a link in a 7z archive.
+    Unsupported { what: &'static str, path: PathBuf },
 }
 
 impl OpError {
@@ -113,6 +117,11 @@ impl fmt::Display for OpError {
             }
             OpError::Special(p) => write!(f, "Cannot copy a special file: {}", p.display()),
             OpError::Exists(p) => write!(f, "The target exists: {}", p.display()),
+            OpError::Unsupported { what, path } => write!(
+                f,
+                "Cannot store {what} in this archive format: {}",
+                path.display()
+            ),
         }
     }
 }

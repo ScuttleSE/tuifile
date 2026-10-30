@@ -151,10 +151,12 @@ pub enum Action {
     HistoryMenu,
     /// Open the hotlist menu.
     Hotlist,
+    /// Pack the marked entries into a new archive.
+    Pack,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 41] = [
+const NAMED: [(&str, Action); 42] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -196,6 +198,7 @@ const NAMED: [(&str, Action); 41] = [
     ("forward", Action::Forward),
     ("history", Action::HistoryMenu),
     ("hotlist", Action::Hotlist),
+    ("pack", Action::Pack),
 ];
 
 impl Action {

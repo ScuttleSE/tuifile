@@ -16,8 +16,8 @@ use std::{
 use tokio::sync::{mpsc, oneshot};
 use tuifile_core::Location;
 use tuifile_core::ops::{
-    ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, Progress, Report,
-    move_to_trash, run_delete, run_extract, run_transfer,
+    ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, PackFormat, Progress,
+    Report, move_to_trash, run_delete, run_extract, run_pack, run_transfer,
 };
 
 use crate::{app::AppEvent, panel::PanelId};
@@ -52,6 +52,15 @@ pub enum JobSpec {
         sources: Vec<Location>,
         /// The target directory.
         dest: PathBuf,
+    },
+    /// Pack entries into a new archive.
+    Pack {
+        /// The entries.
+        sources: Vec<PathBuf>,
+        /// The path of the archive.
+        archive: PathBuf,
+        /// The format of the archive.
+        format: PackFormat,
     },
     /// Delete entries permanently.
     Delete {
@@ -88,6 +97,7 @@ impl JobSpec {
                 mode: Mode::Move, ..
             } => "Move",
             JobSpec::Extract { .. } => "Extract",
+            JobSpec::Pack { .. } => "Pack",
             JobSpec::Delete { .. } => "Delete",
             JobSpec::Trash { .. } => "Trash",
             JobSpec::MakeDir { .. } => "Make directory",
@@ -363,6 +373,11 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             let rt = tokio::runtime::Handle::current();
             run_extract(&rt, sources, dest, ctl, h)
         }
+        JobSpec::Pack {
+            sources,
+            archive,
+            format,
+        } => run_pack(sources, archive, *format, ctl, h),
         JobSpec::Delete { paths } => run_delete(paths, ctl, h),
         JobSpec::Trash { paths } => trash_all(h, paths, ctl),
         JobSpec::MakeDir { path } => single(h, ctl, || {

@@ -194,7 +194,7 @@ sort_by_extension sort_by_size sort_by_time refresh toggle_mark
 invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
-back forward history hotlist
+back forward history hotlist pack
 ```
 
 Example:
@@ -421,6 +421,29 @@ archive goes to a temporary directory before the program opens it.
 The program finds the format from the magic bytes first, then from the
 extension. When an external tool is necessary and is not installed, show
 a message that gives the name of the tool.
+
+### Archives in the panel
+
+Enter on an archive opens the archive in the panel. The title of the
+panel shows the path of the archive file and the path in the archive.
+Backspace at the root of the archive goes back to the directory of the
+archive file. An archive in an archive opens in the same way.
+
+| Key | Action in an archive |
+|---|---|
+| Enter on a file | Copy the file to a temporary directory. Then open the copy with the file associations. |
+| F3 | Show the file in the terminal viewer. |
+| F5 | Copy the entries to a local directory. |
+| F4, F6, F7, F8, Shift+F6 | Show an error. An archive is read-only. |
+
+The copy from an archive writes the entries to a staging directory in
+the target directory first. Then it moves them with `rename`. Thus the
+conflict dialog and the rules in "Integrity of files" apply.
+
+Alt+F5 packs the marked entries into a new archive. The default path is
+in the directory of the other panel. The extension of the name gives
+the format: zip, tar, tar.gz, tar.bz2, tar.xz, tar.zst or 7z. The job
+writes a temporary file, calls `fsync` and renames the file.
 
 ## Viewer
 

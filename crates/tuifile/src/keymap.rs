@@ -183,6 +183,7 @@ impl Keymap {
             (KeyCode::Right, KeyModifiers::ALT, Action::Forward),
             (KeyCode::Down, KeyModifiers::ALT, Action::HistoryMenu),
             (KeyCode::Char('d'), ctrl, Action::Hotlist),
+            (KeyCode::F(5), KeyModifiers::ALT, Action::Pack),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);

@@ -63,7 +63,7 @@ fn parent_of(dst: &Path) -> &Path {
 }
 
 /// Make a new temporary file in `dir`. Return the file and its path.
-fn create_temp(dir: &Path) -> Result<(File, PathBuf), OpError> {
+pub(crate) fn create_temp(dir: &Path) -> Result<(File, PathBuf), OpError> {
     let mut last = None;
     for _ in 0..8 {
         let path = temp_path(dir);
@@ -86,7 +86,7 @@ fn create_temp(dir: &Path) -> Result<(File, PathBuf), OpError> {
 
 /// Rename `tmp` to `dst`. When `replace` is false, an existing `dst` gives
 /// [`OpError::Exists`] and does not change.
-fn install(tmp: &Path, dst: &Path, replace: bool) -> Result<(), OpError> {
+pub(crate) fn install(tmp: &Path, dst: &Path, replace: bool) -> Result<(), OpError> {
     if replace {
         return fs::rename(tmp, dst).map_err(OpError::io("rename", dst));
     }

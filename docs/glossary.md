@@ -34,6 +34,7 @@ use". The tool `doclint` finds these words.
 | **archive** | A file that holds other files, for example a zip file. The user opens an archive as a directory. | |
 | **archive VFS** | A VFS that shows the members of an archive as a tree of files. It is read only. | |
 | **member** | One file, directory or link in an archive. | "item" |
+| **pack** | To write files and directories to an archive. The pack runner does this job. | "compress" |
 | **external tool** | A program that is not part of tuifile, for example `unrar`. tuifile uses an external tool only when no Rust crate can do the work. | |
 | **window mode** | The default mode. tuifile shows the TUI in its own Wayland window. | |
 | **terminal mode** | The mode that shows the TUI in a terminal. The option `--terminal` selects it. | |
