@@ -3264,6 +3264,7 @@ dependencies = [
  "tracing-subscriber",
  "tuifile-core",
  "unicode-width 0.2.0",
+ "wl-clipboard-rs",
  "zip",
 ]
 

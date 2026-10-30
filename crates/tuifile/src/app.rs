@@ -12,6 +12,7 @@ use ratatui::{Terminal, backend::Backend, layout::Rect};
 use std::{io, pin::Pin};
 use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
+use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::config::Settings;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
@@ -20,6 +21,7 @@ use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsE
 
 use crate::{
     action::Action,
+    clipboard,
     dialog::{
         CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, OK_BUTTON, Outcome,
         PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, TextInput, Tone,
@@ -104,6 +106,16 @@ pub enum AppEvent {
     Extracted {
         /// The temporary file.
         path: PathBuf,
+    },
+    /// A background task has a message for the status bar.
+    Notice {
+        /// The message.
+        message: (String, Severity),
+    },
+    /// The clipboard gave files, or an error.
+    Pasted {
+        /// The files, or the text of the error.
+        result: Result<ClipFiles, String>,
     },
     /// The viewer program stopped or did not connect.
     ViewerClosed {
@@ -688,6 +700,10 @@ impl App {
             Action::Pack => self.open_pack(),
             Action::Follow => self.toggle_follow(),
             Action::ViewFocused => self.view_focused(),
+            Action::ClipCopy => self.clip_copy(false),
+            Action::ClipCut => self.clip_copy(true),
+            Action::ClipPaste => self.clip_paste(),
+            Action::CopyPaths => self.copy_paths(),
             Action::Move => self.open_transfer(Mode::Move),
             Action::Rename => self.open_rename(),
             Action::MakeDir => self.open_make_dir(),
@@ -1255,6 +1271,8 @@ impl App {
                 self.status_message = None;
                 self.external = Some(External::Open { path });
             }
+            AppEvent::Notice { message } => self.status_message = Some(message),
+            AppEvent::Pasted { result } => self.pasted(result),
             AppEvent::ViewerClosed { serial } => {
                 if self.view_link.closed(serial) {
                     self.followed = None;
@@ -1926,6 +1944,104 @@ impl App {
                 false
             }
         }
+    }
+
+    /// Run a clipboard function in a blocking task. Send its message to
+    /// the status bar.
+    fn clipboard_task(&self, f: impl FnOnce() -> Result<String, String> + Send + 'static) {
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let message = match f() {
+                Ok(text) => (text, Severity::Info),
+                Err(e) => (e, Severity::Error),
+            };
+            let _ = tx.send(AppEvent::Notice { message });
+        });
+    }
+
+    /// Put the target entries in the clipboard. With `cut`, a paste
+    /// moves them.
+    fn clip_copy(&mut self, cut: bool) {
+        if !self.panels[self.active].tab().location().is_local() {
+            self.status_message = Some((
+                "The clipboard takes only local files. Use Alt+C to copy the paths".into(),
+                Severity::Error,
+            ));
+            return;
+        }
+        let paths = self.target_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let text = format!(
+            "{} {} to the clipboard",
+            if cut { "Cut" } else { "Copied" },
+            Self::describe(&paths)
+        );
+        let files = ClipFiles { cut, paths };
+        self.clipboard_task(move || clipboard::copy_files(&files).map(|()| text));
+    }
+
+    /// Put the full paths of the target entries in the clipboard.
+    fn copy_paths(&mut self) {
+        let tab = self.panels[self.active].tab();
+        let lines: Vec<String> = tab
+            .target_entries()
+            .iter()
+            .map(|e| tab.location().join(e.name()).display())
+            .collect();
+        if lines.is_empty() {
+            return;
+        }
+        let text = format!("Copied {} paths to the clipboard", lines.len());
+        self.clipboard_task(move || clipboard::copy_text(lines.join("\n")).map(|()| text));
+    }
+
+    /// Read the files of the clipboard in a blocking task.
+    fn clip_paste(&mut self) {
+        if !self.active_writable() {
+            return;
+        }
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = clipboard::paste_files();
+            let _ = tx.send(AppEvent::Pasted { result });
+        });
+    }
+
+    /// Open the copy or move dialog for the files of the clipboard. The
+    /// target is the directory of the active panel.
+    fn pasted(&mut self, result: Result<ClipFiles, String>) {
+        let files = match result {
+            Ok(f) => f,
+            Err(e) => {
+                self.status_message = Some((e, Severity::Error));
+                return;
+            }
+        };
+        if !self.active_writable() {
+            return;
+        }
+        let (mode, title) = if files.cut {
+            (Mode::Move, "Move")
+        } else {
+            (Mode::Copy, "Copy")
+        };
+        let dest = self.panels[self.active].tab().location().path.clone();
+        let mut d = Dialog::input(
+            title,
+            format!(
+                "{title} {} from the clipboard to:",
+                Self::describe(&files.paths)
+            ),
+            dest.to_string_lossy(),
+            Purpose::Transfer {
+                mode,
+                sources: files.paths,
+            },
+        );
+        d.buttons = TRANSFER_BUTTONS.to_vec();
+        self.open_dialog(d);
     }
 
     /// Start or stop follow mode.
@@ -2856,6 +2972,33 @@ mod tests {
         }
         assert!(!app.follow);
         assert!(!app.view_link.is_running());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn paste_opens_the_transfer_dialog() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let files = ClipFiles {
+            cut: true,
+            paths: vec![PathBuf::from("/x/a")],
+        };
+        app.handle_app_event(AppEvent::Pasted { result: Ok(files) });
+        let d = app.dialogs.last().expect("dialog");
+        assert_eq!(
+            d.purpose,
+            Purpose::Transfer {
+                mode: Mode::Move,
+                sources: vec![PathBuf::from("/x/a")]
+            }
+        );
+        app.dialogs.clear();
+        app.handle_app_event(AppEvent::Pasted {
+            result: Err("The clipboard has no files".into()),
+        });
+        assert!(app.dialogs.is_empty());
+        assert!(app.status_message.is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]

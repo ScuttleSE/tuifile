@@ -29,7 +29,7 @@ before each step.
 | 7.1 | `tuifile-core`: the IPC protocol. The messages, the socket path and the location chain. Tests. | Complete |
 | 7.2 | `tuifile-view`: the window, the IPC client and the load in a background thread. Text with `syntect`, images, hex, archives and directories. | Not started |
 | 7.3 | `tuifile`: the start of the viewer. F9 starts and stops follow mode. Shift+F3 opens the viewer in focused mode. | Complete |
-| 7.4 | `tuifile`: the clipboard with `wl-clipboard-rs`. Ctrl+C, Ctrl+X, Ctrl+V and Alt+C. | Not started |
+| 7.4 | `tuifile`: the clipboard with `wl-clipboard-rs`. Ctrl+C, Ctrl+X, Ctrl+V and Alt+C. | Complete |
 | 7.5 | `tuifile`: the menu "open with" (Alt+O) and the association editor. The program writes the config safely. | Not started |
 | UAT 07 | The user tests the look and feel of milestone 7. `docs/uat/07-viewer.md`. | Not started |
 

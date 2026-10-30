@@ -186,6 +186,10 @@ impl Keymap {
             (KeyCode::F(5), KeyModifiers::ALT, Action::Pack),
             (KeyCode::F(9), none, Action::Follow),
             (KeyCode::F(3), shift, Action::ViewFocused),
+            (KeyCode::Char('c'), ctrl, Action::ClipCopy),
+            (KeyCode::Char('x'), ctrl, Action::ClipCut),
+            (KeyCode::Char('v'), ctrl, Action::ClipPaste),
+            (KeyCode::Char('c'), KeyModifiers::ALT, Action::CopyPaths),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);

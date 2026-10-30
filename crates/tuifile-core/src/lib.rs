@@ -4,6 +4,7 @@
 //! the VFS trait with its local implementation, the themes and the config.
 
 pub mod archive;
+pub mod clipfiles;
 pub mod config;
 pub mod entry;
 pub mod ipc;

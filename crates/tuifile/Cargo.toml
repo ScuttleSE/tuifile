@@ -25,6 +25,7 @@ rustix = { version = "1", features = ["fs", "process"] }
 notify = { version = "8", default-features = false }
 globset = { version = "0.4", default-features = false }
 tempfile.workspace = true
+wl-clipboard-rs = "0.9"
 
 [lints]
 workspace = true

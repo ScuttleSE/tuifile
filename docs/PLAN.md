@@ -155,6 +155,9 @@ The default keymap is the keymap of Double Commander.
 | F10 / Ctrl+Q | Quit. |
 | F12 | Show the progress dialog of the running job again. |
 | Alt+F5 | Pack the marked entries into an archive. |
+| Ctrl+C / Ctrl+X | Put the marked entries in the clipboard. A paste copies them or moves them. |
+| Ctrl+V | Copy or move the files of the clipboard to the active panel. |
+| Alt+C | Put the full paths of the marked entries in the clipboard as text. |
 | Alt+F7 | Find files. |
 | Ctrl+M | Open the multi-rename dialog. |
 | Ctrl+T / Ctrl+W | Open a tab. Close the tab. |
@@ -194,7 +197,8 @@ sort_by_extension sort_by_size sort_by_time refresh toggle_mark
 invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
-back forward history hotlist pack follow view_focused
+back forward history hotlist pack follow view_focused clip_copy
+clip_cut clip_paste copy_paths
 ```
 
 Example:
@@ -490,6 +494,15 @@ a command and shows its text or image output.
 Load each file in a background thread. A new `show` message stops the
 load of the previous file. Read large text files with `memmap2` and an
 index of the lines.
+
+### Clipboard
+
+The program uses the Wayland clipboard through `wl-clipboard-rs`. The
+compositor must support the protocol `ext-data-control` or
+`wlr-data-control`. Ctrl+C and Ctrl+X write the formats `text/uri-list`,
+`x-special/gnome-copied-files` and plain text. Ctrl+V reads these
+formats. Then it opens the copy or move dialog. Thus the rules in
+"Integrity of files" apply.
 
 ### Follow mode and focused mode
 

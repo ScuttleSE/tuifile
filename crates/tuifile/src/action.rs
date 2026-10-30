@@ -157,10 +157,18 @@ pub enum Action {
     Follow,
     /// Open the cursor entry in the viewer in focused mode.
     ViewFocused,
+    /// Put the marked entries or the cursor entry in the clipboard.
+    ClipCopy,
+    /// Put the entries in the clipboard. A paste moves them.
+    ClipCut,
+    /// Copy or move the files of the clipboard to the active panel.
+    ClipPaste,
+    /// Put the full paths of the entries in the clipboard as text.
+    CopyPaths,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 44] = [
+const NAMED: [(&str, Action); 48] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -205,6 +213,10 @@ const NAMED: [(&str, Action); 44] = [
     ("pack", Action::Pack),
     ("follow", Action::Follow),
     ("view_focused", Action::ViewFocused),
+    ("clip_copy", Action::ClipCopy),
+    ("clip_cut", Action::ClipCut),
+    ("clip_paste", Action::ClipPaste),
+    ("copy_paths", Action::CopyPaths),
 ];
 
 impl Action {
