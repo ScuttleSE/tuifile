@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 10: SFTP, then FTP |
-| Latest handoff | `docs/handoff/0046-step-10-3-connect.md` |
+| Latest handoff | `docs/handoff/0047-step-10-4-remote-write.md` |
 
 ## Milestones
 
@@ -32,7 +32,7 @@ Read the sections "Remote file systems" and "Integrity of files" in
 | 10.1 | `tuifile-core`: the write functions of the VFS trait, the URL of a location, the URL parser and the section `[[connection]]` of the config. The SFTP test server. Tests. | Complete |
 | 10.2 | `tuifile-core`: the SFTP VFS. Host keys, the authentication, read access and write access. Tests with the test server. | Complete |
 | 10.3 | `tuifile`: Ctrl+F, the connection menu, quick connect, the host key dialog and the password dialog. The panel on a remote VFS. F3, Enter, the viewer and the state file. Ctrl+Shift+F. | Complete |
-| 10.4 | `tuifile-core` and `tuifile`: the upload job, move, F7, F8 and Shift+F6 on a remote VFS. Integrity tests. Review by Opus. | Not started |
+| 10.4 | `tuifile-core` and `tuifile`: the upload job, move, F7, F8 and Shift+F6 on a remote VFS. Integrity tests. Review by Opus. | Complete |
 | 10.5 | `tuifile-core`: the FTP and FTPS VFS. The FTP test server and `cargo xtask demo-server`. Tests. | Not started |
 | UAT 10 | The user tests the look and feel of milestone 10. | Not started |
 
