@@ -12,8 +12,9 @@ Commander. Write the steps of milestone 11.
 
 ## State
 
-- `docs/audit.md` has 20 rows, A1 to A20. Each row gives a class of
-  problem, the area of tuifile, the check and the step.
+- `docs/audit.md` has 23 rows, A1 to A23. Each row gives a class of
+  problem, the area of tuifile, the check and the step. Rows A21 to A23
+  come from the CVE list of the user from cvedetails.com.
 - `docs/STATUS.md` has the steps 11.1 to 11.6 and UAT 11.
 - The code did not change.
 - A first search of the code found these data:
