@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 5: tabs, the hotlist, the history and the swap of the panels |
 | Commit | `92a7efd` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -69,8 +69,12 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-<The user writes other notes here.>
+The user approved all tests and the look and feel. The user asks for a
+better UI for the file associations. With this UI, the user can easily
+change the associations of the system.
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+No changes are necessary for this UAT. The request for a UI for the
+file associations is a new task in `docs/PLAN.md`, in the section
+"File associations".

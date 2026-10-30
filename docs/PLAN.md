@@ -395,7 +395,13 @@ The program has a built-in list of graphical programs, for example
 adds to this list. A line with a bad pattern or an empty command shows
 in the dialog of the config errors.
 
-Milestone 7 adds the menu "open with". After milestone 6, a file in an
+Milestone 7 adds the menu "open with" and the association editor. The
+association editor is a dialog. It shows the associations of the
+config and the default program of the system for the cursor file. The
+user can add, change and remove a line of `[open]` in the dialog. The
+program writes the config file safely and uses the change at once.
+
+After milestone 6, a file in an
 archive goes to a temporary directory before the program opens it.
 
 ## Archives
@@ -463,7 +469,7 @@ On Sway, the user can use a rule for the window, for example:
 | 4 | Add the config, the keymap changes, all themes and a theme menu. |
 | 5 | Add tabs, the hotlist, the history and the swap of the panels. Add the file associations: Enter opens a file. |
 | 6 | Add archives to the VFS. First the pure Rust formats, then the external tools. Add Alt+F5. |
-| 7 | Add the viewer, version 1: the window, IPC, follow mode, focused mode, text, images, hex and archives. Add the clipboard (`wl-clipboard-rs`) and "open with". |
+| 7 | Add the viewer, version 1: the window, IPC, follow mode, focused mode, text, images, hex and archives. Add the clipboard (`wl-clipboard-rs`), "open with" and the association editor. |
 | 8 | Add the viewer, version 2: PDF, Markdown, audio, video, fonts and previewers from the config. |
 | 9 | Add the search (`nucleo`), multi-rename, the directory compare and the preview panel. |
 | 10 | Add SFTP, then FTP. |

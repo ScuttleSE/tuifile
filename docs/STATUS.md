@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 5: tabs, the hotlist, the history and the swap of the panels |
-| Latest handoff | `docs/handoff/0019-milestone-5-uat-05.md` |
+| Current milestone | 6: archives in the VFS |
+| Latest handoff | `docs/handoff/0020-milestone-5-complete.md` |
 
 ## Milestones
 
@@ -14,8 +14,9 @@
 | 2 | Complete |
 | 3 | Complete |
 | 4 | Complete |
-| 5 | UAT 05 is open |
-| 6 to 11 | Not started |
+| 5 | Complete |
+| 6 | Next |
+| 7 to 11 | Not started |
 
 ## Steps of milestone 5
 
@@ -30,7 +31,7 @@ before each step.
 | 5.2 | `tuifile`: Ctrl+U swaps the panels. Ctrl+Left and Ctrl+Right open the cursor directory in the other panel. | Complete |
 | 5.3 | `tuifile`: the history of each tab. Alt+Left and Alt+Right go back and forward. Alt+Down opens the history menu. | Complete |
 | 5.4 | `tuifile`: the hotlist. Ctrl+D opens the hotlist menu. The user adds and removes directories. The state file keeps the hotlist. | Complete |
-| UAT 05 | The user tests the look and feel of milestone 5. `docs/uat/05-tabs-hotlist-open.md`. | Open |
+| UAT 05 | The user tests the look and feel of milestone 5. `docs/uat/05-tabs-hotlist-open.md`. | Approved |
 
 ## Steps of milestone 4
 
@@ -92,4 +93,4 @@ to 2.6.
 | 02 | 2 | Approved |
 | 03 | 3 | Approved |
 | 04 | 4 | Approved |
-| 05 | 5 | Open |
+| 05 | 5 | Approved |
