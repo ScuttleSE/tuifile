@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 4: config, keymap changes, themes and theme menu |
 | Commit | `a3de91f` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -69,6 +69,8 @@ Give your opinion on these subjects. Write a note in the column "Note".
 - When the config has `theme`, the theme menu does not change the theme
   at the next start.
 
+The user did all tests. All tests are OK. The look and feel is OK.
+
 ## Changes from this UAT
 
-None yet.
+None. The user found no problems.

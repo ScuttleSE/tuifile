@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 4: config, keymap changes, themes and theme menu |
+| Current milestone | 5: tabs, the hotlist, the history and the swap of the panels |
 | Latest handoff | `docs/handoff/0017-theme-menu-uat-04.md` |
 
 ## Milestones
@@ -13,8 +13,14 @@
 | 1 | Complete |
 | 2 | Complete |
 | 3 | Complete |
-| 4 | In progress |
-| 5 to 11 | Not started |
+| 4 | Complete |
+| 5 | Next |
+| 6 to 11 | Not started |
+
+## Steps of milestone 5
+
+The steps are not planned. The first session of milestone 5 writes the
+steps in this table.
 
 ## Steps of milestone 4
 
@@ -26,7 +32,7 @@ Read the section "Themes" in `docs/PLAN.md` before steps 4.1 and 4.4.
 | 4.2 | `tuifile-core` and `tuifile`: the config file `~/.config/tuifile/config.toml`. The theme, the editor lists and the terminal list. Errors in the config show in a dialog. | Complete |
 | 4.3 | `tuifile`: the keymap changes from the section `[keys]` of the config. Key names and action names. | Complete |
 | 4.4 | `tuifile`: the theme menu. A preview of each theme. The state file keeps the selected theme. The window mode uses the theme background. | Complete |
-| UAT 04 | The user tests the look and feel of milestone 4. `docs/uat/04-config-themes.md`. | Next |
+| UAT 04 | The user tests the look and feel of milestone 4. `docs/uat/04-config-themes.md`. | Approved |
 
 ## Steps of milestone 3
 
@@ -75,4 +81,4 @@ to 2.6.
 | 01 | 1 | Approved |
 | 02 | 2 | Approved |
 | 03 | 3 | Approved |
-| 04 | 4 | Open |
+| 04 | 4 | Approved |
