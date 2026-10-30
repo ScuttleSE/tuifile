@@ -2,6 +2,7 @@
 //!
 //! Usage: `cargo xtask <command>`.
 
+mod demo;
 mod doclint;
 mod text;
 
@@ -11,8 +12,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.first().map(String::as_str) {
         Some("doclint") => doclint::run(&args[1..]),
+        Some("demo-dir") => demo::run(&args[1..]),
         _ => {
             eprintln!("usage: cargo xtask doclint [--comments] [FILE...]");
+            eprintln!("       cargo xtask demo-dir <path> [--force] [--many N]");
             ExitCode::FAILURE
         }
     }

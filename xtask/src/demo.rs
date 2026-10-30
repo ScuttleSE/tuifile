@@ -1,0 +1,249 @@
+//! The command `demo-dir`. It makes a directory with test data for UAT.
+
+use std::fs::{self, File};
+use std::io::Write;
+use std::os::unix::fs::{PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode, Stdio};
+use std::time::{Duration, SystemTime};
+
+const MARKER: &str = ".tuifile-demo";
+const DEFAULT_MANY: usize = 100_000;
+
+const PNG: &[u8] = &[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+    0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+    0x89, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xf8, 0xcf, 0xc0, 0xf0,
+    0x1f, 0x00, 0x05, 0x00, 0x01, 0xff, 0x89, 0x99, 0x3d, 0x1d, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+    0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+];
+
+/// Run the command with the arguments after `demo-dir`.
+pub fn run(args: &[String]) -> ExitCode {
+    let mut path = None;
+    let mut force = false;
+    let mut many = DEFAULT_MANY;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--force" => force = true,
+            "--many" => match it.next().and_then(|n| n.parse().ok()) {
+                Some(n) => many = n,
+                None => return fail("--many needs a number"),
+            },
+            _ if path.is_none() => path = Some(PathBuf::from(a)),
+            _ => return fail("too many arguments"),
+        }
+    }
+    let Some(path) = path else {
+        return fail("usage: cargo xtask demo-dir <path> [--force] [--many N]");
+    };
+    match generate(&path, force, many) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e.to_string()),
+    }
+}
+
+fn fail(msg: &str) -> ExitCode {
+    eprintln!("demo-dir: {msg}");
+    ExitCode::FAILURE
+}
+
+fn is_empty(p: &Path) -> std::io::Result<bool> {
+    Ok(fs::read_dir(p)?.next().is_none())
+}
+
+fn err(msg: String) -> std::io::Error {
+    std::io::Error::other(msg)
+}
+
+/// Make the demo directory at `root`.
+pub fn generate(root: &Path, force: bool, many: usize) -> std::io::Result<()> {
+    if root.exists() && !is_empty(root)? {
+        if !force {
+            return Err(err(format!(
+                "{} is not empty. Use --force to replace a demo directory.",
+                root.display()
+            )));
+        }
+        if !root.join(MARKER).is_file() {
+            return Err(err(format!(
+                "{} has no {MARKER} file. It is not a demo directory.",
+                root.display()
+            )));
+        }
+        reset_modes(root);
+        fs::remove_dir_all(root)?;
+    }
+    fs::create_dir_all(root)?;
+    fs::write(root.join(MARKER), "Made by cargo xtask demo-dir.\n")?;
+
+    let mut n = 0usize;
+    let mut put = |rel: &str, data: &[u8], year: u64| -> std::io::Result<PathBuf> {
+        let p = root.join(rel);
+        if let Some(d) = p.parent() {
+            fs::create_dir_all(d)?;
+        }
+        let mut f = File::create(&p)?;
+        f.write_all(data)?;
+        n += 1;
+        let age =
+            Duration::from_secs(year * 365 * 86400 + (n as u64 % 300) * 86400 + n as u64 * 977);
+        f.set_modified(SystemTime::now() - age)?;
+        Ok(p)
+    };
+
+    let text = "The quick brown fox jumps over the lazy dog.\n".repeat(20);
+    put("docs/notes.txt", text.as_bytes(), 0)?;
+    put(
+        "docs/readme.md",
+        b"# Demo\n\nSome *text* with a [link](http://example.com).\n\n- one\n- two\n",
+        1,
+    )?;
+    put(
+        "src/main.rs",
+        b"fn main() {\n    println!(\"hello\");\n}\n",
+        2,
+    )?;
+    put(
+        "src/tool.py",
+        b"#!/usr/bin/env python3\nprint('hello')\n",
+        3,
+    )?;
+    put(
+        "data/config.json",
+        b"{\"name\": \"demo\", \"items\": [1, 2, 3]}\n",
+        4,
+    )?;
+    put(
+        "data/config.toml",
+        b"[package]\nname = \"demo\"\nversion = \"0.1.0\"\n",
+        5,
+    )?;
+    put("data/config.yaml", b"name: demo\nitems:\n  - 1\n  - 2\n", 6)?;
+    let sh = put("src/run.sh", b"#!/bin/sh\necho hello\n", 0)?;
+    fs::set_permissions(&sh, fs::Permissions::from_mode(0o755))?;
+    put("media/pixel.png", PNG, 1)?;
+    put(
+        "media/archive.zip",
+        b"PK\x03\x04placeholder\x00\x01\x02\x03",
+        2,
+    )?;
+    put("media/backup.tar.gz", b"\x1f\x8b\x08\x00placeholder", 3)?;
+    put("misc/Makefile", b"all:\n\techo hi\n", 4)?;
+    put("misc/LICENSE", b"MIT License\n", 5)?;
+    put("misc/empty.txt", b"", 6)?;
+    put("misc/size-1k.bin", &[0xa5; 1024], 7)?;
+    put("misc/size-5m.bin", &vec![0x5a; 5 * 1024 * 1024], 8)?;
+    for (i, sz) in [10usize, 300, 7_000, 90_000, 1_200_000].iter().enumerate() {
+        put(
+            &format!("sizes/file-{sz}.dat"),
+            &vec![b'x'; *sz],
+            i as u64 + 1,
+        )?;
+    }
+
+    put(".hidden-file", b"hidden\n", 1)?;
+    put(".config-like/app/settings.toml", b"x = 1\n", 2)?;
+    put(".config-like/.secret", b"secret\n", 3)?;
+
+    for name in ["file1", "file2", "file10", "file100", "File3", "file02"] {
+        put(&format!("natural/{name}.txt"), b"n\n", 1)?;
+    }
+    put(
+        &format!("names/{}.txt", "long-name-".repeat(22)),
+        b"long\n",
+        2,
+    )?;
+    for name in [
+        "with spaces here.txt",
+        " leading space.txt",
+        "åäö.txt",
+        "日本語.txt",
+        "emoji 🎉🚀.txt",
+        "combining e\u{301}.txt",
+        "quote'\"s.txt",
+        "-dash.txt",
+    ] {
+        put(&format!("names/{name}"), b"name\n", 3)?;
+    }
+    put("deep/l1/l2/l3/l4/l5/bottom.txt", b"deep\n", 4)?;
+
+    symlink("docs/notes.txt", root.join("link-to-file"))?;
+    symlink("docs", root.join("link-to-dir"))?;
+    symlink("does-not-exist", root.join("link-dangling"))?;
+    symlink("loop-b", root.join("loop-a"))?;
+    symlink("loop-a", root.join("loop-b"))?;
+
+    let fifo = Command::new("mkfifo")
+        .arg(root.join("fifo"))
+        .stderr(Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false);
+
+    let many_dir = root.join("many");
+    fs::create_dir_all(&many_dir)?;
+    for i in 0..many {
+        File::create(many_dir.join(format!("f{i:07}")))?;
+    }
+
+    let secret = put("noaccess/secret.txt", b"no\n", 1)?;
+    fs::set_permissions(&secret, fs::Permissions::from_mode(0o000))?;
+    put("noaccess-dir/inner.txt", b"no\n", 1)?;
+    fs::set_permissions(root.join("noaccess-dir"), fs::Permissions::from_mode(0o000))?;
+
+    println!("Demo directory: {}", root.display());
+    println!("Files in many/: {many}");
+    println!("Fifo: {}", if fifo { "yes" } else { "skipped" });
+    println!("No access: noaccess/secret.txt, noaccess-dir/");
+    Ok(())
+}
+
+fn reset_modes(p: &Path) {
+    let _ = fs::set_permissions(p, fs::Permissions::from_mode(0o755));
+    if let Ok(rd) = fs::read_dir(p) {
+        for e in rd.flatten() {
+            if e.file_type().map(|t| t.is_dir()).unwrap_or(false) {
+                reset_modes(&e.path());
+            } else if e.file_type().map(|t| t.is_file()).unwrap_or(false) {
+                let _ = fs::set_permissions(e.path(), fs::Permissions::from_mode(0o644));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn makes_entries() {
+        let t = tempfile::tempdir().unwrap();
+        let root = t.path().join("demo");
+        generate(&root, false, 10).unwrap();
+        assert!(root.join(MARKER).is_file());
+        assert_eq!(fs::read_dir(root.join("many")).unwrap().count(), 10);
+        assert_eq!(
+            fs::metadata(root.join("misc/size-1k.bin")).unwrap().len(),
+            1024
+        );
+        assert!(
+            fs::symlink_metadata(root.join("link-dangling"))
+                .unwrap()
+                .is_symlink()
+        );
+        assert!(fs::metadata(root.join("loop-a")).is_err());
+        let m = fs::metadata(root.join("src/run.sh")).unwrap();
+        assert_eq!(m.permissions().mode() & 0o777, 0o755);
+        assert!(generate(&root, false, 10).is_err());
+        generate(&root, true, 5).unwrap();
+        assert_eq!(fs::read_dir(root.join("many")).unwrap().count(), 5);
+        let other = t.path().join("other");
+        fs::create_dir(&other).unwrap();
+        fs::write(other.join("x"), "x").unwrap();
+        assert!(generate(&other, true, 1).is_err());
+        reset_modes(&root);
+    }
+}
