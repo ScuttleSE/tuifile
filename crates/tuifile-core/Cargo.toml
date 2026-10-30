@@ -30,12 +30,20 @@ regex = "1"
 russh = { version = "0.65", default-features = false, features = ["ring", "flate2", "rsa"] }
 russh-sftp = "3"
 tracing = "0.1"
+suppaftp = { version = "12.2.1", default-features = false, features = ["tokio-rustls-ring"] }
+webpki-roots = "1"
+libunftp = { version = "0.24", default-features = false, features = ["ring"], optional = true }
+unftp-sbe-fs = { version = "0.4", optional = true }
+unftp-core = { version = "0.1", optional = true }
 
 [dev-dependencies]
 sevenz-rust2 = { version = "0.24", default-features = false, features = ["compress"] }
 lzma-rust2 = { version = "0.24", features = ["encoder"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 criterion.workspace = true
+libunftp = { version = "0.24", default-features = false, features = ["ring"] }
+unftp-sbe-fs = "0.4"
+unftp-core = "0.1"
 
 [[bench]]
 name = "dir"
@@ -46,4 +54,4 @@ workspace = true
 
 [features]
 # The SFTP and FTP test servers for `cargo xtask demo-server`.
-test-server = []
+test-server = ["dep:libunftp", "dep:unftp-sbe-fs", "dep:unftp-core"]

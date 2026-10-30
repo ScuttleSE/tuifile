@@ -5,6 +5,7 @@
 mod demo;
 mod demo8;
 mod demo9;
+mod demo_server;
 mod doclint;
 mod text;
 
@@ -15,9 +16,11 @@ fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("doclint") => doclint::run(&args[1..]),
         Some("demo-dir") => demo::run(&args[1..]),
+        Some("demo-server") => demo_server::run(&args[1..]),
         _ => {
             eprintln!("usage: cargo xtask doclint [--comments] [FILE...]");
             eprintln!("       cargo xtask demo-dir <path> [--force] [--many N] [--big MIB]");
+            eprintln!("       cargo xtask demo-server <dir> [--sftp-port N] [--ftp-port N]");
             ExitCode::FAILURE
         }
     }

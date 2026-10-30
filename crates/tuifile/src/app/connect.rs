@@ -18,7 +18,9 @@ use async_trait::async_trait;
 use tokio::sync::{mpsc, oneshot};
 use tuifile_core::config::{Connection, write_connections};
 use tuifile_core::ipc::{Chain, Message};
-use tuifile_core::remote::{Prompter, RemoteUrl, Scheme, SecretKind, SftpConfig, SftpVfs};
+use tuifile_core::remote::{
+    FtpConfig, FtpVfs, Prompter, RemoteUrl, Scheme, SecretKind, SftpConfig, SftpVfs,
+};
 use tuifile_core::{Location, Vfs};
 
 use super::{AppEvent, Severity, expand_home, extract_temp};
@@ -27,9 +29,6 @@ use crate::{
     menu::{ConnectMenu, MenuAction, MenuOutcome},
     panel::Tab,
 };
-
-/// The error for an FTP URL. Step 10.5 removes it.
-const FTP_MISSING: &str = "FTP is not available yet";
 
 /// The largest remote file that the viewer gets.
 const VIEW_LIMIT: u64 = 64 * 1024 * 1024;
@@ -55,6 +54,7 @@ pub struct Session {
     /// wrote it.
     pub identity: Option<String>,
     sftp: Option<Arc<SftpVfs>>,
+    ftp: Option<Arc<FtpVfs>>,
 }
 
 impl Session {
@@ -65,6 +65,7 @@ impl Session {
             home,
             identity,
             sftp: None,
+            ftp: None,
         }
     }
 
@@ -72,6 +73,9 @@ impl Session {
     async fn close(&self) {
         if let Some(s) = &self.sftp {
             s.close().await;
+        }
+        if let Some(f) = &self.ftp {
+            f.close().await;
         }
     }
 }
@@ -109,9 +113,24 @@ pub async fn connect_session(
                 home,
                 identity,
                 sftp: Some(sftp),
+                ftp: None,
             })
         }
-        Scheme::Ftp | Scheme::Ftps => Err(FTP_MISSING.to_string()),
+        Scheme::Ftp | Scheme::Ftps => {
+            let vfs = FtpVfs::connect(FtpConfig::new(url), prompter)
+                .await
+                .map_err(|e| e.to_string())?;
+            let home = vfs.home().to_path_buf();
+            let ftp = Arc::new(vfs);
+            let vfs: Arc<dyn Vfs> = ftp.clone();
+            Ok(Session {
+                vfs,
+                home,
+                identity,
+                sftp: None,
+                ftp: Some(ftp),
+            })
+        }
     }
 }
 
@@ -729,13 +748,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ftp_is_not_available() {
+    async fn ftp_dispatches_to_the_ftp_vfs() {
         let (tx, _rx) = mpsc::unbounded_channel();
-        let url = RemoteUrl::parse("ftp://host/x").expect("url");
+        // Port 1 on the loopback address refuses the connection.
+        let url = RemoteUrl::parse("ftp://127.0.0.1:1/x").expect("url");
         let error = connect_session(url, None, Arc::new(AppPrompter::new(tx)))
             .await
             .expect_err("error");
-        assert_eq!(error, "FTP is not available yet");
+        assert!(error.contains("connect"), "{error}");
+        assert!(!error.contains("not available"), "{error}");
     }
 
     #[tokio::test]
@@ -762,15 +783,18 @@ mod tests {
         assert!(message.starts_with("Bad URL: the scheme"), "{message}");
         assert_eq!(severity, Severity::Error);
         assert!(app.remote.connecting.is_empty());
-        // An FTP URL starts a task that gives the error dialog.
-        app.open_connection(RemoteUrl::parse("ftp://h/").expect("url"), None);
-        assert_eq!(app.connecting_text().as_deref(), Some("Connecting to h"));
+        // A URL that does not connect starts a task that gives the error dialog.
+        app.open_connection(RemoteUrl::parse("ftp://127.0.0.1:1/").expect("url"), None);
+        assert_eq!(
+            app.connecting_text().as_deref(),
+            Some("Connecting to 127.0.0.1")
+        );
         while app.dialogs.is_empty() {
             let ev = rx.recv().await.expect("event");
             app.handle_app_event(ev);
         }
         assert_eq!(app.dialogs[0].title, "Connection failed");
-        assert_eq!(app.dialogs[0].lines[0], "FTP is not available yet");
+        assert!(app.dialogs[0].lines[0].contains("connect"));
         assert!(app.connecting_text().is_none());
     }
 

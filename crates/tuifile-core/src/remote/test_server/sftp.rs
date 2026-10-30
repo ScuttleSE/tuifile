@@ -13,7 +13,9 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::net::SocketAddr;
-use std::os::unix::fs::{FileExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+#[cfg(test)]
+use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
@@ -121,6 +123,44 @@ impl SftpServer {
 
     /// Stops the server.
     pub fn stop(self) {}
+
+    /// The SHA256 fingerprint of the host key, for example
+    /// `SHA256:abc...`.
+    pub fn fingerprint(&self) -> String {
+        self.host_key
+            .fingerprint(russh::keys::HashAlg::Sha256)
+            .to_string()
+    }
+}
+
+/// Read an ed25519 host key from `path`. When the file does not exist,
+/// make a new key and save it. A fixed key keeps the `known_hosts`
+/// entry of a demo server valid.
+///
+/// # Errors
+///
+/// Returns an error when the file cannot be read, written or parsed.
+pub fn load_or_create_host_key(path: &std::path::Path) -> io::Result<PrivateKey> {
+    match fs::read_to_string(path) {
+        Ok(text) => PrivateKey::from_openssh(text).map_err(|e| io::Error::other(e.to_string())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            let key = generate_host_key()?;
+            let text = key
+                .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            if let Some(dir) = path.parent() {
+                fs::create_dir_all(dir)?;
+            }
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(path)?;
+            io::Write::write_all(&mut file, text.as_bytes())?;
+            Ok(key)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 impl Drop for SftpServer {

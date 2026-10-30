@@ -940,6 +940,15 @@ need a password. FTP sends the password as clear text. The password
 dialog of FTP shows this warning. FTPS checks the certificate of the
 server with the root certificates of `webpki-roots`.
 
+An FTP connection has one command stream, and a file transfer uses it
+until the transfer ends. For this reason the FTP VFS keeps a pool of
+up to 8 logged-in connections to the server. A metadata operation
+takes a connection from the pool and gives it back. A download and an
+upload keep their own connection until the transfer ends. A directory
+listing in a panel does not wait for a transfer. A reader that stops
+before the end of the file, or a writer that stops before `finish`,
+closes its connection. The pool does not use it again.
+
 The program keeps a password only in memory, only while the program
 runs. All tabs that show the same user, host and port use one
 connection. When a connection is lost, the next operation opens it
@@ -988,7 +997,9 @@ An upload obeys these rules:
    it. On these servers, an overwrite uses this procedure. Rename the
    old file to
    `.tuifile-<random>.old`, rename the new file, then delete the old
-   file.
+   file. The FTP VFS always uses this procedure. When the second
+   rename fails, it renames the old file back. When this fails too,
+   the error gives the path of the `.old` file.
 4. Compare the size of the target with the size of the source before
    the rename. A different size is an error.
 5. When the job fails or the user stops it, delete the temporary file.
@@ -1004,7 +1015,11 @@ An upload obeys these rules:
 
 `cargo xtask demo-server <dir>` starts an SFTP server and an FTP
 server on `127.0.0.1`. The servers give access to `<dir>`. They use
-`russh` and `libunftp` and accept one test user. The tests of the
+`russh` and `libunftp` and accept one test user. The user is `test`
+and the password is `test`. The default ports are 2222 for SFTP and
+2121 for FTP. The SFTP host key is in `target/tuifile-demo-hostkey`.
+The key stays the same between runs, so the `known_hosts` entry stays
+valid. The tests of the
 remote VFS use the same servers in the process of the test.
 
 ## Milestones

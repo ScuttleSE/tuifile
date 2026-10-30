@@ -8,7 +8,8 @@ publish = false
 
 [dependencies]
 glob = "0.3"
-tuifile-core.workspace = true
+tuifile-core = { workspace = true, features = ["test-server"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal"] }
 
 [dev-dependencies]
 tempfile = "3"

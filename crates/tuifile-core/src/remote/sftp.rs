@@ -244,7 +244,7 @@ fn base_entry(name: String, attrs: &FileAttributes) -> Entry {
     )
 }
 
-fn random_hex() -> String {
+pub(super) fn random_hex() -> String {
     let mut seed = [0u8; 8];
     if rustix::rand::getrandom(&mut seed[..], rustix::rand::GetRandomFlags::empty()).is_err() {
         let nanos = SystemTime::now()
