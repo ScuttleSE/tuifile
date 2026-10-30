@@ -25,6 +25,7 @@ sevenz-rust2 = { version = "0.24", default-features = false, features = ["compre
 tempfile.workspace = true
 serde_json = "1"
 toml_edit = "0.25"
+nucleo-matcher = "0.3.1"
 
 [dev-dependencies]
 sevenz-rust2 = { version = "0.24", default-features = false, features = ["compress"] }

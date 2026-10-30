@@ -7,6 +7,7 @@ pub mod archive;
 pub mod clipfiles;
 pub mod config;
 pub mod entry;
+pub mod find;
 pub mod ipc;
 pub mod location;
 pub mod ops;
