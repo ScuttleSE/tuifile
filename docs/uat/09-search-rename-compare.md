@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 9: search, multi-rename, compare, preview panel |
 | Commit | `179008c` |
-| Result | Changes necessary |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -134,8 +134,8 @@ other UATs OK, look and feel OK.
 1. Show the results of a search in a new tab of the inactive panel,
    not in a window on top of the panels. The tab operates as a normal
    tab: copy, move, delete, trash, rename, view and edit. State: Done
-   in `271d0ee` and `981d124`. The user must test it again. See
-   "Tests of change 1".
+   in `271d0ee` and `981d124`. The user tested it again. The
+   result is OK. See "Tests of change 1".
 
 ## Tests of change 1
 
@@ -145,15 +145,15 @@ Run `cargo build --release` again. Use a new demo directory. Go to
 
 | No. | Do this | Expected result | Result |
 |---|---|---|---|
-| R1 | Push Alt+F7. In Text, write `needle`. Push Enter. | The dialog closes. A new tab opens in the right panel. The right panel becomes active. The tab bar of the right panel shows `2:Search`. The title shows `Search: * "needle" in …/find`, the number of results and the state (searching, then done). The 5 results show as paths, for example `docs/notes` with the extension `txt` in the column Ext. `.hidden/secret.txt` shows. | |
-| R2 | Push Tab, Alt+F7, Enter with the default values. While the search runs, push Esc. | A second result tab opens. The search stops at once. The title shows "stopped". The results up to now stay. Push Ctrl+W: the tab closes. | |
-| R3 | In the first result tab, push Ctrl+S and write `docs/n`. Push Enter. | Only `docs/notes.txt` shows. The filter matches the full path. Push Ctrl+S and Esc: all results show again. | |
-| R4 | Put the cursor on `docs/notes.txt`. Push F3, then Esc. Push Alt+Q, then Alt+Q again. | The terminal viewer shows the file. The preview panel shows the file. | |
-| R5 | Mark `docs/notes.txt` and `upper/shout.txt` with Insert. Push F5. | The dialog shows `Copy 2 entries to:` and the directory of the other panel. Push Enter. The other panel shows `notes.txt` and `shout.txt`, not `docs/` or `upper/`. | |
-| R6 | Push Tab to go to the other panel. Push F5. | Nothing is copied. The status bar shows "You cannot copy or move to a result tab". Push Tab again. | |
-| R7 | In the result tab, put the cursor on `docs/notes.txt`. Push Shift+F6. | The input line shows `notes.txt`, not the path. Write `notes2.txt` and push Enter. The result tab shows `docs/notes2.txt`. The file is in `find/docs`. | |
-| R8 | Put the cursor on `upper/shout.txt`. Push Shift+F8 and `d`. | The program deletes the file. The entry goes away from the result tab. The other results stay. | |
-| R9 | Push Alt+F7. Make Name `dir-*` and Text empty. Push Enter. Put the cursor on a directory result and push Enter. | The tab opens the real directory. Push Alt+Left: the results show again, without a new search. Push Backspace on the results: the tab opens `find`. | |
-| R10 | Push F7, Ctrl+M and Shift+F2 in a result tab. | Each key shows an error in the status bar. Nothing changes. | |
-| R11 | Quit with F10 while a result tab is open. Start the program again. | The tab shows the start directory of the search. | |
+| R1 | Push Alt+F7. In Text, write `needle`. Push Enter. | The dialog closes. A new tab opens in the right panel. The right panel becomes active. The tab bar of the right panel shows `2:Search`. The title shows `Search: * "needle" in …/find`, the number of results and the state (searching, then done). The 5 results show as paths, for example `docs/notes` with the extension `txt` in the column Ext. `.hidden/secret.txt` shows. | OK |
+| R2 | Push Tab, Alt+F7, Enter with the default values. While the search runs, push Esc. | A second result tab opens. The search stops at once. The title shows "stopped". The results up to now stay. Push Ctrl+W: the tab closes. | OK |
+| R3 | In the first result tab, push Ctrl+S and write `docs/n`. Push Enter. | Only `docs/notes.txt` shows. The filter matches the full path. Push Ctrl+S and Esc: all results show again. | OK |
+| R4 | Put the cursor on `docs/notes.txt`. Push F3, then Esc. Push Alt+Q, then Alt+Q again. | The terminal viewer shows the file. The preview panel shows the file. | OK |
+| R5 | Mark `docs/notes.txt` and `upper/shout.txt` with Insert. Push F5. | The dialog shows `Copy 2 entries to:` and the directory of the other panel. Push Enter. The other panel shows `notes.txt` and `shout.txt`, not `docs/` or `upper/`. | OK |
+| R6 | Push Tab to go to the other panel. Push F5. | Nothing is copied. The status bar shows "You cannot copy or move to a result tab". Push Tab again. | OK |
+| R7 | In the result tab, put the cursor on `docs/notes.txt`. Push Shift+F6. | The input line shows `notes.txt`, not the path. Write `notes2.txt` and push Enter. The result tab shows `docs/notes2.txt`. The file is in `find/docs`. | OK |
+| R8 | Put the cursor on `upper/shout.txt`. Push Shift+F8 and `d`. | The program deletes the file. The entry goes away from the result tab. The other results stay. | OK |
+| R9 | Push Alt+F7. Make Name `dir-*` and Text empty. Push Enter. Put the cursor on a directory result and push Enter. | The tab opens the real directory. Push Alt+Left: the results show again, without a new search. Push Backspace on the results: the tab opens `find`. | OK |
+| R10 | Push F7, Ctrl+M and Shift+F2 in a result tab. | Each key shows an error in the status bar. Nothing changes. | OK |
+| R11 | Quit with F10 while a result tab is open. Start the program again. | The tab shows the start directory of the search. | OK |
 

@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 9: search, multi-rename, compare, preview panel |
-| Latest handoff | `docs/handoff/0042-uat-09-result-tab.md` |
+| Current milestone | 10: SFTP, then FTP |
+| Latest handoff | `docs/handoff/0043-milestone-9-complete.md` |
 
 ## Milestones
 
@@ -18,8 +18,9 @@
 | 6 | Complete |
 | 7 | Complete |
 | 8 | Complete |
-| 9 | Started |
-| 10 to 11 | Not started |
+| 9 | Complete |
+| 10 | Next |
+| 11 | Not started |
 
 ## Steps of milestone 9
 
@@ -35,7 +36,7 @@ Read the sections "Search", "Multi-rename", "Directory compare" and
 | 9.5 | `tuifile`: Ctrl+M. The multi-rename dialog with the list of the new names. | Complete |
 | 9.6 | `tuifile-core` and `tuifile`: Shift+F2. The directory compare with time, size and content. | Complete |
 | 9.7 | `tuifile`: Alt+Q. The preview panel. The state file keeps its state. | Complete |
-| UAT 09 | The user tests the look and feel of milestone 9. `docs/uat/09-search-rename-compare.md`. Change 1 (result tab) is done. The user tests R1 to R11 again. | Next |
+| UAT 09 | The user tests the look and feel of milestone 9. `docs/uat/09-search-rename-compare.md`. Change 1 (result tab) is done. The user approved R1 to R11. | Approved |
 
 ## Steps of milestone 8
 
@@ -158,4 +159,4 @@ to 2.6.
 | 06 | 6 | Approved |
 | 07 | 7 | Approved |
 | 08 | 8 | Approved |
-| 09 | 9 | Changes necessary |
+| 09 | 9 | Approved |
