@@ -86,10 +86,12 @@ These decisions need your approval:
 - [x] Test 15: a graphical editor got the terminal or a terminal
   emulator, and the TUI flashed. Known graphical editors, for example
   `code`, now start directly. Fixed in `ea16883`.
+- [x] Test 15a: VS Code opened a new window. The program now adds the
+  option `-r` for the VS Code family. Fixed in `d6e8855`.
 
 Do these tests again:
 
 | No. | Do this | Expected result | Result |
 |---|---|---|---|
 | 3a | Hold the right button on an entry without a mark. Move the mouse down over five entries. Release. Do it again from a marked entry. | The first drag marks all six entries. The second drag removes the marks. The cursor does not move. | |
-| 15a | Set `EDITOR=code`. In window mode and in terminal mode, push F4 on `docs/notes.txt`. | VS Code opens the file. The TUI does not flash. | |
+| 15a | Set `EDITOR=code`. In window mode and in terminal mode, push F4 on `docs/notes.txt`. | VS Code opens the file in the last window. The TUI does not flash. | |
