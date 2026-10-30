@@ -4,11 +4,12 @@
 |---|---|
 | Milestone | 8: the viewer, version 2 |
 | Commit | `6560ce5` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
-The result is Open. The user did not test this UAT yet.
+The result is Approved. The user approved the look and feel on
+30 October 2026. The user found no problems.
 
 ## Preparation
 
@@ -118,8 +119,8 @@ These problems are known. Do not write them as errors.
 
 ## Other notes
 
-<The user writes other notes here.>
+The user found no problems. The TUI passes.
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+None. The user found no problems.

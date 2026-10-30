@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 8: the viewer, version 2 |
-| Latest handoff | `docs/handoff/0032-milestone-8-uat-08.md` |
+| Current milestone | 9: search, multi-rename, compare, preview panel |
+| Latest handoff | `docs/handoff/0033-milestone-8-complete.md` |
 
 ## Milestones
 
@@ -17,8 +17,9 @@
 | 5 | Complete |
 | 6 | Complete |
 | 7 | Complete |
-| 8 | In progress |
-| 9 to 11 | Not started |
+| 8 | Complete |
+| 9 | Next |
+| 10 to 11 | Not started |
 
 ## Steps of milestone 8
 
@@ -32,7 +33,7 @@ Read the section "Viewer" in `docs/PLAN.md` before each step.
 | 8.4 | `tuifile-view`: video thumbnails with `ffmpegthumbnailer`, metadata with `ffprobe`. A key plays the video with `mpv`. A message gives the name of a missing tool. | Complete |
 | 8.5 | `tuifile-core` and `tuifile-view`: previewers from the config. A pattern gives a command. The viewer shows the text or image output. A time limit stops the command. | Complete |
 | 8.6 | `tuifile-view`: large text files with `memmap2` and a line index. The search in a background thread. The EXIF orientation of images. | Complete |
-| UAT 08 | The user tests the look and feel of milestone 8. `docs/uat/08-viewer-2.md`. | Ready |
+| UAT 08 | The user tests the look and feel of milestone 8. `docs/uat/08-viewer-2.md`. | Approved |
 
 ## Steps of milestone 7
 
@@ -140,4 +141,4 @@ to 2.6.
 | 05 | 5 | Approved |
 | 06 | 6 | Approved |
 | 07 | 7 | Approved |
-| 08 | 8 | Not tested |
+| 08 | 8 | Approved |
