@@ -19,8 +19,9 @@ fn make_entry(name: Box<OsStr>, full: &Path, meta: &std::fs::Metadata) -> Entry 
         let target = std::fs::read_link(full)
             .ok()
             .map(|t| t.into_os_string().into_boxed_os_str());
-        let to_dir = std::fs::metadata(full).map(|m| m.is_dir()).unwrap_or(false);
-        Entry::from_metadata(name, meta, target, to_dir)
+        let resolved = std::fs::metadata(full);
+        let to_dir = resolved.as_ref().is_ok_and(|m| m.is_dir());
+        Entry::from_metadata(name, meta, target, to_dir).with_broken_link(resolved.is_err())
     } else {
         Entry::from_metadata(name, meta, None, false)
     }

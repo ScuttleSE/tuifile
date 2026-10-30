@@ -25,6 +25,8 @@ pub enum EntryKind {
 pub const LINK_TO_DIR: u8 = 1;
 /// The name of the entry starts with a dot.
 pub const HIDDEN: u8 = 2;
+/// The entry is a symbolic link and its target cannot be read.
+pub const LINK_BROKEN: u8 = 4;
 
 /// One name in a directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,6 +78,16 @@ impl Entry {
             self.flags |= LINK_TO_DIR;
         } else {
             self.flags &= !LINK_TO_DIR;
+        }
+        self
+    }
+
+    /// Mark the entry as a link with a missing target or a link loop.
+    pub fn with_broken_link(mut self, broken: bool) -> Self {
+        if broken {
+            self.flags |= LINK_BROKEN;
+        } else {
+            self.flags &= !LINK_BROKEN;
         }
         self
     }
@@ -143,6 +155,11 @@ impl Entry {
         self.kind == EntryKind::Dir || (self.flags & LINK_TO_DIR != 0)
     }
 
+    /// Return true for a link with a missing target or a link loop.
+    pub fn is_broken_link(&self) -> bool {
+        self.flags & LINK_BROKEN != 0
+    }
+
     /// Return true when the name starts with a dot.
     pub fn is_hidden(&self) -> bool {
         self.flags & HIDDEN != 0
@@ -202,5 +219,9 @@ mod tests {
         let l = e("l").with_link(Some(Box::<OsStr>::from(OsStr::new("d"))), true);
         assert!(l.is_dir_like());
         assert_eq!(l.link_target(), Some(OsStr::new("d")));
+        assert!(!l.is_broken_link());
+        let b = l.with_broken_link(true);
+        assert!(b.is_broken_link());
+        assert!(b.is_dir_like());
     }
 }

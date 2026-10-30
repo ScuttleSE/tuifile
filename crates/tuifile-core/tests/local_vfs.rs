@@ -49,6 +49,27 @@ async fn kinds_and_links() {
     let dg = find(&all, "dangling");
     assert_eq!(dg.kind(), EntryKind::Symlink);
     assert!(!dg.is_dir_like());
+    assert!(dg.is_broken_link());
+    assert!(!ld.is_broken_link());
+    assert!(!find(&all, "f1").is_broken_link());
+}
+
+#[tokio::test]
+async fn broken_and_looping_links() {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path();
+    symlink("missing", p.join("dangling")).unwrap();
+    symlink("loop_b", p.join("loop_a")).unwrap();
+    symlink("loop_a", p.join("loop_b")).unwrap();
+    symlink("loop_self", p.join("loop_self")).unwrap();
+    let all = read_all(&LocalVfs, p, 100).await;
+    for name in ["dangling", "loop_a", "loop_b", "loop_self"] {
+        let e = find(&all, name);
+        assert!(e.is_broken_link(), "{name}");
+        assert!(!e.is_dir_like(), "{name}");
+    }
+    let e = LocalVfs.metadata(&p.join("loop_a")).await.unwrap();
+    assert!(e.is_broken_link());
 }
 
 #[tokio::test]

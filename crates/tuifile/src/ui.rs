@@ -135,7 +135,14 @@ fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
         group_thousands(e.size())
     };
     let mut spans = vec![
-        Span::styled(e.name().to_string_lossy().into_owned(), base),
+        Span::styled(
+            e.name().to_string_lossy().into_owned(),
+            if e.is_broken_link() {
+                base.fg(t.crit)
+            } else {
+                base
+            },
+        ),
         sep(),
         Span::styled(size, base),
         sep(),
@@ -146,7 +153,11 @@ fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
     if let Some(target) = e.link_target() {
         spans.push(Span::styled(
             format!(" -> {}", target.to_string_lossy()),
-            base.fg(t.symlink),
+            base.fg(if e.is_broken_link() {
+                t.crit
+            } else {
+                t.symlink
+            }),
         ));
     }
     spans
@@ -379,7 +390,9 @@ fn split_name(e: &Entry, full: String) -> (String, String) {
 
 fn entry_style(e: &Entry, t: &Theme) -> Style {
     let is_dir = e.kind() == EntryKind::Dir;
-    let color = if e.is_hidden() {
+    let color = if e.is_broken_link() {
+        t.crit
+    } else if e.is_hidden() {
         t.muted
     } else if is_dir {
         t.dir
