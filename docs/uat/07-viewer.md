@@ -74,4 +74,9 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+| No. | Problem | Change | Commit | State |
+|---|---|---|---|---|
+| 1 | Test 2: the viewer took the keyboard focus. | Add the rule `no_focus` to the preparation and to `docs/PLAN.md`. | `docs: Make the steps of UAT 07 clear` | Complete |
+| 2 | Test 3: "Go to `view`" was not clear. | Give the full path of each directory. | `docs: Make the steps of UAT 07 clear` | Complete |
+| 3 | Test 3: the BMP image showed as hex. Each file larger than 8 KiB lost one byte. | Keep all bytes of the first read. | `45b9daa` | Complete |
+| 4 | Tests 13, 14 and 16: the clipboard keys did nothing in window mode. egui changed them to clipboard events. | Convert the clipboard events to keys. | `6393c68` | Complete |
