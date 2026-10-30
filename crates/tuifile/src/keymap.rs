@@ -51,7 +51,6 @@ pub struct Keymap {
     map: HashMap<KeyChord, Action>,
 }
 
-#[allow(dead_code)] // The config step uses `bind`.
 impl Keymap {
     /// Make the default keymap. It uses the keys of Double Commander.
     pub fn double_commander() -> Self {

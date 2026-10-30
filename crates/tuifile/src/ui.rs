@@ -1,33 +1,310 @@
 //! Drawing. These functions only read the state.
 
+use chrono::{DateTime, Local};
 use ratatui::{
     Frame,
-    style::{Style, Stylize},
-    text::Line,
+    layout::{Constraint, Layout, Rect},
+    style::{Modifier, Style},
+    text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
+use tuifile_core::{Entry, EntryKind};
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
-use crate::app::App;
+use crate::{
+    app::App,
+    panel::{Row, Tab},
+    theme::Theme,
+};
+
+/// The number of lines under the panels. Later steps use them for the
+/// status bar and the function key bar.
+const RESERVED_LINES: u16 = 2;
+/// The lines of the border of a panel.
+const BORDER_LINES: u16 = 2;
+const EXT_WIDTH: usize = 5;
+const SIZE_WIDTH: usize = 6;
+const DATE_WIDTH: usize = 16;
+
+/// The number of rows that a panel can show in a terminal of `height` lines.
+pub fn list_rows(height: u16) -> usize {
+    usize::from(height.saturating_sub(RESERVED_LINES + BORDER_LINES)).max(1)
+}
 
 /// Draw the whole screen.
 pub fn draw(frame: &mut Frame, app: &App) {
     let t = &app.theme;
-    let mut base = Style::default().fg(t.fg);
+    let area = frame.area();
     if let Some(bg) = t.bg {
-        base = base.bg(bg);
+        frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
+    let [panels, _reserved] =
+        Layout::vertical([Constraint::Min(0), Constraint::Length(RESERVED_LINES)]).areas(area);
+    let [left, right] =
+        Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)]).areas(panels);
+    for (id, rect) in [left, right].into_iter().enumerate() {
+        draw_panel(frame, rect, app.panels[id].tab(), id == app.active, t);
+    }
+}
+
+fn base_style(t: &Theme) -> Style {
+    let s = Style::default().fg(t.fg);
+    match t.bg {
+        Some(bg) => s.bg(bg),
+        None => s,
+    }
+}
+
+fn draw_panel(frame: &mut Frame, rect: Rect, tab: &Tab, active: bool, t: &Theme) {
+    let border = if active { t.accent } else { t.panel_inactive };
+    let title_width = usize::from(rect.width.saturating_sub(4));
+    let path = tab.location().path.to_string_lossy();
+    let title = format!(" {} ", fit_left(&path, title_width));
+    let title_style = if active {
+        Style::default().fg(t.accent).add_modifier(Modifier::BOLD)
+    } else {
+        Style::default().fg(t.muted)
+    };
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(t.border))
-        .title(" tuifile ".fg(t.accent).bold())
-        .style(base);
-    let action = match app.last_action {
-        Some(a) => format!("{a:?}"),
-        None => "none".to_string(),
+        .border_style(Style::default().fg(border))
+        .title(Span::styled(title, title_style))
+        .style(base_style(t));
+    let inner = block.inner(rect);
+    frame.render_widget(block, rect);
+    if inner.width == 0 || inner.height == 0 {
+        return;
+    }
+
+    if let Some(err) = tab.error() {
+        let p = Paragraph::new(err.to_string()).style(base_style(t).fg(t.crit));
+        frame.render_widget(p, inner);
+        return;
+    }
+    if tab.is_loading() && tab.entry_count() == 0 {
+        let p = Paragraph::new("Loading…").style(base_style(t).fg(t.muted));
+        frame.render_widget(p, inner);
+        return;
+    }
+
+    let width = usize::from(inner.width);
+    let rows = usize::from(inner.height);
+    let end = (tab.scroll() + rows).min(tab.row_count());
+    let lines: Vec<Line> = (tab.scroll()..end)
+        .filter_map(|i| {
+            let row = tab.row(i)?;
+            let cursor_style = (i == tab.cursor()).then(|| {
+                let bg = if active { t.cursor } else { t.dim };
+                Style::default().bg(bg)
+            });
+            Some(row_line(row, width, t, cursor_style))
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
+fn row_line(row: Row<'_>, width: usize, t: &Theme, cursor: Option<Style>) -> Line<'static> {
+    let show_date = width >= 50;
+    let show_size = width >= 34;
+    let show_ext = width >= 24;
+    let mut fixed = 0;
+    for (show, w) in [
+        (show_ext, EXT_WIDTH),
+        (show_size, SIZE_WIDTH),
+        (show_date, DATE_WIDTH),
+    ] {
+        if show {
+            fixed += w + 1;
+        }
+    }
+    let name_width = width.saturating_sub(fixed).max(1);
+
+    let (name, ext, size, date, style) = match row {
+        Row::Parent => (
+            "..".to_string(),
+            String::new(),
+            "<DIR>".to_string(),
+            String::new(),
+            Style::default().fg(t.dir).add_modifier(Modifier::BOLD),
+        ),
+        Row::Entry(e) => {
+            let full = e.name().to_string_lossy().into_owned();
+            let (name, ext) = split_name(e, full);
+            (name, ext, size_text(e), date_text(e), entry_style(e, t))
+        }
     };
-    let lines = vec![
-        Line::from(app.start_dir.display().to_string()),
-        Line::from(format!("Last action: {action}")).style(Style::default().fg(t.muted)),
-    ];
-    frame.render_widget(Paragraph::new(lines).block(block), frame.area());
+    let mut text = fit(&name, name_width);
+    if show_ext {
+        text.push(' ');
+        text.push_str(&fit(&ext, EXT_WIDTH));
+    }
+    if show_size {
+        text.push(' ');
+        text.push_str(&fit_right(&size, SIZE_WIDTH));
+    }
+    if show_date {
+        text.push(' ');
+        text.push_str(&fit(&date, DATE_WIDTH));
+    }
+    let mut line_style = style;
+    if let Some(c) = cursor {
+        line_style = line_style.patch(c);
+    }
+    let mut line = Line::from(Span::styled(text, line_style));
+    if let Some(c) = cursor {
+        line = line.style(c);
+    }
+    line
+}
+
+fn split_name(e: &Entry, full: String) -> (String, String) {
+    if e.is_dir_like() {
+        return (full, String::new());
+    }
+    match e.extension() {
+        Some(ext) if !ext.is_empty() => {
+            let ext = ext.to_string_lossy().into_owned();
+            let stem = full[..full.len() - ext.len() - 1].to_string();
+            (stem, ext)
+        }
+        _ => (full, String::new()),
+    }
+}
+
+fn entry_style(e: &Entry, t: &Theme) -> Style {
+    let is_dir = e.kind() == EntryKind::Dir;
+    let color = if e.is_hidden() {
+        t.muted
+    } else if is_dir {
+        t.dir
+    } else if e.kind() == EntryKind::Symlink {
+        t.symlink
+    } else if e.kind() == EntryKind::File && e.mode() & 0o111 != 0 {
+        t.exec
+    } else {
+        t.fg
+    };
+    let style = Style::default().fg(color);
+    if is_dir {
+        style.add_modifier(Modifier::BOLD)
+    } else {
+        style
+    }
+}
+
+fn size_text(e: &Entry) -> String {
+    match e.kind() {
+        EntryKind::Dir => "<DIR>".to_string(),
+        EntryKind::Symlink if e.is_dir_like() => "<LNK>".to_string(),
+        _ => human_size(e.size()),
+    }
+}
+
+fn date_text(e: &Entry) -> String {
+    let time: DateTime<Local> = e.mtime().into();
+    time.format("%Y-%m-%d %H:%M").to_string()
+}
+
+/// Format a size in bytes with at most four characters, for example `1.2K`.
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 6] = ["K", "M", "G", "T", "P", "E"];
+    if bytes < 1000 {
+        return bytes.to_string();
+    }
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    value /= 1024.0;
+    while value >= 999.5 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    if value < 9.95 {
+        format!("{value:.1}{}", UNITS[unit])
+    } else {
+        format!("{value:.0}{}", UNITS[unit])
+    }
+}
+
+/// Cut `s` to `width` columns. Put `…` at the end of a cut string. Pad with spaces.
+fn fit(s: &str, width: usize) -> String {
+    let mut out = truncate(s, width);
+    let used = out.width();
+    out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
+    out
+}
+
+fn fit_right(s: &str, width: usize) -> String {
+    let out = truncate(s, width);
+    let pad = width.saturating_sub(out.width());
+    format!("{}{out}", " ".repeat(pad))
+}
+
+fn truncate(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in s.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// Cut `s` from the left to `width` columns. Put `…` at the start of a cut string.
+fn fit_left(s: &str, width: usize) -> String {
+    if s.width() <= width {
+        return s.to_string();
+    }
+    let mut tail: Vec<char> = Vec::new();
+    let mut used = 0;
+    for c in s.chars().rev() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        tail.push(c);
+        used += w;
+    }
+    tail.push('…');
+    tail.into_iter().rev().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sizes() {
+        assert_eq!(human_size(0), "0");
+        assert_eq!(human_size(999), "999");
+        assert_eq!(human_size(1024), "1.0K");
+        assert_eq!(human_size(1229), "1.2K");
+        assert_eq!(human_size(34 * 1024 * 1024), "34M");
+        assert_eq!(human_size(1000 * 1024), "1.0M");
+        assert!(human_size(u64::MAX).len() <= 4);
+    }
+
+    #[test]
+    fn fitting() {
+        assert_eq!(fit("abc", 5), "abc  ");
+        assert_eq!(fit("abcdef", 4), "abc…");
+        assert_eq!(fit_right("1K", 4), "  1K");
+        assert_eq!(fit_left("/a/b/cdef", 5), "…cdef");
+        assert_eq!(fit_left("/a", 5), "/a");
+    }
+
+    #[test]
+    fn rows_for_height() {
+        assert_eq!(list_rows(24), 20);
+        assert_eq!(list_rows(2), 1);
+    }
 }

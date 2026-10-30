@@ -1,27 +1,62 @@
 //! The state of the application and the event loop.
 
-use std::path::PathBuf;
+use std::{ffi::OsString, path::PathBuf};
 
 use crossterm::event::{Event, EventStream};
 use futures::StreamExt;
 use tokio::sync::mpsc;
+use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey};
 
-use crate::{action::Action, keymap::Keymap, terminal::Tui, theme::Theme, ui};
+use crate::{
+    action::Action,
+    keymap::Keymap,
+    panel::{Panel, PanelId},
+    terminal::Tui,
+    theme::Theme,
+    ui,
+};
 
 /// A message from a background task to the event loop.
 #[derive(Debug)]
-#[allow(dead_code)] // Constructed from the next step.
+#[allow(clippy::enum_variant_names)] // All messages are about directories.
 pub enum AppEvent {
-    /// A placeholder. Later steps add directory batches.
-    Wake,
+    /// A batch of entries from a directory read.
+    DirBatch {
+        /// The panel that asked for the read.
+        panel: PanelId,
+        /// The number of the read. Older numbers are stale.
+        generation: u64,
+        /// The entries.
+        batch: Vec<Entry>,
+    },
+    /// A directory read is complete.
+    DirDone {
+        /// The panel that asked for the read.
+        panel: PanelId,
+        /// The number of the read.
+        generation: u64,
+    },
+    /// A directory read failed.
+    DirError {
+        /// The panel that asked for the read.
+        panel: PanelId,
+        /// The number of the read.
+        generation: u64,
+        /// The text of the error.
+        message: String,
+    },
 }
 
 /// The state of the application.
 pub struct App {
-    /// The directory that the program shows.
-    pub start_dir: PathBuf,
-    /// The last action that the user started.
-    pub last_action: Option<Action>,
+    /// The two panels. The left panel is first.
+    pub panels: [Panel; 2],
+    /// The index of the active panel.
+    pub active: PanelId,
+    /// True when the panels show hidden entries.
+    pub show_hidden: bool,
+    /// The number of entry rows that a panel can show.
+    pub list_rows: usize,
     /// The colors.
     pub theme: Theme,
     /// True when the program must leave the loop.
@@ -29,19 +64,24 @@ pub struct App {
     /// True when the screen must be drawn again.
     pub dirty: bool,
     keymap: Keymap,
-    #[allow(dead_code)] // Background tasks use it from the next step.
     tx: mpsc::UnboundedSender<AppEvent>,
 }
 
 impl App {
     /// Make the state and the channel for background tasks.
     ///
-    /// Clone the sender with [`App::sender`] to give it to a task.
+    /// Both panels show `start_dir`. Call [`App::start`] to read the
+    /// directories.
     pub fn new(start_dir: PathBuf) -> (Self, mpsc::UnboundedReceiver<AppEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
         let app = Self {
-            start_dir,
-            last_action: None,
+            panels: [
+                Panel::new(Location::local(start_dir.clone())),
+                Panel::new(Location::local(start_dir)),
+            ],
+            active: 0,
+            show_hidden: false,
+            list_rows: ui::list_rows(24),
             theme: Theme::phosphor(),
             quit: false,
             dirty: true,
@@ -51,26 +91,155 @@ impl App {
         (app, rx)
     }
 
-    /// Get a sender for background tasks.
-    #[allow(dead_code)] // Used from the next step.
-    pub fn sender(&self) -> mpsc::UnboundedSender<AppEvent> {
-        self.tx.clone()
+    /// Start the first read of both panels. Call it inside the runtime.
+    pub fn start(&mut self) {
+        self.load(0, false, None);
+        self.load(1, false, None);
+    }
+
+    /// Set the size of the lists from the height of the terminal.
+    pub fn set_terminal_height(&mut self, height: u16) {
+        self.list_rows = ui::list_rows(height);
+        self.fix_scroll();
+        self.dirty = true;
+    }
+
+    /// Start a read of the directory of a panel in a background task.
+    ///
+    /// The task sends its data as [`AppEvent`] messages. The tab stops
+    /// the task of the previous read.
+    fn load(&mut self, id: PanelId, keep_old: bool, select: Option<OsString>) {
+        let tab = self.panels[id].tab_mut();
+        if select.is_some() {
+            let loc = tab.location().clone();
+            tab.set_location(loc, select);
+        }
+        let generation = tab.begin_load(keep_old);
+        let location = tab.location().clone();
+        let tx = self.tx.clone();
+        let handle = tokio::spawn(async move {
+            let mut rx = location.vfs.read_dir(&location.path, DEFAULT_BATCH);
+            while let Some(result) = rx.recv().await {
+                let event = match result {
+                    Ok(batch) => AppEvent::DirBatch {
+                        panel: id,
+                        generation,
+                        batch,
+                    },
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::DirError {
+                            panel: id,
+                            generation,
+                            message: e.to_string(),
+                        });
+                        return;
+                    }
+                };
+                if tx.send(event).is_err() {
+                    return;
+                }
+            }
+            let _ = tx.send(AppEvent::DirDone {
+                panel: id,
+                generation,
+            });
+        });
+        self.panels[id].tab_mut().set_abort(handle.abort_handle());
+    }
+
+    fn navigate(&mut self, target: Option<(Location, Option<OsString>)>) {
+        if let Some((location, select)) = target {
+            let id = self.active;
+            self.panels[id].tab_mut().set_location(location, select);
+            self.load(id, false, None);
+        }
+    }
+
+    fn fix_scroll(&mut self) {
+        let rows = self.list_rows;
+        for p in &mut self.panels {
+            p.tab_mut().fix_scroll(rows);
+        }
     }
 
     /// Change the state for an action.
     pub fn handle_action(&mut self, action: Action) {
-        if action == Action::Quit {
-            self.quit = true;
+        let show_hidden = self.show_hidden;
+        let page = self.list_rows.saturating_sub(1).max(1) as isize;
+        let id = self.active;
+        match action {
+            Action::Quit => self.quit = true,
+            Action::CursorUp => self.panels[id].tab_mut().move_cursor(-1),
+            Action::CursorDown => self.panels[id].tab_mut().move_cursor(1),
+            Action::PageUp => self.panels[id].tab_mut().move_cursor(-page),
+            Action::PageDown => self.panels[id].tab_mut().move_cursor(page),
+            Action::CursorHome => self.panels[id].tab_mut().cursor_home(),
+            Action::CursorEnd => self.panels[id].tab_mut().cursor_end(),
+            Action::Open => {
+                let target = self.panels[id].tab().open_target();
+                self.navigate(target);
+            }
+            Action::Parent => {
+                let target = self.panels[id].tab().parent_target();
+                self.navigate(target);
+            }
+            Action::SwitchPanel => self.active = 1 - self.active,
+            Action::ToggleHidden => {
+                self.show_hidden = !show_hidden;
+                for p in &mut self.panels {
+                    p.tab_mut().resort(self.show_hidden);
+                }
+            }
+            Action::SortByName => self.panels[id]
+                .tab_mut()
+                .sort_by(SortKey::Name, show_hidden),
+            Action::SortByExtension => self.panels[id]
+                .tab_mut()
+                .sort_by(SortKey::Extension, show_hidden),
+            Action::SortBySize => self.panels[id]
+                .tab_mut()
+                .sort_by(SortKey::Size, show_hidden),
+            Action::SortByTime => self.panels[id]
+                .tab_mut()
+                .sort_by(SortKey::Time, show_hidden),
+            Action::Refresh => {
+                let name = self.panels[id]
+                    .tab()
+                    .cursor_entry()
+                    .map(|e| e.name().to_os_string());
+                self.load(id, true, name);
+            }
         }
-        self.last_action = Some(action);
+        self.fix_scroll();
         self.dirty = true;
     }
 
     /// Change the state for a message from a background task.
     pub fn handle_app_event(&mut self, event: AppEvent) {
+        let show_hidden = self.show_hidden;
         match event {
-            AppEvent::Wake => self.dirty = true,
+            AppEvent::DirBatch {
+                panel,
+                generation,
+                batch,
+            } => {
+                self.panels[panel]
+                    .tab_mut()
+                    .apply_batch(generation, batch, show_hidden);
+            }
+            AppEvent::DirDone { panel, generation } => {
+                self.panels[panel].tab_mut().finish_load(generation);
+            }
+            AppEvent::DirError {
+                panel,
+                generation,
+                message,
+            } => {
+                self.panels[panel].tab_mut().fail_load(generation, message);
+            }
         }
+        self.fix_scroll();
+        self.dirty = true;
     }
 
     /// Change the state for a terminal event.
@@ -81,7 +250,7 @@ impl App {
                     self.handle_action(action);
                 }
             }
-            Event::Resize(..) => self.dirty = true,
+            Event::Resize(_, h) => self.set_terminal_height(h),
             _ => {}
         }
     }
@@ -93,6 +262,8 @@ impl App {
         mut rx: mpsc::UnboundedReceiver<AppEvent>,
     ) -> anyhow::Result<()> {
         let mut events = EventStream::new();
+        self.set_terminal_height(terminal.size()?.height);
+        self.start();
         while !self.quit {
             if self.dirty {
                 terminal.draw(|f| ui::draw(f, self))?;
@@ -112,8 +283,17 @@ impl App {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    async fn settle(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while app.panels.iter().any(|p| p.tab().is_loading()) {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+    }
 
     #[test]
     fn quit_sets_flag() {
@@ -122,14 +302,53 @@ mod tests {
         app.handle_action(Action::Quit);
         assert!(app.quit);
         assert!(app.dirty);
-        assert_eq!(app.last_action, Some(Action::Quit));
     }
 
     #[test]
-    fn app_event_marks_dirty() {
+    fn switch_panel_toggles() {
         let (mut app, _rx) = App::new(PathBuf::from("/"));
-        app.dirty = false;
-        app.handle_app_event(AppEvent::Wake);
-        assert!(app.dirty);
+        app.handle_action(Action::SwitchPanel);
+        assert_eq!(app.active, 1);
+        app.handle_action(Action::SwitchPanel);
+        assert_eq!(app.active, 0);
+    }
+
+    #[tokio::test]
+    async fn loads_navigates_and_draws() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("subdir")).expect("mkdir");
+        std::fs::write(dir.path().join("subdir/inner.txt"), b"x").expect("write");
+        std::fs::write(dir.path().join("hello.txt"), b"hello").expect("write");
+        std::fs::write(dir.path().join(".secret"), b"s").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+
+        let mut term = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(text.contains("hello"), "{text}");
+        assert!(text.contains("subdir"), "{text}");
+        assert!(text.contains("<DIR>"), "{text}");
+        assert!(!text.contains(".secret"), "{text}");
+
+        app.handle_action(Action::ToggleHidden);
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        assert!(format!("{}", term.backend()).contains(".secret"));
+
+        app.handle_action(Action::CursorDown);
+        app.handle_action(Action::Open);
+        settle(&mut app, &mut rx).await;
+        assert!(app.panels[0].tab().location().path.ends_with("subdir"));
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        assert!(format!("{}", term.backend()).contains("inner"));
+
+        app.handle_action(Action::Parent);
+        settle(&mut app, &mut rx).await;
+        let t = app.panels[0].tab();
+        assert_eq!(
+            t.cursor_entry().map(|e| e.name().to_os_string()),
+            Some(OsString::from("subdir"))
+        );
     }
 }

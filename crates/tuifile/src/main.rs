@@ -3,6 +3,7 @@
 mod action;
 mod app;
 mod keymap;
+mod panel;
 mod terminal;
 mod theme;
 mod ui;

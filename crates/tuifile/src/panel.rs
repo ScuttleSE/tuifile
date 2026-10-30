@@ -1,0 +1,569 @@
+//! Panels and tabs. A tab holds one directory view.
+
+use std::ffi::{OsStr, OsString};
+
+use tokio::task::AbortHandle;
+use tuifile_core::{Entry, Location, SortCache, SortKey, SortOrder, sort_indices};
+
+/// The number of a panel. The left panel is 0 and the right panel is 1.
+pub type PanelId = usize;
+
+/// One row of the list in a tab.
+#[derive(Debug, Clone, Copy)]
+pub enum Row<'a> {
+    /// The row `..` that goes to the parent directory.
+    Parent,
+    /// A row for an entry.
+    Entry(&'a Entry),
+}
+
+/// One directory view. The tab owns the entries and the order of the rows.
+///
+/// When the location has a parent, row 0 is the row `..`. The other rows
+/// are the visible entries in sort order.
+#[derive(Debug)]
+pub struct Tab {
+    location: Location,
+    entries: Vec<Entry>,
+    cache: SortCache,
+    order: SortOrder,
+    view: Vec<u32>,
+    cursor: usize,
+    scroll: usize,
+    loading: bool,
+    error: Option<String>,
+    generation: u64,
+    abort: Option<AbortHandle>,
+    select_name: Option<OsString>,
+    clear_pending: bool,
+}
+
+impl Tab {
+    /// Make an empty tab for a location. The tab does not read the directory.
+    pub fn new(location: Location) -> Self {
+        Self {
+            location,
+            entries: Vec::new(),
+            cache: SortCache::default(),
+            order: SortOrder::default(),
+            view: Vec::new(),
+            cursor: 0,
+            scroll: 0,
+            loading: false,
+            error: None,
+            generation: 0,
+            abort: None,
+            select_name: None,
+            clear_pending: false,
+        }
+    }
+
+    /// The location of the tab.
+    pub fn location(&self) -> &Location {
+        &self.location
+    }
+
+    /// The sort order of the tab.
+    #[allow(dead_code)] // The status bar uses it in the next step.
+    pub fn order(&self) -> SortOrder {
+        self.order
+    }
+
+    /// The index of the cursor row.
+    pub fn cursor(&self) -> usize {
+        self.cursor
+    }
+
+    /// The index of the first visible row.
+    pub fn scroll(&self) -> usize {
+        self.scroll
+    }
+
+    /// True while the tab reads the directory.
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
+    /// The text of the last read error, if any.
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// The number of entries in the tab, hidden entries included.
+    pub fn entry_count(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// True when the location has a parent. Then row 0 is `..`.
+    pub fn has_parent(&self) -> bool {
+        self.location.parent().is_some()
+    }
+
+    /// The number of rows, the row `..` included.
+    pub fn row_count(&self) -> usize {
+        self.view.len() + usize::from(self.has_parent())
+    }
+
+    /// Get a row by its index.
+    pub fn row(&self, index: usize) -> Option<Row<'_>> {
+        let offset = usize::from(self.has_parent());
+        if index < offset {
+            return Some(Row::Parent);
+        }
+        let i = *self.view.get(index - offset)?;
+        self.entries.get(i as usize).map(Row::Entry)
+    }
+
+    /// The entry under the cursor. The row `..` gives `None`.
+    pub fn cursor_entry(&self) -> Option<&Entry> {
+        match self.row(self.cursor)? {
+            Row::Entry(e) => Some(e),
+            Row::Parent => None,
+        }
+    }
+
+    /// Start a new read of the directory.
+    ///
+    /// Stop the previous read. Return the new generation number. The task
+    /// that reads must put the number in each message. The tab ignores
+    /// messages with an older number. When `keep_old` is true, the tab
+    /// keeps the old entries until the first new data arrives.
+    pub fn begin_load(&mut self, keep_old: bool) -> u64 {
+        self.cancel();
+        self.generation += 1;
+        self.loading = true;
+        self.error = None;
+        if keep_old {
+            self.clear_pending = true;
+        } else {
+            self.clear_entries();
+        }
+        self.generation
+    }
+
+    /// Keep the handle of the task that reads. The tab stops it on a new read.
+    pub fn set_abort(&mut self, handle: AbortHandle) {
+        self.abort = Some(handle);
+    }
+
+    /// Change the location and put the cursor on `select` after the read.
+    ///
+    /// Call [`Tab::begin_load`] after this call.
+    pub fn set_location(&mut self, location: Location, select: Option<OsString>) {
+        self.location = location;
+        self.select_name = select;
+        self.cursor = 0;
+        self.scroll = 0;
+    }
+
+    /// Where the Open action goes. Return the location and the name to select.
+    ///
+    /// Only a directory or a link to a directory gives a target. The row
+    /// `..` gives the parent.
+    pub fn open_target(&self) -> Option<(Location, Option<OsString>)> {
+        match self.row(self.cursor)? {
+            Row::Parent => self.parent_target(),
+            Row::Entry(e) if e.is_dir_like() => Some((self.location.join(e.name()), None)),
+            Row::Entry(_) => None,
+        }
+    }
+
+    /// Where the Parent action goes. The name to select is the current directory.
+    pub fn parent_target(&self) -> Option<(Location, Option<OsString>)> {
+        let parent = self.location.parent()?;
+        let name = self.location.path.file_name().map(OsStr::to_os_string);
+        Some((parent, name))
+    }
+
+    /// Add a batch of entries from the read with number `generation`.
+    ///
+    /// Return false and do nothing when the number is not the current one.
+    pub fn apply_batch(&mut self, generation: u64, batch: Vec<Entry>, show_hidden: bool) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.flush_clear();
+        self.cache.push_batch(&batch);
+        self.entries.extend(batch);
+        self.resort(show_hidden);
+        true
+    }
+
+    /// Mark the read with number `generation` as complete.
+    ///
+    /// Return false when the number is not the current one.
+    pub fn finish_load(&mut self, generation: u64) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.flush_clear();
+        self.loading = false;
+        self.abort = None;
+        self.select_name = None;
+        true
+    }
+
+    /// Record a read error of the read with number `generation`.
+    ///
+    /// Return false when the number is not the current one.
+    pub fn fail_load(&mut self, generation: u64, message: String) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.flush_clear();
+        self.loading = false;
+        self.abort = None;
+        self.select_name = None;
+        self.error = Some(message);
+        true
+    }
+
+    /// Sort the entries again and rebuild the visible rows.
+    ///
+    /// The cursor stays on the same entry when the entry is visible.
+    /// This is the only place that sorts. It can move to a background
+    /// task later.
+    pub fn resort(&mut self, show_hidden: bool) {
+        let on_parent = self.select_name.is_none() && self.cursor == 0 && self.has_parent();
+        let keep = self
+            .select_name
+            .clone()
+            .or_else(|| self.cursor_entry().map(|e| e.name().to_os_string()));
+        let entries = &self.entries;
+        self.view = sort_indices(entries, &self.cache, self.order)
+            .into_iter()
+            .filter(|&i| show_hidden || !entries[i as usize].is_hidden())
+            .collect();
+        let offset = usize::from(self.has_parent());
+        let found = match (&keep, on_parent) {
+            (Some(name), false) => self
+                .view
+                .iter()
+                .position(|&i| self.entries[i as usize].name() == name.as_os_str()),
+            _ => None,
+        };
+        match found {
+            Some(pos) => {
+                self.cursor = pos + offset;
+                self.select_name = None;
+            }
+            None if on_parent => self.cursor = 0,
+            None => {}
+        }
+        self.clamp_cursor();
+    }
+
+    /// Sort by `key`. The same key again toggles the direction.
+    pub fn sort_by(&mut self, key: SortKey, show_hidden: bool) {
+        if self.order.key == key {
+            self.order.descending = !self.order.descending;
+        } else {
+            self.order = SortOrder {
+                key,
+                descending: false,
+            };
+        }
+        self.resort(show_hidden);
+    }
+
+    /// Move the cursor by `delta` rows. The cursor stops at the first and last row.
+    pub fn move_cursor(&mut self, delta: isize) {
+        let last = self.row_count().saturating_sub(1);
+        self.cursor = self.cursor.saturating_add_signed(delta).min(last);
+    }
+
+    /// Move the cursor to the first row.
+    pub fn cursor_home(&mut self) {
+        self.cursor = 0;
+    }
+
+    /// Move the cursor to the last row.
+    pub fn cursor_end(&mut self) {
+        self.cursor = self.row_count().saturating_sub(1);
+    }
+
+    /// Change the scroll offset so that the cursor row is in a list of `rows` rows.
+    pub fn fix_scroll(&mut self, rows: usize) {
+        let rows = rows.max(1);
+        if self.cursor < self.scroll {
+            self.scroll = self.cursor;
+        } else if self.cursor >= self.scroll + rows {
+            self.scroll = self.cursor + 1 - rows;
+        }
+        self.scroll = self.scroll.min(self.row_count().saturating_sub(rows));
+    }
+
+    fn clamp_cursor(&mut self) {
+        self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+    }
+
+    fn clear_entries(&mut self) {
+        self.entries.clear();
+        self.cache = SortCache::default();
+        self.view.clear();
+        self.clamp_cursor();
+    }
+
+    fn flush_clear(&mut self) {
+        if self.clear_pending {
+            self.clear_pending = false;
+            self.clear_entries();
+        }
+    }
+
+    fn cancel(&mut self) {
+        if let Some(h) = self.abort.take() {
+            h.abort();
+        }
+    }
+}
+
+impl Drop for Tab {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+/// One panel. It has one tab for now.
+#[derive(Debug)]
+pub struct Panel {
+    tab: Tab,
+}
+
+impl Panel {
+    /// Make a panel with one tab for a location.
+    pub fn new(location: Location) -> Self {
+        Self {
+            tab: Tab::new(location),
+        }
+    }
+
+    /// The active tab of the panel.
+    pub fn tab(&self) -> &Tab {
+        &self.tab
+    }
+
+    /// The active tab of the panel, for change.
+    pub fn tab_mut(&mut self) -> &mut Tab {
+        &mut self.tab
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use tuifile_core::EntryKind;
+
+    fn file(name: &str, size: u64) -> Entry {
+        Entry::new(
+            Box::<OsStr>::from(OsStr::new(name)),
+            EntryKind::File,
+            size,
+            0,
+            0,
+            0o644,
+        )
+    }
+
+    fn dir(name: &str) -> Entry {
+        Entry::new(
+            Box::<OsStr>::from(OsStr::new(name)),
+            EntryKind::Dir,
+            0,
+            0,
+            0,
+            0o755,
+        )
+    }
+
+    fn tab_at(path: &str, entries: Vec<Entry>) -> Tab {
+        let mut t = Tab::new(Location::local(path));
+        let g = t.begin_load(false);
+        assert!(t.apply_batch(g, entries, false));
+        assert!(t.finish_load(g));
+        t
+    }
+
+    fn cursor_name(t: &Tab) -> String {
+        match t.row(t.cursor()) {
+            Some(Row::Parent) => "..".into(),
+            Some(Row::Entry(e)) => e.name().to_string_lossy().into_owned(),
+            None => String::new(),
+        }
+    }
+
+    fn sample() -> Vec<Entry> {
+        vec![
+            file("b.txt", 5),
+            dir("sub"),
+            file(".hidden", 1),
+            file("a.txt", 9),
+        ]
+    }
+
+    #[test]
+    fn rows_have_parent_first() {
+        let t = tab_at("/x/y", sample());
+        assert_eq!(t.row_count(), 4);
+        assert!(matches!(t.row(0), Some(Row::Parent)));
+        assert_eq!(cursor_name(&t), "..");
+        let t = tab_at("/", sample());
+        assert_eq!(t.row_count(), 3);
+        assert_eq!(cursor_name(&t), "sub");
+    }
+
+    #[test]
+    fn cursor_clamps() {
+        let mut t = tab_at("/x", sample());
+        t.move_cursor(-5);
+        assert_eq!(t.cursor(), 0);
+        t.move_cursor(2);
+        assert_eq!(cursor_name(&t), "a.txt");
+        t.move_cursor(100);
+        assert_eq!(t.cursor(), 3);
+        assert_eq!(cursor_name(&t), "b.txt");
+        t.cursor_home();
+        assert_eq!(t.cursor(), 0);
+        t.cursor_end();
+        assert_eq!(t.cursor(), 3);
+    }
+
+    #[test]
+    fn page_moves_and_scroll() {
+        let entries: Vec<Entry> = (0..50).map(|i| file(&format!("f{i:02}"), 1)).collect();
+        let mut t = tab_at("/x", entries);
+        t.move_cursor(9);
+        t.fix_scroll(10);
+        assert_eq!(t.scroll(), 0);
+        t.move_cursor(1);
+        t.fix_scroll(10);
+        assert_eq!(t.scroll(), 1);
+        t.cursor_end();
+        t.fix_scroll(10);
+        assert_eq!(t.cursor(), 50);
+        assert_eq!(t.scroll(), 41);
+        t.move_cursor(-9);
+        t.fix_scroll(10);
+        assert_eq!(t.scroll(), 41);
+        t.move_cursor(-1);
+        t.fix_scroll(10);
+        assert_eq!(t.scroll(), 40);
+    }
+
+    #[test]
+    fn sort_toggle_and_dirs_first() {
+        let mut t = tab_at("/", sample());
+        assert_eq!(cursor_name(&t), "sub");
+        t.sort_by(SortKey::Name, false);
+        assert!(t.order().descending);
+        assert_eq!(cursor_name(&t), "sub");
+        assert!(matches!(t.row(0), Some(Row::Entry(e)) if e.name() == "sub"));
+        assert!(matches!(t.row(1), Some(Row::Entry(e)) if e.name() == "b.txt"));
+        t.sort_by(SortKey::Size, false);
+        assert!(!t.order().descending);
+        assert_eq!(t.order().key, SortKey::Size);
+        assert!(matches!(t.row(1), Some(Row::Entry(e)) if e.name() == "b.txt"));
+        t.sort_by(SortKey::Size, false);
+        assert!(matches!(t.row(1), Some(Row::Entry(e)) if e.name() == "a.txt"));
+    }
+
+    #[test]
+    fn hidden_toggle_keeps_cursor() {
+        let mut t = tab_at("/", sample());
+        assert_eq!(t.row_count(), 3);
+        t.move_cursor(1);
+        assert_eq!(cursor_name(&t), "a.txt");
+        t.resort(true);
+        assert_eq!(t.row_count(), 4);
+        assert_eq!(cursor_name(&t), "a.txt");
+        t.cursor_home();
+        t.cursor_end();
+        assert_eq!(cursor_name(&t), "b.txt");
+        t.move_cursor(-2);
+        assert_eq!(cursor_name(&t), ".hidden");
+        t.resort(false);
+        assert_eq!(t.row_count(), 3);
+        assert!(t.cursor() < t.row_count());
+    }
+
+    #[test]
+    fn cursor_stays_on_entry_across_batches() {
+        let mut t = Tab::new(Location::local("/"));
+        let g = t.begin_load(false);
+        t.apply_batch(g, vec![file("m", 1)], false);
+        assert_eq!(cursor_name(&t), "m");
+        t.apply_batch(g, vec![file("a", 1), file("z", 1)], false);
+        assert_eq!(cursor_name(&t), "m");
+        assert_eq!(t.cursor(), 1);
+    }
+
+    #[test]
+    fn parent_puts_cursor_on_previous_dir() {
+        let mut t = tab_at("/x/y", vec![file("f", 1)]);
+        let (loc, select) = t.parent_target().expect("has parent");
+        assert_eq!(loc, Location::local("/x"));
+        assert_eq!(select.as_deref(), Some(OsStr::new("y")));
+        t.set_location(loc, select);
+        let g = t.begin_load(false);
+        t.apply_batch(g, vec![dir("a"), dir("y"), dir("z")], false);
+        assert_eq!(cursor_name(&t), "y");
+        t.apply_batch(g, vec![dir("b")], false);
+        assert_eq!(cursor_name(&t), "y");
+        t.finish_load(g);
+        assert_eq!(cursor_name(&t), "y");
+    }
+
+    #[test]
+    fn open_targets() {
+        let mut t = tab_at("/x", sample());
+        let (loc, _) = t.open_target().expect("parent");
+        assert_eq!(loc, Location::local("/"));
+        t.move_cursor(1);
+        let (loc, sel) = t.open_target().expect("dir");
+        assert_eq!(loc, Location::local("/x/sub"));
+        assert!(sel.is_none());
+        t.move_cursor(1);
+        assert!(t.open_target().is_none());
+        let root = tab_at("/", vec![]);
+        assert!(root.parent_target().is_none());
+    }
+
+    #[test]
+    fn stale_generation_is_ignored() {
+        let mut t = Tab::new(Location::local("/"));
+        let g1 = t.begin_load(false);
+        let g2 = t.begin_load(false);
+        assert_ne!(g1, g2);
+        assert!(!t.apply_batch(g1, vec![file("old", 1)], false));
+        assert!(!t.finish_load(g1));
+        assert!(!t.fail_load(g1, "x".into()));
+        assert_eq!(t.entry_count(), 0);
+        assert!(t.is_loading());
+        assert!(t.apply_batch(g2, vec![file("new", 1)], false));
+        assert!(t.finish_load(g2));
+        assert!(!t.is_loading());
+        assert_eq!(t.entry_count(), 1);
+    }
+
+    #[test]
+    fn keep_old_entries_until_first_batch() {
+        let mut t = tab_at("/", vec![file("old", 1)]);
+        let g = t.begin_load(true);
+        assert_eq!(t.entry_count(), 1);
+        t.apply_batch(g, vec![file("new", 1)], false);
+        assert_eq!(t.entry_count(), 1);
+        assert!(matches!(t.row(0), Some(Row::Entry(e)) if e.name() == "new"));
+    }
+
+    #[test]
+    fn error_is_recorded() {
+        let mut t = Tab::new(Location::local("/x"));
+        let g = t.begin_load(false);
+        assert!(t.fail_load(g, "denied".into()));
+        assert_eq!(t.error(), Some("denied"));
+        assert!(!t.is_loading());
+        t.begin_load(false);
+        assert_eq!(t.error(), None);
+    }
+}
