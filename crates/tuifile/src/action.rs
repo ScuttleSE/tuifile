@@ -179,6 +179,10 @@ pub enum Action {
     HistoryMenu,
     /// Open the hotlist menu.
     Hotlist,
+    /// Open the connection menu.
+    Connect,
+    /// Close the remote connection of the active panel.
+    Disconnect,
     /// Open the menu "Open with" for the cursor file.
     OpenWith,
     /// Pack the marked entries into a new archive.
@@ -216,7 +220,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 55] = [
+const NAMED: [(&str, Action); 57] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -258,6 +262,8 @@ const NAMED: [(&str, Action); 55] = [
     ("forward", Action::Forward),
     ("history", Action::HistoryMenu),
     ("hotlist", Action::Hotlist),
+    ("connect", Action::Connect),
+    ("disconnect", Action::Disconnect),
     ("open_with", Action::OpenWith),
     ("pack", Action::Pack),
     ("follow", Action::Follow),
@@ -306,6 +312,8 @@ mod tests {
         assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
         assert_eq!(Action::from_name("multi_rename"), Some(Action::MultiRename));
         assert_eq!(Action::from_name("compare"), Some(Action::Compare));
+        assert_eq!(Action::from_name("connect"), Some(Action::Connect));
+        assert_eq!(Action::from_name("disconnect"), Some(Action::Disconnect));
         assert_eq!(
             Action::from_name("preview_panel"),
             Some(Action::PreviewPanel)

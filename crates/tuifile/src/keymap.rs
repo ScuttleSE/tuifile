@@ -24,9 +24,10 @@ pub struct KeyChord {
 impl KeyChord {
     /// Make a normalized chord.
     ///
-    /// Shift is removed for character keys. `BackTab` becomes `Tab`
-    /// with Shift. Letters become lower case. Only Shift, Control and
-    /// Alt stay in the modifiers.
+    /// Shift is removed for character keys, with one exception: a letter
+    /// with Control keeps Shift. Thus Ctrl+Shift+F is not Ctrl+F.
+    /// `BackTab` becomes `Tab` with Shift. Letters become lower case.
+    /// Only Shift, Control and Alt stay in the modifiers.
     pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
         let mut modifiers =
             modifiers & (KeyModifiers::SHIFT | KeyModifiers::CONTROL | KeyModifiers::ALT);
@@ -36,7 +37,9 @@ impl KeyChord {
                 KeyCode::Tab
             }
             KeyCode::Char(c) => {
-                modifiers.remove(KeyModifiers::SHIFT);
+                if !(c.is_ascii_alphabetic() && modifiers.contains(KeyModifiers::CONTROL)) {
+                    modifiers.remove(KeyModifiers::SHIFT);
+                }
                 KeyCode::Char(c.to_ascii_lowercase())
             }
             other => other,
@@ -189,6 +192,8 @@ impl Keymap {
             (KeyCode::Right, KeyModifiers::ALT, Action::Forward),
             (KeyCode::Down, KeyModifiers::ALT, Action::HistoryMenu),
             (KeyCode::Char('d'), ctrl, Action::Hotlist),
+            (KeyCode::Char('f'), ctrl, Action::Connect),
+            (KeyCode::Char('f'), ctrl | shift, Action::Disconnect),
             (KeyCode::Char('o'), KeyModifiers::ALT, Action::OpenWith),
             (KeyCode::F(5), KeyModifiers::ALT, Action::Pack),
             (KeyCode::F(9), none, Action::Follow),
@@ -578,11 +583,15 @@ mod tests {
             Some(Action::ToggleHidden)
         );
         assert_eq!(
+            k.action(&key(KeyCode::Char('H'), KeyModifiers::CONTROL)),
+            Some(Action::ToggleHidden)
+        );
+        assert_eq!(
             k.action(&key(
                 KeyCode::Char('H'),
                 KeyModifiers::CONTROL | KeyModifiers::SHIFT
             )),
-            Some(Action::ToggleHidden)
+            None
         );
         assert_eq!(
             k.action(&key(KeyCode::F(6), KeyModifiers::CONTROL)),
@@ -668,6 +677,24 @@ mod tests {
         );
         let main = Keymap::double_commander();
         assert_eq!(main.action(&key(KeyCode::F(3), none)), Some(Action::View));
+    }
+
+    #[test]
+    fn connect_keys() {
+        let k = Keymap::double_commander();
+        let ctrl = KeyModifiers::CONTROL;
+        assert_eq!(
+            k.action(&key(KeyCode::Char('f'), ctrl)),
+            Some(Action::Connect)
+        );
+        for code in ['f', 'F'] {
+            assert_eq!(
+                k.action(&key(KeyCode::Char(code), ctrl | KeyModifiers::SHIFT)),
+                Some(Action::Disconnect)
+            );
+        }
+        assert_eq!(parse_chord("ctrl+shift+f"), parse_chord("ctrl+shift+F"));
+        assert_ne!(parse_chord("ctrl+shift+f"), parse_chord("ctrl+f"));
     }
 
     #[test]

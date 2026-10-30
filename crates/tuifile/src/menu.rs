@@ -1,4 +1,5 @@
-//! The menus: the theme menu, the history menu and the hotlist menu.
+//! The menus: the theme menu, the history menu, the hotlist menu and the
+//! connection menu.
 //!
 //! In the theme menu, a move of the selection shows the theme at once.
 
@@ -272,6 +273,36 @@ impl AssocMenu {
     }
 }
 
+/// The connection menu. The first item is "Quick connect". The
+/// connections of the config follow it. The app keeps the connections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectMenu {
+    /// The selection. The length is the number of connections plus one.
+    pub list: ThemeMenu,
+}
+
+impl ConnectMenu {
+    /// Make the menu for a number of connections. "Quick connect" has
+    /// the selection.
+    pub fn new(connections: usize) -> Self {
+        Self {
+            list: ThemeMenu::new(0, connections + 1),
+        }
+    }
+
+    /// Change the number of connections. The selection is the item
+    /// with index `selected`. Index 0 is "Quick connect".
+    pub fn set_connections(&mut self, connections: usize, selected: usize) {
+        self.list = ThemeMenu::new(selected, connections + 1);
+    }
+
+    /// The index of the selected connection. "Quick connect" gives
+    /// `None`.
+    pub fn selected_connection(&self) -> Option<usize> {
+        self.list.selected.checked_sub(1)
+    }
+}
+
 /// The width of the theme menu, with the border.
 const MENU_WIDTH: u16 = 46;
 
@@ -411,6 +442,22 @@ mod tests {
         m.set_desktop("x.desktop");
         assert!(m.items[3].label.contains("x.desktop"));
         assert_eq!(open_items(&[], "a")[0].kind, OpenKind::SystemDefault);
+    }
+
+    #[test]
+    fn connect_menu_selection() {
+        let mut m = ConnectMenu::new(2);
+        assert_eq!(m.list.len, 3);
+        assert_eq!(m.selected_connection(), None);
+        m.list.handle(MenuAction::Down);
+        assert_eq!(m.selected_connection(), Some(0));
+        m.list.handle(MenuAction::End);
+        assert_eq!(m.selected_connection(), Some(1));
+        m.set_connections(1, 5);
+        assert_eq!(m.list.len, 2);
+        assert_eq!(m.selected_connection(), Some(0));
+        m.set_connections(0, 0);
+        assert_eq!(m.selected_connection(), None);
     }
 
     #[test]

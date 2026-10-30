@@ -525,6 +525,20 @@ impl Tab {
         self.history_pos
     }
 
+    /// The newest location of the history that is in the local file
+    /// system or in a local archive. The search starts at the current
+    /// directory and goes back. Then it checks the forward part.
+    /// `None` when the history has no such location.
+    pub fn last_local(&self) -> Option<Location> {
+        let pos = self.history_pos.min(self.history.len().saturating_sub(1));
+        let (back, forward) = self.history.split_at((pos + 1).min(self.history.len()));
+        back.iter()
+            .rev()
+            .chain(forward)
+            .find(|l| l.local_anchor().is_local())
+            .cloned()
+    }
+
     /// Start a read of the directory with `index` in the history. Return
     /// the generation number, or `None` when the index is not valid or
     /// is the current directory.

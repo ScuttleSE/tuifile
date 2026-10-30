@@ -1,7 +1,7 @@
 //! Drawing. These functions only read the state.
 
 use crate::menu::{
-    AssocMenu, DIR_MENU_WIDTH, DirMenu, DirMenuKind, MenuLayout, OpenMenu, ThemeMenu,
+    AssocMenu, ConnectMenu, DIR_MENU_WIDTH, DirMenu, DirMenuKind, MenuLayout, OpenMenu, ThemeMenu,
 };
 use chrono::{DateTime, Local};
 use ratatui::{
@@ -11,6 +11,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
+use tuifile_core::config::Connection;
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -159,6 +160,9 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(m) = &app.dir_menu {
         draw_dir_menu(frame, area, m, t);
     }
+    if let Some(m) = &app.connect_menu {
+        draw_connect_menu(frame, area, m, &app.connections, t);
+    }
     if let Some(m) = &app.open_menu {
         draw_open_menu(frame, area, m, t);
     }
@@ -279,7 +283,7 @@ fn rename_field<'a>(
         fit(&format!(" {label}"), usize::from(RENAME_LABEL_WIDTH)),
         Style::default().fg(t.muted),
     )];
-    spans.extend(input_line(input, width, t, focused).spans);
+    spans.extend(input_line(input, width, t, focused, false).spans);
     spans
 }
 
@@ -634,14 +638,20 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
         lines.push(gauge_line(g, w, t));
     }
     if let Some(input) = &d.input {
-        lines.push(input_line(input, w, t, true));
+        lines.push(input_line(input, w, t, true, d.secret));
     }
     for (i, f) in d.fields.iter().enumerate() {
         lines.push(Line::from(Span::styled(
             format!(" {}", fit(&f.label, w)),
             Style::default().fg(t.muted),
         )));
-        lines.push(input_line(&f.input, w, t, d.focused_field() == Some(i)));
+        lines.push(input_line(
+            &f.input,
+            w,
+            t,
+            d.focused_field() == Some(i),
+            f.secret,
+        ));
     }
     lines.push(Line::default());
     lines.push(buttons_line(d, usize::from(inner.width), t));
@@ -766,6 +776,80 @@ fn draw_dir_menu(frame: &mut Frame, screen: Rect, menu: &DirMenu, t: &Theme) {
     lines.push(Line::default());
     lines.push(Line::from(Span::styled(
         fit(keys, width),
+        Style::default().fg(t.muted),
+    )));
+    let inner = Rect {
+        height: layout.area.height.saturating_sub(2),
+        ..layout.list
+    };
+    frame.render_widget(Paragraph::new(lines).style(base), inner);
+}
+
+/// Draw the connection menu.
+fn draw_connect_menu(
+    frame: &mut Frame,
+    screen: Rect,
+    menu: &ConnectMenu,
+    connections: &[Connection],
+    t: &Theme,
+) {
+    let layout = MenuLayout::with_width(screen, &menu.list, DIR_MENU_WIDTH);
+    let base = base_style(t);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            " Connect ",
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    frame.render_widget(Clear, layout.area);
+    frame.render_widget(block, layout.area);
+    let rows = usize::from(layout.list.height);
+    let width = usize::from(layout.list.width);
+    let room = width.saturating_sub(3);
+    let mut lines: Vec<Line> = (0..menu.list.len)
+        .skip(layout.offset)
+        .take(rows)
+        .map(|i| {
+            let selected = i == menu.list.selected;
+            let row = if selected {
+                Style::default()
+                    .fg(t.fg)
+                    .bg(t.cursor)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(t.fg)
+            };
+            let marker = if selected { " ▸ " } else { "   " };
+            let (name, url) = match i.checked_sub(1).and_then(|c| connections.get(c)) {
+                Some(c) if c.name == c.url => (c.url.clone(), String::new()),
+                Some(c) => (c.name.clone(), c.url.clone()),
+                None => ("Quick connect".to_string(), String::new()),
+            };
+            let name = truncate(&name, room);
+            let rest = room.saturating_sub(name.width());
+            let url = if url.is_empty() || rest < 4 {
+                String::new()
+            } else {
+                format!("  {}", truncate(&url, rest - 2))
+            };
+            let pad = " ".repeat(rest.saturating_sub(url.width()));
+            let muted = if selected { row } else { row.fg(t.muted) };
+            Line::from(vec![
+                Span::styled(marker, row.fg(t.accent)),
+                Span::styled(name, row),
+                Span::styled(url, muted),
+                Span::styled(pad, row),
+            ])
+        })
+        .collect();
+    lines.push(Line::default());
+    lines.push(Line::from(Span::styled(
+        fit(
+            " Enter Open   Ins Save the panel   Del Remove   Esc Close",
+            width,
+        ),
         Style::default().fg(t.muted),
     )));
     let inner = Rect {
@@ -991,9 +1075,14 @@ fn input_line(
     width: usize,
     t: &Theme,
     focused: bool,
+    secret: bool,
 ) -> Line<'static> {
     let field = Style::default().fg(t.fg).bg(t.border);
-    let chars: Vec<char> = input.text().chars().collect();
+    let chars: Vec<char> = if secret {
+        vec!['*'; input.text().chars().count()]
+    } else {
+        input.text().chars().collect()
+    };
     let cursor = input.cursor();
     // Scroll the text so that the cursor is visible.
     let mut start = 0;
@@ -1313,7 +1402,7 @@ fn draw_command_line(frame: &mut Frame, rect: Rect, app: &App) {
     let prompt = format!("{}$ ", fit_left(&dir, (width / 3).max(4)));
     let mut spans = vec![Span::styled(prompt.clone(), base_style(t).fg(t.muted))];
     let rest = width.saturating_sub(prompt.width());
-    let field = input_line(&app.command, rest.saturating_sub(1), t, true).spans;
+    let field = input_line(&app.command, rest.saturating_sub(1), t, true, false).spans;
     // The input line starts with a space and has a field color. The
     // command line uses the base color.
     spans.extend(field.into_iter().skip(1).map(|s| {
@@ -1378,6 +1467,10 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
             };
             vec![Span::styled(text.clone(), base.fg(color))]
         }
+        (None, _) if app.connecting_text().is_some() => vec![Span::styled(
+            app.connecting_text().unwrap_or_default(),
+            base.fg(t.accent),
+        )],
         (None, Some(Row::Entry(e))) => entry_info(e, t),
         (None, Some(Row::Parent)) => vec![Span::styled("..", base)],
         (None, None) => Vec::new(),
@@ -1949,6 +2042,24 @@ fn fit_left(s: &str, width: usize) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_input_shows_stars() {
+        let t = Theme::phosphor();
+        let input = crate::dialog::TextInput::new("pässword");
+        let shown = |secret| -> String {
+            input_line(&input, 20, &t, true, secret)
+                .spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect()
+        };
+        assert!(shown(false).contains("pässword"));
+        let hidden = shown(true);
+        assert!(!hidden.contains('p') && !hidden.contains('ä'));
+        assert!(hidden.contains("********"));
+        assert_eq!(input.text(), "pässword");
+    }
 
     #[test]
     fn wrap_breaks_at_spaces() {

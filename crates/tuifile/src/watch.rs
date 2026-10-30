@@ -25,6 +25,7 @@ const MAX_WAIT: Duration = Duration::from_secs(1);
 
 enum Msg {
     Watch(PanelId, PathBuf),
+    Unwatch(PanelId),
     Event(notify::Result<notify::Event>),
 }
 
@@ -40,6 +41,7 @@ impl std::fmt::Debug for Msg {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Msg::Watch(p, path) => write!(f, "Watch({p}, {})", path.display()),
+            Msg::Unwatch(p) => write!(f, "Unwatch({p})"),
             Msg::Event(_) => write!(f, "Event"),
         }
     }
@@ -80,6 +82,14 @@ impl WatchHandle {
         }
         self.sent[panel] = Some(path.to_path_buf());
         let _ = self.tx.send(Msg::Watch(panel, path.to_path_buf()));
+    }
+
+    /// Stop the watch for the panel `panel`. Use it when the panel shows
+    /// a remote directory. Do nothing when no watch runs.
+    pub fn unwatch(&mut self, panel: PanelId) {
+        if self.sent[panel].take().is_some() {
+            let _ = self.tx.send(Msg::Unwatch(panel));
+        }
     }
 }
 
@@ -126,6 +136,14 @@ fn run(
                     tracing::warn!("cannot watch {}: {e}", path.display());
                 }
                 paths[panel] = Some(path);
+                pending[panel] = None;
+            }
+            Some(Msg::Unwatch(panel)) => {
+                if let Some(old) = paths[panel].take()
+                    && paths.iter().flatten().all(|p| *p != old)
+                {
+                    let _ = watcher.unwatch(&old);
+                }
                 pending[panel] = None;
             }
             Some(Msg::Event(Ok(ev))) => {

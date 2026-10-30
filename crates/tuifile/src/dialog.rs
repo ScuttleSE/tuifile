@@ -61,6 +61,8 @@ pub const COMPARE_BUTTONS: [Button; 4] = [
     Button::new("Content", 'o'),
     Button::new("Cancel", 'c'),
 ];
+/// The buttons of the host key question.
+pub const HOST_KEY_BUTTONS: [Button; 2] = [Button::new("Accept", 'a'), Button::new("Stop", 's')];
 /// The buttons of the progress dialog.
 pub const PROGRESS_BUTTONS: [Button; 2] =
     [Button::new("Background", 'b'), Button::new("Stop", 't')];
@@ -142,6 +144,13 @@ pub enum Purpose {
         /// The pattern from the first dialog.
         pattern: String,
     },
+    /// Open a remote connection. The input line has the URL.
+    QuickConnect,
+    /// The question about an unknown host key of a server.
+    HostKey,
+    /// The question for a password or a passphrase. The input line is
+    /// secret.
+    Secret,
     /// Compare the directories of the two panels. The buttons are the
     /// methods.
     Compare,
@@ -240,6 +249,8 @@ pub struct Field {
     pub label: String,
     /// The input line.
     pub input: TextInput,
+    /// True when the drawing shows `*` for each character.
+    pub secret: bool,
 }
 
 impl Field {
@@ -248,6 +259,7 @@ impl Field {
         Self {
             label: label.into(),
             input: TextInput::new(text),
+            secret: false,
         }
     }
 }
@@ -272,6 +284,9 @@ pub struct Dialog {
     pub lines: Vec<String>,
     /// The input line, if the dialog has one.
     pub input: Option<TextInput>,
+    /// True when the drawing shows `*` for each character of the input
+    /// line. The text in the state is not changed.
+    pub secret: bool,
     /// The fields of a form dialog. A form has no `input`. The keyboard
     /// focus moves through the fields and then through the buttons.
     pub fields: Vec<Field>,
@@ -313,6 +328,7 @@ impl Dialog {
             title: title.into(),
             lines,
             input: None,
+            secret: false,
             fields: Vec::new(),
             focus: 0,
             buttons: buttons.to_vec(),
@@ -334,6 +350,7 @@ impl Dialog {
             title: title.into(),
             lines: vec![prompt.into()],
             input: Some(TextInput::new(text)),
+            secret: false,
             fields: Vec::new(),
             focus: 0,
             buttons: OK_CANCEL.to_vec(),
@@ -342,6 +359,18 @@ impl Dialog {
             gauge: None,
             purpose,
         }
+    }
+
+    /// Make a dialog with a secret input line, for example a password.
+    /// The drawing shows `*` for each character.
+    pub fn secret_input(
+        title: impl Into<String>,
+        prompt: impl Into<String>,
+        purpose: Purpose,
+    ) -> Self {
+        let mut d = Self::input(title, prompt, "", purpose);
+        d.secret = true;
+        d
     }
 
     /// Make a form dialog with labeled fields. The focus starts in the
@@ -357,6 +386,7 @@ impl Dialog {
             title: title.into(),
             lines,
             input: None,
+            secret: false,
             fields,
             focus: 0,
             buttons: buttons.to_vec(),
@@ -538,6 +568,17 @@ pub enum DialogAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secret_input_keeps_the_text() {
+        let mut d = Dialog::secret_input("Password", "Password for a@b", Purpose::Secret);
+        assert!(d.secret);
+        d.handle(DialogAction::Char('x'));
+        d.handle(DialogAction::Char('y'));
+        assert_eq!(d.text(), "xy");
+        assert!(!Dialog::input("t", "p", "", Purpose::Notice).secret);
+        assert!(!Field::new("a", "b").secret);
+    }
 
     #[test]
     fn text_input_edits_unicode() {

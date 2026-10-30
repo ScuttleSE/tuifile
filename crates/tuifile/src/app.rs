@@ -15,13 +15,18 @@ use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::compare::Method;
-use tuifile_core::config::Settings;
+use tuifile_core::config::{Connection, Settings};
 use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::vfs::{SearchVfs, hit_entry, relative_name};
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
+
+mod connect;
+
+pub use connect::{AppPrompter, Prompt, Session, connect_session};
+use connect::{RemoteState, ViewKey, remote_key, tab_local_dir, write_refusal};
 
 use crate::{
     action::{Action, FilterAction},
@@ -35,8 +40,8 @@ use crate::{
     external::{self, External, Programs},
     keymap::{self, Keymap},
     menu::{
-        AssocMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome, OpenKind, OpenMenu,
-        ThemeMenu, open_items,
+        AssocMenu, ConnectMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome,
+        OpenKind, OpenMenu, ThemeMenu, open_items,
     },
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     multi_rename::{FOCUS_CANCEL, MultiRename, RenameAction},
@@ -188,6 +193,28 @@ pub enum AppEvent {
         /// The number of the connection.
         serial: u64,
     },
+    /// A connection task has a question for the user.
+    Prompt(Prompt),
+    /// A connection task is complete.
+    Connected {
+        /// The key of the connection.
+        key: String,
+        /// The panel that shows the directory.
+        panel: PanelId,
+        /// The path of the URL. `None` uses the home directory.
+        path: Option<String>,
+        /// The open connection, or the text of the error.
+        result: Result<Session, String>,
+    },
+    /// The download of a remote file for the viewer is complete.
+    ViewDownloaded {
+        /// The file that the download is for.
+        key: ViewKey,
+        /// True when the viewer gets the keyboard focus.
+        focus: bool,
+        /// The local copy, or the text of the error.
+        result: Result<PathBuf, String>,
+    },
 }
 
 /// The directory for temporary files of this process. The files stay
@@ -338,7 +365,7 @@ fn read_error_text(path: &Path, error: &VfsError) -> String {
 /// Replace a `~` at the start of a path with the home directory.
 /// The directories of all tabs of a panel.
 fn tab_paths(p: &Panel) -> Vec<PathBuf> {
-    p.tabs().iter().map(|t| local_dir(t.location())).collect()
+    p.tabs().iter().map(tab_local_dir).collect()
 }
 
 /// The first file name that two paths have, if any.
@@ -453,6 +480,11 @@ pub struct App {
     pub dir_menu: Option<DirMenu>,
     /// The directories of the hotlist.
     pub hotlist: Vec<PathBuf>,
+    /// The connection menu, when it is open.
+    pub connect_menu: Option<ConnectMenu>,
+    /// The saved connections of the config.
+    pub connections: Vec<Connection>,
+    remote: RemoteState,
     /// The menu "Open with", when it is open.
     pub open_menu: Option<OpenMenu>,
     /// The association editor, when it is open.
@@ -582,6 +614,9 @@ impl App {
             theme_menu: None,
             dir_menu: None,
             hotlist: plan.hotlist.clone(),
+            connect_menu: None,
+            connections: Vec::new(),
+            remote: RemoteState::default(),
             open_menu: None,
             assoc_menu: None,
             open_pairs: Vec::new(),
@@ -631,8 +666,8 @@ impl App {
     pub fn snapshot(&self) -> SavedState {
         let [l, r] = &self.panels;
         SavedState {
-            left: Some(local_dir(l.tab().location())),
-            right: Some(local_dir(r.tab().location())),
+            left: Some(tab_local_dir(l.tab())),
+            right: Some(tab_local_dir(r.tab())),
             active: if self.active == 0 {
                 Side::Left
             } else {
@@ -659,6 +694,7 @@ impl App {
         let (programs, errors) = Programs::new(&settings.config);
         self.programs = programs;
         self.open_pairs = settings.config.open.clone();
+        self.connections = settings.config.connections.clone();
         self.config_path = tuifile_core::config::config_dir().map(|d| d.join("config.toml"));
         settings.errors.extend(errors);
         let mut keymap = Keymap::double_commander();
@@ -993,8 +1029,10 @@ impl App {
                 let selected = n - 1 - tab.history_pos();
                 self.dir_menu = Some(DirMenu::new(DirMenuKind::History, items, indices, selected));
             }
+            Action::Connect => self.open_connect_menu(),
+            Action::Disconnect => self.disconnect(),
             Action::Hotlist => {
-                let current = &local_dir(self.panels[id].tab().location());
+                let current = &tab_local_dir(self.panels[id].tab());
                 let selected = self.hotlist.iter().position(|p| p == current).unwrap_or(0);
                 self.dir_menu = Some(DirMenu::new(
                     DirMenuKind::Hotlist,
@@ -1057,15 +1095,27 @@ impl App {
         if text.is_empty() {
             return;
         }
-        let location = self.panels[self.active].tab().location();
-        let dir = local_dir(location);
+        let location = self.panels[self.active].tab().location().clone();
+        let location = &location;
+        let dir = tab_local_dir(self.panels[self.active].tab());
         let cd = text
             .strip_prefix("cd")
             .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
         if let Some(rest) = cd {
             let rest = rest.trim();
             let target = if rest.is_empty() { "~" } else { rest };
-            let location = if location.is_local() {
+            let location = if location.is_remote() {
+                let home = remote_key(location)
+                    .and_then(|k| self.remote.pool.get(&k))
+                    .map(|s| s.home.clone());
+                let path = match (target.strip_prefix('~'), home) {
+                    (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                        home.join(rest.trim_start_matches('/'))
+                    }
+                    _ => location.path.join(target),
+                };
+                Location::new(location.vfs.clone(), normalize(&path))
+            } else if location.is_local() {
                 let path = normalize(&dir.join(expand_home(target)));
                 Location::new(location.vfs.clone(), path)
             } else if target.starts_with('/') || target.starts_with('~') {
@@ -1075,6 +1125,11 @@ impl App {
                 Location::new(location.vfs.clone(), path)
             };
             self.navigate(Some((location, None)));
+            return;
+        }
+        if location.is_remote() {
+            let text = "Commands run only in local directories";
+            self.status_message = Some((text.into(), Severity::Error));
             return;
         }
         self.external = Some(External::Shell {
@@ -1313,7 +1368,12 @@ impl App {
     /// Copy a file from an archive to a temporary directory in a
     /// background task. Then open the copy with the file associations.
     fn extract_and_open(&mut self, location: Location, mode: u32, command: Option<String>) {
-        self.status_message = Some(("Extracting…".into(), Severity::Info));
+        let text = if location.is_remote() {
+            "Downloading…"
+        } else {
+            "Extracting…"
+        };
+        self.status_message = Some((text.into(), Severity::Info));
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let event = match extract_temp(&location, mode).await {
@@ -1331,6 +1391,11 @@ impl App {
 
     /// Ask the event loop to edit the cursor file.
     fn open_editor(&mut self) {
+        if self.panels[self.active].tab().location().is_remote() {
+            let text = "Use F5 to download the file first";
+            self.status_message = Some((text.into(), Severity::Error));
+            return;
+        }
         if !self.active_writable() {
             return;
         }
@@ -1358,7 +1423,12 @@ impl App {
     fn update_watch(&mut self) {
         if let Some(w) = &mut self.watch {
             for (id, p) in self.panels.iter().enumerate() {
-                w.watch(id, &local_dir(p.tab().location()));
+                let location = p.tab().location();
+                if location.is_remote() {
+                    w.unwatch(id);
+                } else {
+                    w.watch(id, &local_dir(location));
+                }
             }
         }
     }
@@ -1596,9 +1666,14 @@ impl App {
     fn open_find(&mut self) {
         let location = self.panels[self.active].tab().location();
         if !location.is_local() {
+            let text = if remote_key(location).is_some() {
+                "The search works only in local directories. Disconnect first."
+            } else {
+                "The search works only in local directories. Leave the archive first."
+            };
             self.open_dialog(Dialog::confirm(
                 "Find files",
-                vec!["The search works only in local directories. Leave the archive first.".into()],
+                vec![text.into()],
                 &OK_BUTTON,
                 Tone::Danger,
                 Purpose::Notice,
@@ -1756,9 +1831,14 @@ impl App {
         let tab = self.panels[self.active].tab();
         let location = tab.location();
         if !location.is_local() {
+            let text = if remote_key(location).is_some() {
+                "Multi-rename works only in local directories"
+            } else {
+                READ_ONLY
+            };
             self.open_dialog(Dialog::confirm(
                 "Multi-rename",
-                vec![READ_ONLY.into()],
+                vec![text.into()],
                 &OK_BUTTON,
                 Tone::Danger,
                 Purpose::Notice,
@@ -1834,6 +1914,15 @@ impl App {
             self.status_message = Some((
                 "Wait until both panels show their directories".into(),
                 Severity::Warn,
+            ));
+            return;
+        }
+        if method == Method::Content
+            && (remote_key(lt.location()).is_some() || remote_key(rt.location()).is_some())
+        {
+            self.status_message = Some((
+                "Compare by content works only in local directories. Use Time or Size".into(),
+                Severity::Error,
             ));
             return;
         }
@@ -2138,6 +2227,16 @@ impl App {
             }
             AppEvent::Notice { message } => self.status_message = Some(message),
             AppEvent::Pasted { result } => self.pasted(result),
+            AppEvent::Prompt(prompt) => self.add_prompt(prompt),
+            AppEvent::Connected {
+                key,
+                panel,
+                path,
+                result,
+            } => self.connected(key, panel, path, result),
+            AppEvent::ViewDownloaded { key, focus, result } => {
+                self.view_downloaded(key, focus, result);
+            }
             AppEvent::ViewerClosed { serial } => {
                 if self.view_link.closed(serial) {
                     self.followed = None;
@@ -2151,6 +2250,7 @@ impl App {
                 }
             }
         }
+        self.show_prompt();
         self.sync_follow();
         self.sync_preview(preview::DEBOUNCE);
         self.update_watch();
@@ -2263,6 +2363,7 @@ impl App {
             if let Some(d) = self.dialogs.pop() {
                 self.finish_dialog(d, button);
             }
+            self.show_prompt();
         } else if self.progress_visible() {
             let mut d = self.progress_dialog_state();
             match d.handle(action) {
@@ -2335,6 +2436,8 @@ impl App {
                 Some(2) => self.start_compare(Method::Content),
                 _ => {}
             },
+            Purpose::HostKey => self.answer_host_key(button == Some(0)),
+            Purpose::Secret => self.answer_secret((button == Some(0)).then_some(text)),
             Purpose::Progress | Purpose::Notice => {}
             other => self.finish_command_dialog(other, button, &text),
         }
@@ -2365,9 +2468,10 @@ impl App {
     /// Return true when the active panel shows a local directory.
     /// Otherwise show an error: an archive is read-only.
     fn active_writable(&mut self) -> bool {
-        let local = self.panels[self.active].tab().location().is_local();
+        let location = self.panels[self.active].tab().location();
+        let local = location.is_local();
         if !local {
-            self.status_message = Some((READ_ONLY.into(), Severity::Error));
+            self.status_message = Some((write_refusal(location).into(), Severity::Error));
         }
         local
     }
@@ -2379,8 +2483,9 @@ impl App {
         if mode == Mode::Move && !self.active_writable() {
             return;
         }
-        if !self.panels[1 - self.active].tab().location().is_local() {
-            self.status_message = Some((READ_ONLY.into(), Severity::Error));
+        let other = self.panels[1 - self.active].tab().location();
+        if !other.is_local() {
+            self.status_message = Some((write_refusal(other).into(), Severity::Error));
             return;
         }
         let tab = self.panels[self.active].tab();
@@ -2395,9 +2500,14 @@ impl App {
                 return;
             }
             let dest = self.panels[1 - self.active].tab().location().path.clone();
+            let source = if remote_key(tab.location()).is_some() {
+                "the server"
+            } else {
+                "the archive"
+            };
             let d = Dialog::input(
                 "Extract",
-                format!("Copy {} from the archive to:", Self::describe(&paths)),
+                format!("Copy {} from {source} to:", Self::describe(&paths)),
                 dest.to_string_lossy(),
                 Purpose::Extract { sources },
             );
@@ -2426,6 +2536,11 @@ impl App {
     /// Open the dialog of Alt+F5. The archive goes to the directory of
     /// the other panel. The extension of the name gives the format.
     fn open_pack(&mut self) {
+        if self.panels[self.active].tab().location().is_remote() {
+            let text = "Pack works only in local directories. Use F5 to download the files first";
+            self.status_message = Some((text.into(), Severity::Error));
+            return;
+        }
         if !self.active_writable() {
             return;
         }
@@ -2458,7 +2573,7 @@ impl App {
         let dir = if other.is_local() {
             other.path.clone()
         } else {
-            local_dir(self.panels[self.active].tab().location())
+            tab_local_dir(self.panels[self.active].tab())
         };
         let formats: Vec<&str> = PackFormat::ALL.iter().map(|f| f.extension()).collect();
         let d = Dialog::input(
@@ -2584,7 +2699,7 @@ impl App {
 
     /// Do the work of a dialog that starts a command.
     fn finish_command_dialog(&mut self, purpose: Purpose, button: Option<usize>, text: &str) {
-        let active_dir = local_dir(self.panels[self.active].tab().location());
+        let active_dir = tab_local_dir(self.panels[self.active].tab());
         if let (Purpose::MarkPattern { on }, Some(0)) = (&purpose, button) {
             self.mark_pattern(*on, text);
             return;
@@ -2597,6 +2712,10 @@ impl App {
                 } else {
                     self.open_with(location.clone(), *mode, command);
                 }
+                return;
+            }
+            (Purpose::QuickConnect, Some(0)) => {
+                self.quick_connect(text);
                 return;
             }
             (Purpose::AssocPattern { index, change }, Some(0)) => {
@@ -2764,8 +2883,14 @@ impl App {
         };
         let hotlist = menu.kind == DirMenuKind::Hotlist;
         match action {
+            MenuAction::Add
+                if hotlist && remote_key(self.panels[self.active].tab().location()).is_some() =>
+            {
+                let text = "The hotlist keeps only local directories";
+                self.status_message = Some((text.into(), Severity::Warn));
+            }
             MenuAction::Add if hotlist => {
-                let path = local_dir(self.panels[self.active].tab().location());
+                let path = tab_local_dir(self.panels[self.active].tab());
                 let index = match self.hotlist.iter().position(|p| *p == path) {
                     Some(i) => i,
                     None => {
@@ -2806,6 +2931,9 @@ impl App {
     fn handle_menu_action(&mut self, action: MenuAction) {
         if self.dir_menu.is_some() {
             return self.handle_dir_menu_action(action);
+        }
+        if self.connect_menu.is_some() {
+            return self.handle_connect_menu_action(action);
         }
         if self.open_menu.is_some() {
             return self.handle_open_menu_action(action);
@@ -2848,6 +2976,7 @@ impl App {
                     }
                 } else if self.theme_menu.is_some()
                     || self.dir_menu.is_some()
+                    || self.connect_menu.is_some()
                     || self.open_menu.is_some()
                     || self.assoc_menu.is_some()
                 {
@@ -3018,6 +3147,7 @@ impl App {
     fn toggle_follow(&mut self) {
         self.follow = !self.follow;
         self.followed = None;
+        self.cancel_remote_view();
         if self.follow {
             self.sync_follow();
             if self.follow {
@@ -3044,7 +3174,16 @@ impl App {
         if key.is_none() && self.followed.is_none() && self.view_link.is_running() {
             return;
         }
-        let message = match location.as_ref().and_then(Chain::from_location) {
+        self.cancel_remote_view();
+        let chain = location.as_ref().and_then(Chain::from_location);
+        if chain.is_none()
+            && let Some(remote) = location.filter(|l| remote_key(l).is_some())
+        {
+            self.followed = key;
+            self.request_remote_view(remote, false);
+            return;
+        }
+        let message = match chain {
             Some(location) => Message::Show {
                 location,
                 focus: false,
@@ -3091,10 +3230,15 @@ impl App {
         let Some(location) = self.cursor_location() else {
             return;
         };
+        self.cancel_remote_view();
+        let key = (location.vfs.id().to_string(), location.path.clone());
         let Some(chain) = Chain::from_location(&location) else {
+            if remote_key(&location).is_some() {
+                self.followed = Some(key);
+                self.request_remote_view(location, true);
+            }
             return;
         };
-        let key = (location.vfs.id().to_string(), location.path.clone());
         if self.send_to_viewer(Message::Show {
             location: chain,
             focus: true,
@@ -3132,6 +3276,8 @@ impl App {
         };
         let menu_state = if let Some(d) = &self.dir_menu {
             Some(wide(&d.list))
+        } else if let Some(c) = &self.connect_menu {
+            Some(wide(&c.list))
         } else if let Some(o) = &self.open_menu {
             Some(wide(&o.list))
         } else if let Some(a) = &self.assoc_menu {
