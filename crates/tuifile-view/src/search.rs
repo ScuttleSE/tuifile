@@ -1,6 +1,6 @@
 //! Search with smart case in a text document.
 
-use crate::load::TextDoc;
+use crate::load::LineSource;
 
 /// A match in the document. The offsets are byte offsets in the line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +75,11 @@ pub fn matches_in_line(line: &str, needle: &Needle) -> Vec<(usize, usize)> {
 
 /// Find the next match after `from`, or the first match when `from` is
 /// `None`. The search wraps around at the end of the document.
-pub fn find_forward(doc: &TextDoc, needle: &Needle, from: Option<(usize, usize)>) -> Option<Match> {
+pub fn find_forward(
+    doc: &LineSource,
+    needle: &Needle,
+    from: Option<(usize, usize)>,
+) -> Option<Match> {
     let n = doc.len();
     if n == 0 || needle.is_empty() {
         return None;
@@ -84,7 +88,7 @@ pub fn find_forward(doc: &TextDoc, needle: &Needle, from: Option<(usize, usize)>
     let line0 = line0.min(n - 1);
     for k in 0..=n {
         let line = (line0 + k) % n;
-        let found = matches_in_line(doc.line(line), needle);
+        let found = matches_in_line(&doc.line(line), needle);
         let hit = found.into_iter().find(|&(s, _)| {
             if k == 0 {
                 match from {
@@ -105,7 +109,7 @@ pub fn find_forward(doc: &TextDoc, needle: &Needle, from: Option<(usize, usize)>
 }
 
 /// Find the previous match before `from`. The search wraps around.
-pub fn find_backward(doc: &TextDoc, needle: &Needle, from: (usize, usize)) -> Option<Match> {
+pub fn find_backward(doc: &LineSource, needle: &Needle, from: (usize, usize)) -> Option<Match> {
     let n = doc.len();
     if n == 0 || needle.is_empty() {
         return None;
@@ -113,7 +117,7 @@ pub fn find_backward(doc: &TextDoc, needle: &Needle, from: (usize, usize)) -> Op
     let (line0, col0) = (from.0.min(n - 1), from.1);
     for k in 0..=n {
         let line = (line0 + n - (k % n)) % n;
-        let found = matches_in_line(doc.line(line), needle);
+        let found = matches_in_line(&doc.line(line), needle);
         let hit = found.into_iter().rev().find(|&(s, _)| {
             if k == 0 {
                 s < col0
@@ -135,8 +139,8 @@ pub fn find_backward(doc: &TextDoc, needle: &Needle, from: (usize, usize)) -> Op
 mod tests {
     use super::*;
 
-    fn doc() -> TextDoc {
-        TextDoc::new("Alpha beta\nGamma ALPHA\nnothing\nalpha\n".to_string())
+    fn doc() -> LineSource {
+        LineSource::from_text("Alpha beta\nGamma ALPHA\nnothing\nalpha\n".to_string())
     }
 
     #[test]

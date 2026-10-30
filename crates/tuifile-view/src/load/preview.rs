@@ -252,7 +252,7 @@ mod tests {
 
     fn text_of(l: &Loaded) -> String {
         match &l.content {
-            Content::Text(d) => d.text.clone(),
+            Content::Text(d) => d.text().into_owned(),
             other => panic!("not text: {other:?}"),
         }
     }

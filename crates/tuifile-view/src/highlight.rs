@@ -41,7 +41,7 @@ pub fn highlight(
     let syntax = set
         .find_syntax_by_extension(extension)
         .or_else(|| set.find_syntax_by_extension(&name.to_string_lossy()))
-        .or_else(|| set.find_syntax_by_first_line(doc.line(0)))?;
+        .or_else(|| set.find_syntax_by_first_line(&doc.line(0)))?;
     if syntax.name == "Plain Text" {
         return None;
     }
@@ -64,7 +64,7 @@ pub fn highlight(
             continue;
         }
         let mut with_end = String::with_capacity(line.len() + 1);
-        with_end.push_str(line);
+        with_end.push_str(&line);
         with_end.push('\n');
         let Ok(ranges) = h.highlight_line(&with_end, set) else {
             all.push(Vec::new());

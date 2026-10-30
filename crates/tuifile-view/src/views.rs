@@ -183,7 +183,7 @@ pub fn show(
     match &loaded.content {
         Content::Text(doc) => text_view(ui, doc, view, sc, p, generation),
         Content::Markdown(doc) if view.source => text_view(ui, doc, view, sc, p, generation),
-        Content::Markdown(doc) => markdown_view(ui, &doc.text, view, sc, p, generation),
+        Content::Markdown(doc) => markdown_view(ui, &doc.text(), view, sc, p, generation),
         Content::Hex => hex_view(ui, &loaded.bytes, sc, p, generation),
         Content::Image(doc) => {
             if let Some(texture) = &ready.texture {
@@ -219,7 +219,8 @@ fn text_view(
     let cols = (((avail_w - 16.0) / char_w).floor() as usize)
         .saturating_sub(gutter)
         .max(8);
-    let rows: Option<Arc<Vec<RowRef>>> = if view.wrap {
+    let wrap = view.wrap && !doc.large;
+    let rows: Option<Arc<Vec<RowRef>>> = if wrap {
         let cached = view
             .text
             .wrap_cache
@@ -251,7 +252,7 @@ fn text_view(
         sc.cmd = Some(ScrollCmd::To(y));
     }
 
-    let content_w = if view.wrap {
+    let content_w = if wrap {
         avail_w
     } else {
         ((gutter + doc.max_cols.min(MAX_LINE_CHARS)) as f32 * char_w + 24.0).max(avail_w)
@@ -262,16 +263,16 @@ fn text_view(
     let rows_ref = rows.as_deref();
     sc.run(
         ui,
-        ("text", generation, view.wrap),
+        ("text", generation, wrap),
         row_h,
         total,
-        !view.wrap,
+        !wrap,
         |ui, range| {
             for i in range {
                 let row = match rows_ref {
                     Some(r) => r[i],
                     None => {
-                        let line = doc.line(i);
+                        let line = doc.source.line_clip(i, MAX_LINE_CHARS * 4);
                         let end = line
                             .char_indices()
                             .nth(MAX_LINE_CHARS)
@@ -289,7 +290,10 @@ fn text_view(
                 }
                 let line_no = row.line as usize;
                 let matches = if show_matches {
-                    search::matches_in_line(doc.line(line_no), &needle)
+                    search::matches_in_line(
+                        &doc.source.line_clip(line_no, MAX_LINE_CHARS * 4),
+                        &needle,
+                    )
                 } else {
                     Vec::new()
                 };
@@ -328,7 +332,7 @@ fn build_job(
         None => " ".repeat(digits + 2),
     };
     job.append(&gutter, 0.0, TextFormat::simple(font.clone(), p.muted));
-    let line = doc.line(row.line as usize);
+    let line = doc.source.line_clip(row.line as usize, MAX_LINE_CHARS * 4);
     let (s, e) = (row.start as usize, (row.end as usize).min(line.len()));
     let spans = doc
         .spans

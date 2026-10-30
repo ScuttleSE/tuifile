@@ -28,11 +28,14 @@ pub use audio::AudioDoc;
 pub use hex::hex_row;
 pub use images::{ImageDoc, decode_image};
 pub use list::ListRow;
-pub use text::{Span, TextDoc};
+pub use text::{LineSource, Span, TextDoc};
 pub use video::VideoDoc;
 
 use hex::hex_loaded;
 
+/// A local text file larger than this is a memory map with a line
+/// index. It has no colors and no wrap.
+pub const LARGE_TEXT: u64 = 16 * 1024 * 1024;
 /// The maximum number of bytes of a text file that the viewer reads.
 pub const MAX_TEXT: usize = 64 * 1024 * 1024;
 /// The maximum number of bytes that the hex view shows.
@@ -297,6 +300,15 @@ async fn load_file(
     if kind == Kind::Video {
         check(cancel)?;
         return video::load(location, bytes, &mut reader, size, cancel).await;
+    }
+    if kind == Kind::Text
+        && location.is_local()
+        && size > LARGE_TEXT
+        && !is_markdown(name)
+        && text::Structured::from_extension(&extension_lower(name)).is_none()
+        && let Some(loaded) = text::load_mapped(path, &bytes, size, None, cancel)?
+    {
+        return Ok(loaded);
     }
     let limit = match kind {
         Kind::Raster(_) | Kind::Svg => MAX_IMAGE,
@@ -672,7 +684,7 @@ mod tests {
             let Content::Text(doc) = l.content else {
                 panic!("not text");
             };
-            assert_eq!(doc.text, src);
+            assert_eq!(doc.text(), src);
         }
     }
 
@@ -686,6 +698,30 @@ mod tests {
         assert_eq!(doc.line(3), "ccc");
         assert_eq!(doc.max_cols, 3);
         assert_eq!(TextDoc::new(String::new()).len(), 0);
+    }
+
+    #[test]
+    fn large_file_opens_with_an_index() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.log");
+        let chunk = "line of text with some words 0123456789\r\nsecond line\n";
+        let count = 50 * 1024 * 1024 / chunk.len() + 1;
+        let mut data = chunk.repeat(count);
+        data.push_str("no final newline");
+        std::fs::write(&p, &data).unwrap();
+        let start = std::time::Instant::now();
+        let l = run(&Location::local(&p)).unwrap();
+        eprintln!("open of {} bytes: {:?}", data.len(), start.elapsed());
+        assert!(l.note.as_deref().unwrap_or("").starts_with("Large file"));
+        let Content::Text(doc) = l.content else {
+            panic!("not text");
+        };
+        assert!(doc.large && doc.spans.is_empty());
+        assert_eq!(doc.len(), count * 2 + 1);
+        assert_eq!(doc.line(0), "line of text with some words 0123456789");
+        assert_eq!(doc.line(1), "second line");
+        assert_eq!(doc.line(count * 2), "no final newline");
+        assert_eq!(l.bytes.len(), MAX_HEX);
     }
 
     #[test]

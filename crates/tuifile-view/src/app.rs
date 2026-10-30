@@ -407,11 +407,13 @@ impl ViewerApp {
         }
         let top_line = self.view.text.top_line;
         let found = match (self.view.current, forward) {
-            (Some(m), true) => search::find_forward(doc, &needle, Some((m.line, m.start))),
-            (Some(m), false) => search::find_backward(doc, &needle, (m.line, m.start)),
-            (None, true) if top_line == 0 => search::find_forward(doc, &needle, None),
-            (None, true) => search::find_forward(doc, &needle, Some((top_line - 1, usize::MAX))),
-            (None, false) => search::find_backward(doc, &needle, (top_line, usize::MAX)),
+            (Some(m), true) => search::find_forward(&doc.source, &needle, Some((m.line, m.start))),
+            (Some(m), false) => search::find_backward(&doc.source, &needle, (m.line, m.start)),
+            (None, true) if top_line == 0 => search::find_forward(&doc.source, &needle, None),
+            (None, true) => {
+                search::find_forward(&doc.source, &needle, Some((top_line - 1, usize::MAX)))
+            }
+            (None, false) => search::find_backward(&doc.source, &needle, (top_line, usize::MAX)),
         };
         match found {
             Some(m) => {

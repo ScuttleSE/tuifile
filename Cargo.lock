@@ -3996,6 +3996,8 @@ dependencies = [
  "image",
  "kamadak-exif",
  "lofty",
+ "memchr",
+ "memmap2",
  "resvg",
  "serde_json",
  "serde_yaml_ng",
