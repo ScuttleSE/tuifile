@@ -77,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
     let guard = terminal::TerminalGuard::new()?;
     let mut tui = guard.terminal()?;
     let (mut app, rx) = app::App::from_plan(&plan);
-    let result = app.run(&mut tui, rx).await;
+    let result = app.run(&mut tui, app::terminal_input(), rx).await;
     drop(guard);
     if let Some(path) = &state_path
         && let Err(e) = state::save(path, &app.snapshot())

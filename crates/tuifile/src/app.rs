@@ -5,8 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crossterm::event::{Event, EventStream};
-use futures::StreamExt;
+use crossterm::event::{Event, EventStream, KeyEvent};
+use futures::{Stream, StreamExt};
+use ratatui::{Terminal, backend::Backend};
+use std::{io, pin::Pin};
 use tokio::sync::mpsc;
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, VfsError};
 
@@ -15,7 +17,6 @@ use crate::{
     keymap::Keymap,
     panel::{LoadFail, Panel, PanelId},
     state::{SavedState, Side, StartPlan},
-    terminal::Tui,
     theme::Theme,
     ui,
 };
@@ -60,6 +61,46 @@ pub enum AppEvent {
         /// The visible entries in sort order, as indices.
         view: Vec<u32>,
     },
+}
+
+/// An input from the frontend. The frontend is the terminal or the window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Input {
+    /// The user pressed a key.
+    Key(KeyEvent),
+    /// The size of the screen changed. The size is in character cells.
+    Resize {
+        /// The number of columns.
+        cols: u16,
+        /// The number of rows.
+        rows: u16,
+    },
+    /// The user asked to close the program, for example with the close button.
+    Close,
+}
+
+impl Input {
+    /// Convert a terminal event. Events that the program does not use give `None`.
+    pub fn from_crossterm(event: Event) -> Option<Self> {
+        match event {
+            Event::Key(key) => Some(Self::Key(key)),
+            Event::Resize(cols, rows) => Some(Self::Resize { cols, rows }),
+            _ => None,
+        }
+    }
+}
+
+/// A stream of inputs.
+pub type InputStream = Pin<Box<dyn Stream<Item = io::Result<Input>> + Send>>;
+
+/// Make the stream of inputs for the terminal mode.
+pub fn terminal_input() -> InputStream {
+    Box::pin(EventStream::new().filter_map(|event| async move {
+        match event {
+            Ok(event) => Input::from_crossterm(event).map(Ok),
+            Err(e) => Some(Err(e)),
+        }
+    }))
 }
 
 /// How important a message in the status bar is.
@@ -362,26 +403,33 @@ impl App {
         self.dirty = true;
     }
 
-    /// Change the state for a terminal event.
-    pub fn handle_terminal_event(&mut self, event: Event) {
-        match event {
-            Event::Key(key) => {
+    /// Change the state for an input of the frontend.
+    pub fn handle_input(&mut self, input: Input) {
+        match input {
+            Input::Key(key) => {
                 if let Some(action) = self.keymap.action(&key) {
                     self.handle_action(action);
                 }
             }
-            Event::Resize(_, h) => self.set_terminal_height(h),
-            _ => {}
+            Input::Resize { rows, .. } => self.set_terminal_height(rows),
+            Input::Close => {
+                self.quit = true;
+                self.dirty = true;
+            }
         }
     }
 
     /// Run the event loop until the user quits.
-    pub async fn run(
+    ///
+    /// `input` gives the inputs of the frontend. `terminal` draws the
+    /// screen. The loop draws only when the state changes. The caller
+    /// closes the frontend after the loop ends.
+    pub async fn run<B: Backend>(
         &mut self,
-        terminal: &mut Tui,
+        terminal: &mut Terminal<B>,
+        mut input: InputStream,
         mut rx: mpsc::UnboundedReceiver<AppEvent>,
     ) -> anyhow::Result<()> {
-        let mut events = EventStream::new();
         self.set_terminal_height(terminal.size()?.height);
         self.start();
         while !self.quit {
@@ -397,8 +445,8 @@ impl App {
                 }
             }
             tokio::select! {
-                ev = events.next() => match ev {
-                    Some(Ok(ev)) => self.handle_terminal_event(ev),
+                ev = input.next() => match ev {
+                    Some(Ok(ev)) => self.handle_input(ev),
                     Some(Err(e)) => return Err(e.into()),
                     None => break,
                 },
@@ -620,5 +668,31 @@ mod tests {
         assert_eq!(s.active, Side::Right);
         assert!(s.show_hidden);
         assert_eq!(SortOrder::from(s.left_sort), plan.orders[0]);
+    }
+
+    #[test]
+    fn inputs_change_the_state() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let (mut app, _rx) = App::new(PathBuf::from("/tmp"));
+        app.handle_input(Input::Resize {
+            cols: 100,
+            rows: 30,
+        });
+        assert_eq!(app.list_rows, ui::list_rows(30));
+        app.handle_input(Input::Key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE)));
+        assert_eq!(app.active, 1);
+        assert!(!app.quit);
+        app.handle_input(Input::Close);
+        assert!(app.quit);
+        let key = KeyEvent::new(KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!(
+            Input::from_crossterm(Event::Key(key)),
+            Some(Input::Key(key))
+        );
+        assert_eq!(
+            Input::from_crossterm(Event::Resize(5, 6)),
+            Some(Input::Resize { cols: 5, rows: 6 })
+        );
+        assert_eq!(Input::from_crossterm(Event::FocusGained), None);
     }
 }
