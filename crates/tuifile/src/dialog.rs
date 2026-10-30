@@ -27,6 +27,8 @@ impl Button {
 
 /// The buttons of a dialog that asks for a confirmation.
 pub const OK_CANCEL: [Button; 2] = [Button::new("OK", 'o'), Button::new("Cancel", 'c')];
+/// The button of a dialog that only gives information.
+pub const OK_BUTTON: [Button; 1] = [Button::new("OK", 'o')];
 /// The buttons of the copy and move dialog.
 pub const TRANSFER_BUTTONS: [Button; 3] = [
     Button::new("OK", 'o'),
@@ -99,6 +101,8 @@ pub enum Purpose {
     Quit,
     /// The progress dialog of the running job.
     Progress,
+    /// A dialog that only gives information.
+    Notice,
 }
 
 /// A line of text that the user can edit.

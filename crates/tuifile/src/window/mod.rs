@@ -26,6 +26,7 @@ use eframe::egui::{
 };
 use ratatui::Terminal;
 use tokio::sync::mpsc;
+use tuifile_core::config::Settings;
 
 use crate::{
     app::{App, Input, InputStream},
@@ -81,12 +82,12 @@ struct Metrics {
 /// What the application thread needs. The window starts the thread at the first frame.
 struct Launch {
     plan: StartPlan,
+    settings: Settings,
     state_path: Option<PathBuf>,
     input: mpsc::UnboundedReceiver<Input>,
 }
 
 struct WindowApp {
-    palette: Palette,
     font: FontId,
     id: Id,
     shared: Arc<Shared>,
@@ -99,17 +100,12 @@ struct WindowApp {
 }
 
 /// Show the TUI in a window. The function returns when the window closes.
-pub fn run(plan: StartPlan, state_path: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> anyhow::Result<()> {
     let font_size = std::env::var("TUIFILE_FONT_SIZE")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
         .filter(|s| (4.0..=100.0).contains(s))
         .unwrap_or(DEFAULT_FONT_SIZE);
-    let theme = Theme::phosphor();
-    let palette = Palette {
-        fg: convert_color(theme.fg).unwrap_or(Color32::WHITE),
-        bg: theme.bg.and_then(convert_color).unwrap_or(FALLBACK_BG),
-    };
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let thread = Arc::new(Mutex::new(None));
     let thread_slot = Arc::clone(&thread);
@@ -128,7 +124,6 @@ pub fn run(plan: StartPlan, state_path: Option<PathBuf>) -> anyhow::Result<()> {
             cc.egui_ctx.set_fonts(fonts::definitions());
             tracing::info!("fonts loaded in {} ms", t.elapsed().as_millis());
             Ok(Box::new(WindowApp {
-                palette,
                 font: FontId::monospace(font_size),
                 id: Id::unique("tuifile-grid"),
                 shared: Shared::new(0, 0),
@@ -137,6 +132,7 @@ pub fn run(plan: StartPlan, state_path: Option<PathBuf>) -> anyhow::Result<()> {
                 mouse: keys::MouseState::default(),
                 launch: Some(Launch {
                     plan,
+                    settings,
                     state_path,
                     input: input_rx,
                 }),
@@ -156,6 +152,7 @@ pub fn run(plan: StartPlan, state_path: Option<PathBuf>) -> anyhow::Result<()> {
 fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc<AtomicBool>) {
     let Launch {
         plan,
+        settings,
         state_path,
         input,
     } = launch;
@@ -165,6 +162,13 @@ fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc
             .build()?;
         rt.block_on(async {
             let (mut app, rx) = App::from_plan(&plan);
+            let palette_shared = Arc::clone(&shared);
+            let palette_ctx = ctx.clone();
+            app.theme_listener = Some(Box::new(move |t| {
+                palette_shared.set_palette(palette_of(t));
+                palette_ctx.request_repaint();
+            }));
+            app.configure(settings, plan.theme.as_deref());
             let notify_ctx = ctx.clone();
             let backend = GridBackend::new(shared, move || notify_ctx.request_repaint());
             let mut terminal = Terminal::new(backend)?;
@@ -230,9 +234,25 @@ impl WindowApp {
     }
 }
 
+/// The default colors of the window for a theme.
+fn palette_of(theme: &Theme) -> Palette {
+    Palette {
+        fg: convert_color(theme.fg).unwrap_or(Color32::WHITE),
+        bg: theme.bg.and_then(convert_color).unwrap_or(FALLBACK_BG),
+    }
+}
+
+impl WindowApp {
+    fn palette(&self) -> Palette {
+        self.shared
+            .palette()
+            .unwrap_or_else(|| palette_of(&Theme::phosphor()))
+    }
+}
+
 impl eframe::App for WindowApp {
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.palette.bg.to_normalized_gamma_f32()
+        self.palette().bg.to_normalized_gamma_f32()
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
@@ -282,9 +302,10 @@ impl eframe::App for WindowApp {
         }
 
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 0.0, self.palette.bg);
+        let palette = self.palette();
+        painter.rect_filled(rect, 0.0, palette.bg);
         if let Some(grid) = self.shared.latest() {
-            paint_grid(&painter, rect.min, &grid, metrics, &self.font, self.palette);
+            paint_grid(&painter, rect.min, &grid, metrics, &self.font, palette);
         }
         tracing::debug!("paint took {} us", started.elapsed().as_micros());
     }

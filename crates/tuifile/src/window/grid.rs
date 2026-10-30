@@ -1,5 +1,6 @@
 //! The grid backend. It keeps the cells in memory and gives them to the window.
 
+use super::paint::Palette;
 use std::{
     io,
     sync::{
@@ -26,6 +27,7 @@ pub struct Grid {
 pub struct Shared {
     frame: Mutex<Option<Arc<Grid>>>,
     size: AtomicU32,
+    palette: Mutex<Option<Palette>>,
 }
 
 impl Shared {
@@ -34,7 +36,18 @@ impl Shared {
         Arc::new(Self {
             frame: Mutex::new(None),
             size: AtomicU32::new(pack(cols, rows)),
+            palette: Mutex::new(None),
         })
+    }
+
+    /// Set the default colors of the window. The theme gives them.
+    pub fn set_palette(&self, palette: Palette) {
+        *self.palette.lock().unwrap_or_else(PoisonError::into_inner) = Some(palette);
+    }
+
+    /// The default colors of the window. `None` before the application sets them.
+    pub fn palette(&self) -> Option<Palette> {
+        *self.palette.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Tell the new size of the window in cells.

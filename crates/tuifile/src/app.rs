@@ -10,16 +10,18 @@ use futures::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend, layout::Rect};
 use std::{io, pin::Pin};
 use tokio::sync::mpsc;
+use tuifile_core::config::Settings;
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, Report};
+use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, VfsError};
 
 use crate::{
     action::Action,
     dialog::{
-        CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, Outcome,
+        CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, OK_BUTTON, Outcome,
         PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, TextInput, Tone,
     },
-    external::{self, External},
+    external::{self, External, Programs},
     keymap::{self, Keymap},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
@@ -198,6 +200,9 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+/// A function that gets each new theme.
+pub type ThemeListener = Box<dyn Fn(&Theme) + Send>;
+
 /// The state of the application.
 pub struct App {
     /// The two panels. The left panel is first.
@@ -212,6 +217,13 @@ pub struct App {
     pub status_message: Option<(String, Severity)>,
     /// The colors.
     pub theme: Theme,
+    /// The name of the theme in [`App::theme`].
+    pub theme_name: String,
+    /// The themes of the theme menu.
+    pub themes: Vec<CoreTheme>,
+    /// A function that the app calls after each change of the theme.
+    /// Window mode uses it to change the background of the window.
+    pub theme_listener: Option<ThemeListener>,
     /// True when the program must leave the loop.
     pub quit: bool,
     /// True when the screen must be drawn again.
@@ -233,6 +245,8 @@ pub struct App {
     command_keys: Keymap,
     /// An external program that the event loop must run.
     pub external: Option<External>,
+    /// The editor and terminal settings of the config.
+    pub programs: Programs,
     /// The terminal viewer. It covers the panels when it is open.
     pub viewer: Option<Viewer>,
     viewer_keys: Keymap,
@@ -258,6 +272,7 @@ impl App {
             active: Side::Left,
             show_hidden: false,
             orders: [SortOrder::default(); 2],
+            theme: None,
         })
     }
 
@@ -282,6 +297,9 @@ impl App {
             list_rows: ui::list_rows(24),
             status_message: None,
             theme: Theme::phosphor(),
+            theme_name: tuifile_core::theme::DEFAULT_THEME.to_string(),
+            themes: Settings::default().themes,
+            theme_listener: None,
             quit: false,
             dirty: true,
             jobs: JobQueue::default(),
@@ -295,6 +313,7 @@ impl App {
             command: TextInput::default(),
             command_keys: Keymap::command_line(),
             external: None,
+            programs: Programs::default(),
             viewer: None,
             viewer_keys: Keymap::viewer(),
             view_generation: 0,
@@ -322,7 +341,41 @@ impl App {
             show_hidden: self.show_hidden,
             left_sort: l.tab().order().into(),
             right_sort: r.tab().order().into(),
+            theme: Some(self.theme_name.clone()),
         }
+    }
+
+    /// Use the settings of the config. Show the errors of the config
+    /// files in a dialog. `saved_theme` is the theme of the state file.
+    pub fn configure(&mut self, mut settings: Settings, saved_theme: Option<&str>) {
+        let theme = settings.start_theme(saved_theme);
+        self.set_theme(&theme);
+        self.programs = Programs::from(&settings.config);
+        if !settings.errors.is_empty() {
+            for e in &settings.errors {
+                tracing::warn!("config: {e}");
+            }
+            let mut lines = vec!["The program uses the defaults for these errors:".to_string()];
+            lines.extend(settings.errors.iter().cloned());
+            self.open_dialog(Dialog::confirm(
+                "Config errors",
+                lines,
+                &OK_BUTTON,
+                Tone::Warn,
+                Purpose::Notice,
+            ));
+        }
+        self.themes = std::mem::take(&mut settings.themes);
+    }
+
+    /// Use a theme.
+    pub fn set_theme(&mut self, theme: &CoreTheme) {
+        self.theme = Theme::from(theme);
+        self.theme_name.clone_from(&theme.name);
+        if let Some(f) = &self.theme_listener {
+            f(&self.theme);
+        }
+        self.dirty = true;
     }
 
     /// Start the first read of both panels. Call it inside the runtime.
@@ -623,13 +676,14 @@ impl App {
         let tx = self.tx.clone();
         match ext {
             External::Edit { path } => {
+                let programs = self.programs.clone();
                 tokio::task::spawn_blocking(move || {
-                    let editor = external::editor_from_env(&path);
-                    let message = if external::is_gui_editor(&editor) {
+                    let editor = programs.editor(&path);
+                    let message = if programs.is_gui_editor(&editor) {
                         external::run_detached(&external::gui_editor_argv(editor), path.parent())
                             .err()
                             .map(|e| (format!("Cannot start the editor: {e}"), Severity::Error))
-                    } else if let Some(t) = external::find_terminal() {
+                    } else if let Some(t) = programs.find_terminal() {
                         let argv = external::terminal_argv(&t, editor);
                         external::run_detached(&argv, path.parent())
                             .err()
@@ -694,10 +748,10 @@ impl App {
 
     /// Run an external program with the terminal. Call it after
     /// [`crate::terminal::suspend`]. Return a message for the status bar.
-    async fn run_suspended(ext: External) -> Option<(String, Severity)> {
+    async fn run_suspended(ext: External, programs: Programs) -> Option<(String, Severity)> {
         let result = tokio::task::spawn_blocking(move || match ext {
             External::Edit { path } => {
-                let argv = external::editor_from_env(&path);
+                let argv = programs.editor(&path);
                 external::run_in_terminal(&argv, path.parent()).map(|_| None)
             }
             External::Shell { command, dir } => {
@@ -1023,7 +1077,7 @@ impl App {
                     self.status_message = Some(("Stopping the jobs…".into(), Severity::Warn));
                 }
             }
-            Purpose::Progress => {}
+            Purpose::Progress | Purpose::Notice => {}
             other => self.finish_command_dialog(other, button, &text),
         }
     }
@@ -1422,13 +1476,13 @@ impl App {
             if let Some(ext) = self.external.take() {
                 // A graphical editor has its own window. It does not get the terminal.
                 let gui_edit = matches!(&ext, External::Edit { path }
-                    if external::is_gui_editor(&external::editor_from_env(path)));
+                    if self.programs.is_gui_editor(&self.programs.editor(path)));
                 if self.terminal_mode && !gui_edit {
                     // Drop the input stream first, so that it does not read
                     // the keys of the program.
                     drop(input);
                     crate::terminal::suspend();
-                    let message = Self::run_suspended(ext).await;
+                    let message = Self::run_suspended(ext, self.programs.clone()).await;
                     crate::terminal::resume()?;
                     input = terminal_input();
                     terminal.clear()?;
@@ -2051,6 +2105,24 @@ mod tests {
     }
 
     #[test]
+    fn configure_sets_theme_and_shows_errors() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        let mut settings = Settings::default();
+        settings.config.editor = Some("hx".into());
+        app.configure(settings.clone(), Some("amber"));
+        assert_eq!(app.theme_name, "amber");
+        assert_eq!(app.programs.editor.as_deref(), Some("hx"));
+        assert!(app.dialogs.is_empty());
+        assert_eq!(app.snapshot().theme.as_deref(), Some("amber"));
+        settings.errors.push("config.toml: bad".into());
+        app.configure(settings, None);
+        assert_eq!(app.theme_name, "phosphor");
+        assert_eq!(app.dialogs.len(), 1);
+        assert_eq!(app.dialogs[0].purpose, Purpose::Notice);
+        assert!(app.dialogs[0].lines.iter().any(|l| l.contains("bad")));
+    }
+
+    #[test]
     fn plan_and_snapshot_round_trip() {
         let plan = StartPlan {
             left: "/tmp".into(),
@@ -2064,6 +2136,7 @@ mod tests {
                 },
                 SortOrder::default(),
             ],
+            theme: None,
         };
         let (app, _rx) = App::from_plan(&plan);
         assert_eq!(app.active, 1);

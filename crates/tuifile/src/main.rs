@@ -12,6 +12,7 @@ use tuifile::{
     state::{self, StartPlan},
     terminal, window,
 };
+use tuifile_core::config::{Settings, config_dir};
 
 const HELP: &str = "tuifile: a terminal file manager with two panels
 
@@ -98,6 +99,7 @@ fn main() -> anyhow::Result<()> {
     let state_path = state::state_path();
     let saved = state_path.as_deref().and_then(state::load);
     let plan = state::plan_start(saved.as_ref(), arg.as_deref(), &cwd, Path::is_dir);
+    let settings = Settings::load(config_dir().as_deref());
     tracing::info!(
         "start in {} and {} ({} mode)",
         plan.left.display(),
@@ -105,13 +107,17 @@ fn main() -> anyhow::Result<()> {
         if window_mode { "window" } else { "terminal" }
     );
     if window_mode {
-        window::run(plan, state_path)
+        window::run(plan, settings, state_path)
     } else {
-        run_terminal(&plan, state_path.as_deref())
+        run_terminal(&plan, settings, state_path.as_deref())
     }
 }
 
-fn run_terminal(plan: &StartPlan, state_path: Option<&Path>) -> anyhow::Result<()> {
+fn run_terminal(
+    plan: &StartPlan,
+    settings: Settings,
+    state_path: Option<&Path>,
+) -> anyhow::Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
@@ -120,6 +126,7 @@ fn run_terminal(plan: &StartPlan, state_path: Option<&Path>) -> anyhow::Result<(
     let mut tui = guard.terminal()?;
     let (mut app, rx) = app::App::from_plan(plan);
     app.terminal_mode = true;
+    app.configure(settings, plan.theme.as_deref());
     let result = runtime.block_on(app.run(&mut tui, app::terminal_input(), rx));
     drop(guard);
     if let Some(path) = state_path

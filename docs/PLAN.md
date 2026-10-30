@@ -209,6 +209,36 @@ code as an action, as a key does.
 | Click on the function key bar | Start the action of the key. |
 | Click on a dialog button | Push the button. |
 
+## Config
+
+The config file is `~/.config/tuifile/config.toml`. When the variable
+`XDG_CONFIG_HOME` is set, the directory is `$XDG_CONFIG_HOME/tuifile`.
+Each key is optional. The program reads the file one time, before the
+first frame.
+
+| Key | Value | Default |
+|---|---|---|
+| `theme` | The name of the theme at the start. | The theme of the theme menu, then `phosphor`. |
+| `editor` | The editor command line, for example `"hx"` or `"code -w"`. | `VISUAL`, then `EDITOR`, then `vi`. |
+| `gui_editors` | More editors that have their own window. | The built-in list. |
+| `terminals` | Terminal emulators to try before the built-in list. | The built-in list. |
+| `[keys]` | Changes to the keymap. See "Keymap changes". | No changes. |
+
+When the config has `theme`, the theme menu does not change the theme
+at the next start. Remove `theme` from the config to keep the selection
+of the theme menu.
+
+When the config file or a theme file has an error, a dialog shows the
+errors at the start. The program then uses the defaults for the bad
+file.
+
+Example:
+
+    theme = "mocha"
+    editor = "hx"
+    gui_editors = ["lite-xl"]
+    terminals = ["ghostty"]
+
 ## Themes
 
 The default theme is `phosphor`. These themes are built in:

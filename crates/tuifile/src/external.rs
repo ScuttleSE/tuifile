@@ -48,13 +48,68 @@ pub fn editor_argv(visual: Option<&OsStr>, editor: Option<&OsStr>, path: &Path) 
     argv
 }
 
-/// The editor command line from the environment.
-pub fn editor_from_env(path: &Path) -> Vec<OsString> {
-    editor_argv(
-        std::env::var_os("VISUAL").as_deref(),
-        std::env::var_os("EDITOR").as_deref(),
-        path,
-    )
+/// The settings of the config file for external programs.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Programs {
+    /// The editor command line. It has priority over `VISUAL` and `EDITOR`.
+    pub editor: Option<String>,
+    /// More editors with their own window.
+    pub gui_editors: Vec<String>,
+    /// Terminal emulators to try before [`TERMINALS`].
+    pub terminals: Vec<String>,
+}
+
+impl From<&tuifile_core::config::Config> for Programs {
+    fn from(c: &tuifile_core::config::Config) -> Self {
+        Self {
+            editor: c.editor.clone(),
+            gui_editors: c.gui_editors.clone(),
+            terminals: c.terminals.clone(),
+        }
+    }
+}
+
+impl Programs {
+    /// The editor command line for a file. The config comes first,
+    /// then `VISUAL`, then `EDITOR`.
+    pub fn editor(&self, path: &Path) -> Vec<OsString> {
+        let visual = std::env::var_os("VISUAL");
+        let config = self.editor.as_deref().map(OsStr::new);
+        editor_argv(
+            config.or(visual.as_deref()),
+            std::env::var_os("EDITOR").as_deref(),
+            path,
+        )
+    }
+
+    /// True when the editor command line starts a program with its own
+    /// window. The list of the config adds to the built-in list.
+    pub fn is_gui_editor(&self, argv: &[OsString]) -> bool {
+        program_name(argv).is_some_and(|name| {
+            GUI_EDITORS.contains(&name) || self.gui_editors.iter().any(|g| g == name)
+        })
+    }
+
+    /// Find a terminal emulator. `TERMINAL` comes first, then the list
+    /// of the config, then [`TERMINALS`].
+    pub fn find_terminal(&self) -> Option<String> {
+        let path = std::env::var_os("PATH")?;
+        let from_env = std::env::var("TERMINAL")
+            .ok()
+            .filter(|t| !t.trim().is_empty());
+        from_env
+            .into_iter()
+            .chain(self.terminals.iter().cloned())
+            .chain(TERMINALS.iter().map(|s| (*s).to_string()))
+            .find(|t| in_path(t, &path).is_some())
+    }
+}
+
+/// The file name of the program of a command line.
+fn program_name(argv: &[OsString]) -> Option<&str> {
+    argv.first()
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(OsStr::to_str)
 }
 
 /// Editors with their own window. They do not need a terminal.
@@ -75,14 +130,6 @@ const GUI_EDITORS: [&str; 14] = [
     "gvim",
 ];
 
-/// True when the editor command line starts a program with its own window.
-pub fn is_gui_editor(argv: &[OsString]) -> bool {
-    argv.first()
-        .and_then(|p| Path::new(p).file_name())
-        .and_then(OsStr::to_str)
-        .is_some_and(|name| GUI_EDITORS.contains(&name))
-}
-
 /// Editors of the VS Code family. They accept `-r` (reuse the window).
 const VSCODE_FAMILY: [&str; 3] = ["code", "codium", "code-insiders"];
 /// The window options of the VS Code family.
@@ -94,11 +141,7 @@ const VSCODE_WINDOW_OPTIONS: [&str; 4] = ["-r", "--reuse-window", "-n", "--new-w
 /// the last window and not in a new window. An editor command line with
 /// a window option does not change.
 pub fn gui_editor_argv(mut argv: Vec<OsString>) -> Vec<OsString> {
-    let name = argv
-        .first()
-        .and_then(|p| Path::new(p).file_name())
-        .and_then(OsStr::to_str)
-        .unwrap_or("");
+    let name = program_name(&argv).unwrap_or("");
     let has_option = argv
         .iter()
         .any(|a| VSCODE_WINDOW_OPTIONS.iter().any(|o| a == *o));
@@ -149,18 +192,6 @@ fn in_path(name: &str, path: &OsStr) -> Option<PathBuf> {
         p.metadata()
             .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
     })
-}
-
-/// Find a terminal emulator. `TERMINAL` comes first, then [`TERMINALS`].
-pub fn find_terminal() -> Option<String> {
-    let path = std::env::var_os("PATH")?;
-    let from_env = std::env::var("TERMINAL")
-        .ok()
-        .filter(|t| !t.trim().is_empty());
-    from_env
-        .into_iter()
-        .chain(TERMINALS.iter().map(|s| (*s).to_string()))
-        .find(|t| in_path(t, &path).is_some())
 }
 
 fn command(argv: &[OsString], dir: Option<&Path>) -> std::io::Result<Command> {
@@ -244,6 +275,16 @@ mod tests {
     #[test]
     fn gui_editors() {
         let p = Path::new("f");
+        let programs = Programs {
+            gui_editors: vec!["lite-xl".into()],
+            ..Programs::default()
+        };
+        let is_gui_editor = |argv: &[OsString]| programs.is_gui_editor(argv);
+        assert!(is_gui_editor(&editor_argv(
+            None,
+            Some(OsStr::new("/opt/lite-xl")),
+            p
+        )));
         assert!(is_gui_editor(&editor_argv(
             None,
             Some(OsStr::new("code -w")),

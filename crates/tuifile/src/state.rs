@@ -92,6 +92,8 @@ pub struct SavedState {
     pub left_sort: SavedSort,
     /// The sort order of the right panel.
     pub right_sort: SavedSort,
+    /// The name of the theme that the user selected in the theme menu.
+    pub theme: Option<String>,
 }
 
 /// What the program needs at the start: the directories and the settings.
@@ -107,6 +109,8 @@ pub struct StartPlan {
     pub show_hidden: bool,
     /// The sort orders of the left and the right panel.
     pub orders: [SortOrder; 2],
+    /// The name of the saved theme.
+    pub theme: Option<String>,
 }
 
 /// The directory of the state file and of the log file.
@@ -214,6 +218,7 @@ pub fn plan_start(
         active,
         show_hidden: saved.show_hidden,
         orders: [saved.left_sort.into(), saved.right_sort.into()],
+        theme: saved.theme.clone(),
     }
 }
 
@@ -233,6 +238,7 @@ mod tests {
                 descending: true,
             },
             right_sort: SavedSort::default(),
+            theme: Some("amber".into()),
         }
     }
 
