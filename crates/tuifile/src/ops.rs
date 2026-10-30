@@ -17,7 +17,8 @@ use tokio::sync::{mpsc, oneshot};
 use tuifile_core::Location;
 use tuifile_core::ops::{
     ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, PackFormat, Progress,
-    Report, move_to_trash, run_delete, run_extract, run_multi_rename, run_pack, run_transfer,
+    Report, move_to_trash, run_compare, run_delete, run_extract, run_multi_rename, run_pack,
+    run_transfer,
 };
 
 use crate::{app::AppEvent, panel::PanelId};
@@ -92,6 +93,16 @@ pub enum JobSpec {
         /// The old name and the new name of each entry.
         pairs: Vec<(OsString, OsString)>,
     },
+    /// Compare the content of files with the same name in two directories.
+    /// The job reads the files only.
+    Compare {
+        /// The left directory.
+        left: Location,
+        /// The right directory.
+        right: Location,
+        /// The name and the size of each file.
+        names: Vec<(OsString, u64)>,
+    },
 }
 
 impl JobSpec {
@@ -111,6 +122,7 @@ impl JobSpec {
             JobSpec::MakeDir { .. } => "Make directory",
             JobSpec::Rename { .. } => "Rename",
             JobSpec::MultiRename { .. } => "Multi-rename",
+            JobSpec::Compare { .. } => "Compare",
         }
     }
 }
@@ -397,6 +409,11 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             Ok(())
         }),
         JobSpec::Rename { from, to } => single(h, ctl, || rename_no_replace(from, to)),
+        JobSpec::Compare { left, right, names } => {
+            // The job runs in a blocking task of the runtime.
+            let rt = tokio::runtime::Handle::current();
+            run_compare(&rt, left, right, names, ctl, h)
+        }
         JobSpec::MultiRename { dir, pairs } => match run_multi_rename(dir, pairs, h, ctl) {
             Ok(report) => report,
             Err(e) => {
@@ -637,6 +654,28 @@ mod tests {
         assert!(report.left.is_empty());
         assert_eq!(fs::read(d.path().join("a")).unwrap(), b"B");
         assert_eq!(fs::read(d.path().join("b")).unwrap(), b"A");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_job_reports_the_different_files() {
+        let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (n, a, b) in [("x", "1", "1"), ("y", "1", "2")] {
+            fs::write(l.path().join(n), a).unwrap();
+            fs::write(r.path().join(n), b).unwrap();
+        }
+        let spec = JobSpec::Compare {
+            left: Location::local(l.path()),
+            right: Location::local(r.path()),
+            names: vec![("x".into(), 1), ("y".into(), 1)],
+        };
+        assert_eq!(spec.title(), "Compare");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        q.push(job(spec), &tx);
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _| {}).await;
+        assert_eq!(report.differ, vec![1]);
+        assert_eq!((report.done, report.errors), (2, 0));
+        assert!(!report.stopped);
     }
 
     #[tokio::test(flavor = "multi_thread")]
