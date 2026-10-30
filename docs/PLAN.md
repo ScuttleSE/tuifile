@@ -157,7 +157,9 @@ The default keymap is the keymap of Double Commander.
 | Alt+F5 | Pack the marked entries into an archive. |
 | Alt+F7 | Find files. |
 | Ctrl+M | Open the multi-rename dialog. |
-| Ctrl+T / Ctrl+W / Ctrl+Tab | Open a tab. Close the tab. Go to the next tab. |
+| Ctrl+T / Ctrl+W | Open a tab. Close the tab. |
+| Ctrl+Tab / Ctrl+Shift+Tab | Go to the next tab. Go to the previous tab. |
+| Ctrl+Page Down / Ctrl+Page Up | Go to the next tab. Go to the previous tab. Many terminals do not send Ctrl+Tab. |
 | Ctrl+D | Open the hotlist. |
 | Ctrl+U | Swap the panels. |
 | Ctrl+Left / Ctrl+Right | Open the cursor directory in the other panel. |
@@ -188,7 +190,8 @@ quit cursor_up cursor_down page_up page_down cursor_home
 cursor_end open parent switch_panel toggle_hidden sort_by_name
 sort_by_extension sort_by_size sort_by_time refresh toggle_mark
 invert_marks mark_all mark_pattern unmark_pattern copy move
-rename make_dir trash delete show_jobs edit view
+rename make_dir trash delete show_jobs edit view theme_menu
+new_tab close_tab next_tab prev_tab
 ```
 
 Example:
@@ -201,6 +204,17 @@ Example:
 The changes apply only to the main keymap. The keymaps of the dialogs,
 the terminal viewer and the command line do not change. The labels of
 the function key bar do not change.
+
+### Tabs
+
+Each panel has one or more tabs. A new tab shows the directory of the
+active tab. When a panel has more than one tab, the bottom border of
+the panel shows the tab bar. Each label has the number of the tab and
+the name of the directory. The label of the active tab has reverse
+colors.
+
+The program reads the directory of a tab again when the tab becomes
+the active tab. The state file keeps the tabs of each panel.
 
 ### Keys of the terminal viewer
 

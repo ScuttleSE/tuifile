@@ -170,6 +170,12 @@ impl Keymap {
             (KeyCode::F(3), none, Action::View),
             (KeyCode::F(4), none, Action::Edit),
             (KeyCode::Char('t'), KeyModifiers::ALT, Action::ThemeMenu),
+            (KeyCode::Char('t'), ctrl, Action::NewTab),
+            (KeyCode::Char('w'), ctrl, Action::CloseTab),
+            (KeyCode::Tab, ctrl, Action::NextTab),
+            (KeyCode::Tab, ctrl | shift, Action::PrevTab),
+            (KeyCode::PageDown, ctrl, Action::NextTab),
+            (KeyCode::PageUp, ctrl, Action::PrevTab),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);

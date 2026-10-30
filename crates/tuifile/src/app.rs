@@ -26,7 +26,7 @@ use crate::{
     menu::{MenuAction, MenuLayout, MenuOutcome, ThemeMenu},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
-    panel::{LoadFail, Panel, PanelId},
+    panel::{LoadFail, Panel, PanelId, Tab},
     state::{SavedState, Side, StartPlan},
     theme::Theme,
     ui,
@@ -40,24 +40,19 @@ use crate::{
 pub enum AppEvent {
     /// A batch of entries from a directory read.
     DirBatch {
-        /// The panel that asked for the read.
-        panel: PanelId,
-        /// The number of the read. Older numbers are stale.
+        /// The number of the read. It identifies the tab. Older numbers
+        /// are stale.
         generation: u64,
         /// The entries.
         batch: Vec<Entry>,
     },
     /// A directory read is complete.
     DirDone {
-        /// The panel that asked for the read.
-        panel: PanelId,
         /// The number of the read.
         generation: u64,
     },
     /// A directory read failed.
     DirError {
-        /// The panel that asked for the read.
-        panel: PanelId,
         /// The number of the read.
         generation: u64,
         /// The text of the error.
@@ -65,8 +60,6 @@ pub enum AppEvent {
     },
     /// A background sort is complete.
     SortDone {
-        /// The panel that asked for the sort.
-        panel: PanelId,
         /// The number of the read that the sort belongs to.
         generation: u64,
         /// The number of the sort request.
@@ -175,6 +168,11 @@ fn read_error_text(path: &Path, error: &VfsError) -> String {
 }
 
 /// Replace a `~` at the start of a path with the home directory.
+/// The directories of all tabs of a panel.
+fn tab_paths(p: &Panel) -> Vec<PathBuf> {
+    p.tabs().iter().map(|t| t.location().path.clone()).collect()
+}
+
 /// The text of an exit code. A signal gives `None`.
 fn exit_text(code: Option<i32>) -> String {
     code.map_or_else(
@@ -285,6 +283,8 @@ impl App {
             show_hidden: false,
             orders: [SortOrder::default(); 2],
             theme: None,
+            tabs: Default::default(),
+            tab_index: [0; 2],
         })
     }
 
@@ -292,12 +292,25 @@ impl App {
     /// directories.
     pub fn from_plan(plan: &StartPlan) -> (Self, mpsc::UnboundedReceiver<AppEvent>) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let mut panels = [
-            Panel::new(Location::local(plan.left.clone())),
-            Panel::new(Location::local(plan.right.clone())),
-        ];
+        let panel = |side: usize, current: &PathBuf| {
+            let list = &plan.tabs[side];
+            let index = plan.tab_index[side];
+            if index >= list.len() {
+                return Panel::new(Location::local(current.clone()));
+            }
+            let mut p = Panel::new(Location::local(list[0].clone()));
+            for path in &list[1..] {
+                p.open_tab(Tab::new(Location::local(path.clone())));
+            }
+            p.select_tab(index);
+            *p.tab_mut() = Tab::new(Location::local(current.clone()));
+            p
+        };
+        let mut panels = [panel(0, &plan.left), panel(1, &plan.right)];
         for (p, order) in panels.iter_mut().zip(plan.orders) {
-            p.tab_mut().set_order(order);
+            for t in p.tabs_mut() {
+                t.set_order(order);
+            }
         }
         let app = Self {
             panels,
@@ -356,6 +369,10 @@ impl App {
             left_sort: l.tab().order().into(),
             right_sort: r.tab().order().into(),
             theme: Some(self.theme_name.clone()),
+            left_tabs: tab_paths(l),
+            left_tab: l.active_index(),
+            right_tabs: tab_paths(r),
+            right_tab: r.active_index(),
         }
     }
 
@@ -430,14 +447,9 @@ impl App {
             let mut rx = location.vfs.read_dir(&location.path, DEFAULT_BATCH);
             while let Some(result) = rx.recv().await {
                 let event = match result {
-                    Ok(batch) => AppEvent::DirBatch {
-                        panel: id,
-                        generation,
-                        batch,
-                    },
+                    Ok(batch) => AppEvent::DirBatch { generation, batch },
                     Err(e) => {
                         let _ = tx.send(AppEvent::DirError {
-                            panel: id,
                             generation,
                             message: read_error_text(&location.path, &e),
                         });
@@ -448,10 +460,7 @@ impl App {
                     return;
                 }
             }
-            let _ = tx.send(AppEvent::DirDone {
-                panel: id,
-                generation,
-            });
+            let _ = tx.send(AppEvent::DirDone { generation });
         });
         self.panels[id].tab_mut().set_abort(handle.abort_handle());
     }
@@ -468,14 +477,13 @@ impl App {
     ///
     /// The job sends [`AppEvent::SortDone`] after it drops its data.
     fn dispatch_sorts(&mut self) {
-        for (panel, p) in self.panels.iter_mut().enumerate() {
-            while let Some(job) = p.tab_mut().take_sort_job() {
+        for p in &mut self.panels {
+            for job in p.tabs_mut().iter_mut().filter_map(Tab::take_sort_job) {
                 let tx = self.tx.clone();
                 tokio::task::spawn_blocking(move || {
                     let (generation, sort_seq) = (job.generation, job.sort_seq);
                     let view = job.run();
                     let _ = tx.send(AppEvent::SortDone {
-                        panel,
                         generation,
                         sort_seq,
                         view,
@@ -514,8 +522,8 @@ impl App {
             Action::SwitchPanel => self.active = 1 - self.active,
             Action::ToggleHidden => {
                 self.show_hidden = !show_hidden;
-                for p in &mut self.panels {
-                    p.tab_mut().resort(self.show_hidden);
+                for t in self.panels.iter_mut().flat_map(Panel::tabs_mut) {
+                    t.resort(self.show_hidden);
                 }
             }
             Action::SortByName => self.panels[id]
@@ -619,8 +627,32 @@ impl App {
                 self.theme_menu = Some(ThemeMenu::new(current, self.themes.len()));
             }
             Action::Menu(a) => self.handle_menu_action(a),
+            Action::NewTab => {
+                let tab = self.panels[id].tab();
+                let mut new = Tab::new(tab.location().clone());
+                new.set_order(tab.order());
+                let name = tab.cursor_entry().map(|e| e.name().to_os_string());
+                self.panels[id].open_tab(new);
+                let generation = self.panels[id].tab_mut().reload(name);
+                self.spawn_read(id, generation);
+            }
+            Action::CloseTab => {
+                if self.panels[id].close_tab() {
+                    self.refresh_tab(id);
+                } else {
+                    self.status_message =
+                        Some(("The panel has only one tab".into(), Severity::Info));
+                }
+            }
+            Action::NextTab | Action::PrevTab => {
+                let delta = if action == Action::NextTab { 1 } else { -1 };
+                if self.panels[id].cycle_tab(delta) {
+                    self.refresh_tab(id);
+                }
+            }
             Action::Dialog(_) => {}
         }
+        self.update_watch();
         self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
@@ -696,6 +728,33 @@ impl App {
                 self.status_message = Some(("F4 edits only files".into(), Severity::Warn));
             }
             None => {}
+        }
+    }
+
+    /// The tab with the read or the sort with number `generation`.
+    fn tab_by_generation(&mut self, generation: u64) -> Option<&mut Tab> {
+        self.panels
+            .iter_mut()
+            .find_map(|p| p.tab_by_generation(generation))
+    }
+
+    /// Tell the watcher the directories of the active tabs.
+    fn update_watch(&mut self) {
+        if let Some(w) = &mut self.watch {
+            for (id, p) in self.panels.iter().enumerate() {
+                w.watch(id, &p.tab().location().path);
+            }
+        }
+    }
+
+    /// Read the directory of the active tab of a panel again, when no
+    /// read runs. A tab that was not active can have old data.
+    fn refresh_tab(&mut self, id: PanelId) {
+        let tab = self.panels[id].tab_mut();
+        if !tab.is_loading() {
+            let name = tab.cursor_entry().map(|e| e.name().to_os_string());
+            let generation = tab.reload(name);
+            self.spawn_read(id, generation);
         }
     }
 
@@ -920,39 +979,37 @@ impl App {
     pub fn handle_app_event(&mut self, event: AppEvent) {
         let show_hidden = self.show_hidden;
         match event {
-            AppEvent::DirBatch {
-                panel,
-                generation,
-                batch,
-            } => {
-                self.panels[panel]
-                    .tab_mut()
-                    .apply_batch(generation, batch, show_hidden);
+            AppEvent::DirBatch { generation, batch } => {
+                if let Some(t) = self.tab_by_generation(generation) {
+                    t.apply_batch(generation, batch, show_hidden);
+                }
             }
-            AppEvent::DirDone { panel, generation } => {
-                self.panels[panel].tab_mut().finish_load(generation);
+            AppEvent::DirDone { generation } => {
+                if let Some(t) = self.tab_by_generation(generation) {
+                    t.finish_load(generation);
+                }
             }
             AppEvent::DirError {
-                panel,
                 generation,
                 message,
             } => {
-                let result = self.panels[panel]
-                    .tab_mut()
-                    .fail_load(generation, message.clone());
+                let result = self
+                    .tab_by_generation(generation)
+                    .map_or(LoadFail::Stale, |t| {
+                        t.fail_load(generation, message.clone())
+                    });
                 if result == LoadFail::Kept {
                     self.status_message = Some((message, Severity::Error));
                 }
             }
             AppEvent::SortDone {
-                panel,
                 generation,
                 sort_seq,
                 view,
             } => {
-                self.panels[panel]
-                    .tab_mut()
-                    .apply_sort(generation, sort_seq, view, show_hidden);
+                if let Some(t) = self.tab_by_generation(generation) {
+                    t.apply_sort(generation, sort_seq, view, show_hidden);
+                }
             }
             AppEvent::Job(event) => {
                 if let Some((job, report)) = self.jobs.handle(event, &self.tx) {
@@ -986,11 +1043,7 @@ impl App {
                 }
             }
         }
-        if let Some(w) = &mut self.watch {
-            for (id, p) in self.panels.iter().enumerate() {
-                w.watch(id, &p.tab().location().path);
-            }
-        }
+        self.update_watch();
         self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
@@ -2011,6 +2064,37 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn tabs_open_switch_and_close() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let ctrl = |c| Input::Key(KeyEvent::new(c, KeyModifiers::CONTROL));
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_input(ctrl(KeyCode::Char('t')));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tabs().len(), 2);
+        assert_eq!(app.panels[0].active_index(), 1);
+        put_cursor_on(&mut app, "sub");
+        app.handle_input(key(KeyCode::Enter));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tab().location().path, dir.path().join("sub"));
+        app.handle_input(ctrl(KeyCode::Tab));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].active_index(), 0);
+        assert_eq!(app.panels[0].tab().location().path, dir.path());
+        assert!(app.panels[0].tab().row_count() > 1);
+        app.handle_input(ctrl(KeyCode::PageUp));
+        assert_eq!(app.panels[0].active_index(), 1);
+        app.handle_input(ctrl(KeyCode::Char('w')));
+        assert_eq!(app.panels[0].tabs().len(), 1);
+        app.handle_input(ctrl(KeyCode::Char('w')));
+        assert_eq!(app.panels[0].tabs().len(), 1);
+        assert!(app.status_message.is_some());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn enter_on_a_file_asks_to_open_it() {
         use crossterm::event::KeyCode;
         let dir = tempfile::tempdir().expect("tempdir");
@@ -2150,15 +2234,11 @@ mod tests {
             .collect();
         for chunk in entries.chunks(1024) {
             app.handle_app_event(AppEvent::DirBatch {
-                panel: 0,
                 generation,
                 batch: chunk.to_vec(),
             });
         }
-        app.handle_app_event(AppEvent::DirDone {
-            panel: 0,
-            generation,
-        });
+        app.handle_app_event(AppEvent::DirDone { generation });
         while app.panels[0].tab().is_sorting() {
             let ev = rx.recv().await.expect("channel open");
             app.handle_app_event(ev);
@@ -2296,6 +2376,8 @@ mod tests {
                 SortOrder::default(),
             ],
             theme: None,
+            tabs: [vec!["/a".into(), "/b".into(), "/c".into()], Vec::new()],
+            tab_index: [1, 0],
         };
         let (app, _rx) = App::from_plan(&plan);
         assert_eq!(app.active, 1);
@@ -2305,6 +2387,13 @@ mod tests {
         assert_eq!(s.active, Side::Right);
         assert!(s.show_hidden);
         assert_eq!(SortOrder::from(s.left_sort), plan.orders[0]);
+        assert_eq!(
+            s.left_tabs,
+            [Path::new("/a"), Path::new("/tmp"), Path::new("/c")]
+        );
+        assert_eq!(s.left_tab, 1);
+        assert_eq!(s.right_tabs, [Path::new("/usr")]);
+        assert_eq!(app.panels[0].tabs()[2].order(), plan.orders[0]);
     }
 
     #[test]

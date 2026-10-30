@@ -17,7 +17,7 @@ use crate::{
     app::{App, Severity},
     dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
     ops::Running,
-    panel::{Row, Tab},
+    panel::{Panel, Row},
     theme::Theme,
     viewer::{Content, HEX_WIDTH, ViewMode, Viewer, wrap_cells},
 };
@@ -137,7 +137,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         return;
     };
     for (id, rect) in areas.panels.into_iter().enumerate() {
-        draw_panel(frame, rect, app.panels[id].tab(), id == app.active, t);
+        draw_panel(frame, rect, &app.panels[id], id == app.active, t);
     }
     draw_status(frame, areas.status, app);
     draw_command_line(frame, areas.command, app);
@@ -972,7 +972,63 @@ fn base_style(t: &Theme) -> Style {
     }
 }
 
-fn draw_panel(frame: &mut Frame, rect: Rect, tab: &Tab, active: bool, t: &Theme) {
+/// The largest width of the name of a tab in the tab bar.
+const TAB_NAME_MAX: usize = 16;
+
+/// The tab bar: one label for each tab. The labels have the number and
+/// the name of the directory. The bar fits in `width` columns. When it
+/// is too long, the labels near the active tab stay.
+fn tab_bar(panel: &Panel, active_panel: bool, width: usize, t: &Theme) -> Line<'static> {
+    let labels: Vec<String> = panel
+        .tabs()
+        .iter()
+        .enumerate()
+        .map(|(i, tab)| {
+            let path = &tab.location().path;
+            let name = path
+                .file_name()
+                .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+            format!(" {}:{} ", i + 1, truncate(&name, TAB_NAME_MAX))
+        })
+        .collect();
+    let current = panel.active_index();
+    let cols = |s: &String| s.width();
+    let (mut first, mut last) = (current, current);
+    let mut used = cols(&labels[current]);
+    loop {
+        let mut grew = false;
+        if last + 1 < labels.len() && used + cols(&labels[last + 1]) <= width {
+            last += 1;
+            used += cols(&labels[last]);
+            grew = true;
+        }
+        if first > 0 && used + cols(&labels[first - 1]) <= width {
+            first -= 1;
+            used += cols(&labels[first]);
+            grew = true;
+        }
+        if !grew {
+            break;
+        }
+    }
+    let spans = (first..=last)
+        .map(|i| {
+            let style = if i == current {
+                let fg = if active_panel { t.accent } else { t.muted };
+                Style::default()
+                    .fg(fg)
+                    .add_modifier(Modifier::BOLD | Modifier::REVERSED)
+            } else {
+                Style::default().fg(t.muted)
+            };
+            Span::styled(truncate(&labels[i], width), style)
+        })
+        .collect::<Vec<_>>();
+    Line::from(spans)
+}
+
+fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Theme) {
+    let tab = panel.tab();
     let border = if active { t.accent } else { t.panel_inactive };
     let title_width = usize::from(rect.width.saturating_sub(4));
     let path = tab.location().path.to_string_lossy();
@@ -987,6 +1043,12 @@ fn draw_panel(frame: &mut Frame, rect: Rect, tab: &Tab, active: bool, t: &Theme)
         .border_style(Style::default().fg(border))
         .title(Span::styled(title, title_style))
         .style(base_style(t));
+    let block = if panel.tabs().len() > 1 {
+        let width = usize::from(rect.width.saturating_sub(4));
+        block.title_bottom(tab_bar(panel, active, width, t))
+    } else {
+        block
+    };
     let inner = block.inner(rect);
     frame.render_widget(block, rect);
     if inner.width == 0 || inner.height == 0 {
@@ -1352,6 +1414,26 @@ mod tests {
 
     fn screen(term: &Terminal<TestBackend>) -> String {
         term.backend().to_string()
+    }
+
+    #[test]
+    fn tab_bar_shows_in_the_bottom_border() {
+        use tuifile_core::Location;
+        let mut app = app_with_entries();
+        let mut term = Terminal::new(TestBackend::new(80, 24)).unwrap();
+        term.draw(|f| draw(f, &app)).unwrap();
+        assert!(!screen(&term).contains("1:tmp"));
+        app.panels[0].open_tab(crate::panel::Tab::new(Location::local("/usr/share")));
+        term.draw(|f| draw(f, &app)).unwrap();
+        let text = screen(&term);
+        let line = text.lines().find(|l| l.contains("1:tmp")).expect("tab bar");
+        assert!(line.contains("2:share"), "{line}");
+        // A narrow panel keeps the label of the active tab.
+        for _ in 0..8 {
+            app.panels[0].open_tab(crate::panel::Tab::new(Location::local("/usr")));
+        }
+        term.draw(|f| draw(f, &app)).unwrap();
+        assert!(screen(&term).contains("10:usr"));
     }
 
     #[test]

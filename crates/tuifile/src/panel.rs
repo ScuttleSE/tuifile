@@ -98,6 +98,14 @@ fn build_view(
         .collect()
 }
 
+/// The last generation number. The numbers are unique in the process,
+/// so that a number identifies one tab.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn next_generation() -> u64 {
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
+}
+
 /// The result of [`Tab::fail_load`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LoadFail {
@@ -392,7 +400,7 @@ impl Tab {
     /// keeps the old entries until the first new data arrives.
     pub fn begin_load(&mut self, keep_old: bool) -> u64 {
         self.cancel();
-        self.generation += 1;
+        self.generation = next_generation();
         self.loading = true;
         self.error = None;
         self.restore_marks = None;
@@ -781,28 +789,86 @@ impl Drop for Tab {
     }
 }
 
-/// One panel. It has one tab for now.
+/// One panel. It has one or more tabs. One tab is the active tab.
 #[derive(Debug)]
 pub struct Panel {
-    tab: Tab,
+    tabs: Vec<Tab>,
+    active: usize,
 }
 
 impl Panel {
     /// Make a panel with one tab for a location.
     pub fn new(location: Location) -> Self {
         Self {
-            tab: Tab::new(location),
+            tabs: vec![Tab::new(location)],
+            active: 0,
         }
     }
 
     /// The active tab of the panel.
     pub fn tab(&self) -> &Tab {
-        &self.tab
+        &self.tabs[self.active]
     }
 
     /// The active tab of the panel, for change.
     pub fn tab_mut(&mut self) -> &mut Tab {
-        &mut self.tab
+        &mut self.tabs[self.active]
+    }
+
+    /// All tabs, in the order of the tab bar.
+    pub fn tabs(&self) -> &[Tab] {
+        &self.tabs
+    }
+
+    /// All tabs, for change.
+    pub fn tabs_mut(&mut self) -> &mut [Tab] {
+        &mut self.tabs
+    }
+
+    /// The index of the active tab.
+    pub fn active_index(&self) -> usize {
+        self.active
+    }
+
+    /// Add a tab after the active tab and make it the active tab.
+    pub fn open_tab(&mut self, tab: Tab) {
+        self.active += 1;
+        self.tabs.insert(self.active, tab);
+    }
+
+    /// Close the active tab. The tab on the left becomes the active tab.
+    /// Return false and do nothing when the panel has only one tab.
+    pub fn close_tab(&mut self) -> bool {
+        if self.tabs.len() < 2 {
+            return false;
+        }
+        self.tabs.remove(self.active);
+        self.active = self.active.saturating_sub(1);
+        true
+    }
+
+    /// Make a tab the active tab. `delta` is the step: 1 for the next tab,
+    /// -1 for the previous tab. The step wraps at the ends. Return false
+    /// when the active tab does not change.
+    pub fn cycle_tab(&mut self, delta: isize) -> bool {
+        let n = self.tabs.len() as isize;
+        let next = (self.active as isize + delta).rem_euclid(n) as usize;
+        self.select_tab(next)
+    }
+
+    /// Make the tab with `index` the active tab. Return false when the
+    /// index is not valid or the tab is already active.
+    pub fn select_tab(&mut self, index: usize) -> bool {
+        if index >= self.tabs.len() || index == self.active {
+            return false;
+        }
+        self.active = index;
+        true
+    }
+
+    /// The tab that has the read or the sort with number `generation`.
+    pub fn tab_by_generation(&mut self, generation: u64) -> Option<&mut Tab> {
+        self.tabs.iter_mut().find(|t| t.generation == generation)
     }
 }
 
@@ -811,6 +877,28 @@ impl Panel {
 mod tests {
     use super::*;
     use tuifile_core::EntryKind;
+
+    #[test]
+    fn panel_tabs() {
+        let loc = |p: &str| Location::local(std::path::PathBuf::from(p));
+        let mut p = Panel::new(loc("/a"));
+        assert!(!p.close_tab());
+        assert!(!p.cycle_tab(1));
+        p.open_tab(Tab::new(loc("/b")));
+        p.open_tab(Tab::new(loc("/c")));
+        assert_eq!(p.active_index(), 2);
+        assert!(p.cycle_tab(1));
+        assert_eq!(p.active_index(), 0);
+        assert!(p.cycle_tab(-1));
+        assert_eq!(p.tab().location().path, std::path::Path::new("/c"));
+        assert!(p.select_tab(1));
+        assert!(p.close_tab());
+        assert_eq!(p.active_index(), 0);
+        assert_eq!(p.tabs().len(), 2);
+        let g = p.tabs_mut()[1].begin_load(false);
+        assert!(p.tab_by_generation(g).is_some());
+        assert!(p.tab_by_generation(g + 1000).is_none());
+    }
 
     fn file(name: &str, size: u64) -> Entry {
         Entry::new(

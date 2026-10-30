@@ -94,6 +94,14 @@ pub struct SavedState {
     pub right_sort: SavedSort,
     /// The name of the theme that the user selected in the theme menu.
     pub theme: Option<String>,
+    /// The directories of all tabs of the left panel, from left to right.
+    pub left_tabs: Vec<PathBuf>,
+    /// The index of the active tab of the left panel.
+    pub left_tab: usize,
+    /// The directories of all tabs of the right panel, from left to right.
+    pub right_tabs: Vec<PathBuf>,
+    /// The index of the active tab of the right panel.
+    pub right_tab: usize,
 }
 
 /// What the program needs at the start: the directories and the settings.
@@ -111,6 +119,11 @@ pub struct StartPlan {
     pub orders: [SortOrder; 2],
     /// The name of the saved theme.
     pub theme: Option<String>,
+    /// The directories of all tabs of the left and the right panel. An
+    /// empty list gives one tab. The active tab uses `left` or `right`.
+    pub tabs: [Vec<PathBuf>; 2],
+    /// The index of the active tab of the left and the right panel.
+    pub tab_index: [usize; 2],
 }
 
 /// The directory of the state file and of the log file.
@@ -200,6 +213,14 @@ pub fn plan_start(
     let resolve = |p: &Path| resolve_dir(p, cwd, &is_dir);
     let saved_left = saved.left.as_deref().map(resolve);
     let saved_right = saved.right.as_deref().map(resolve);
+    let resolve_all = |list: &[PathBuf]| list.iter().map(|p| resolve(p)).collect::<Vec<_>>();
+    let mut tabs = [
+        resolve_all(&saved.left_tabs),
+        resolve_all(&saved.right_tabs),
+    ];
+    if arg.is_some() {
+        tabs[0].clear();
+    }
     let (left, right, active) = match arg {
         Some(a) => {
             let a = a.to_path_buf();
@@ -219,6 +240,8 @@ pub fn plan_start(
         show_hidden: saved.show_hidden,
         orders: [saved.left_sort.into(), saved.right_sort.into()],
         theme: saved.theme.clone(),
+        tabs,
+        tab_index: [saved.left_tab, saved.right_tab],
     }
 }
 
@@ -239,6 +262,10 @@ mod tests {
             },
             right_sort: SavedSort::default(),
             theme: Some("amber".into()),
+            left_tabs: vec!["/home/a".into(), "/gone/x".into()],
+            left_tab: 0,
+            right_tabs: Vec::new(),
+            right_tab: 0,
         }
     }
 
@@ -325,6 +352,8 @@ mod tests {
         assert!(plan.show_hidden);
         assert!(plan.orders[0].descending);
         assert_eq!(plan.orders[0].key, SortKey::Size);
+        assert_eq!(plan.tabs[0], [Path::new("/home"), Path::new("/")]);
+        assert!(plan.tabs[1].is_empty());
     }
 
     #[test]

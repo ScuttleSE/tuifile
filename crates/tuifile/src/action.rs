@@ -130,10 +130,18 @@ pub enum Action {
     ThemeMenu,
     /// An action in the theme menu.
     Menu(MenuAction),
+    /// Open a new tab with the directory of the active tab.
+    NewTab,
+    /// Close the active tab.
+    CloseTab,
+    /// Go to the next tab.
+    NextTab,
+    /// Go to the previous tab.
+    PrevTab,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 31] = [
+const NAMED: [(&str, Action); 35] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -165,6 +173,10 @@ const NAMED: [(&str, Action); 31] = [
     ("edit", Action::Edit),
     ("view", Action::View),
     ("theme_menu", Action::ThemeMenu),
+    ("new_tab", Action::NewTab),
+    ("close_tab", Action::CloseTab),
+    ("next_tab", Action::NextTab),
+    ("prev_tab", Action::PrevTab),
 ];
 
 impl Action {
