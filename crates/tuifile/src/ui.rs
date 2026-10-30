@@ -888,11 +888,7 @@ fn hex_lines(v: &Viewer, c: &Content, body: Rect, t: &Theme) -> Vec<Line<'static
 fn draw_command_line(frame: &mut Frame, rect: Rect, app: &App) {
     let t = &app.theme;
     let width = usize::from(rect.width);
-    let dir = app.panels[app.active]
-        .tab()
-        .location()
-        .path
-        .to_string_lossy();
+    let dir = app.panels[app.active].tab().location().display();
     let prompt = format!("{}$ ", fit_left(&dir, (width / 3).max(4)));
     let mut spans = vec![Span::styled(prompt.clone(), base_style(t).fg(t.muted))];
     let rest = width.saturating_sub(prompt.width());
@@ -1069,10 +1065,10 @@ fn tab_bar(panel: &Panel, active_panel: bool, width: usize, t: &Theme) -> Line<'
         .iter()
         .enumerate()
         .map(|(i, tab)| {
-            let path = &tab.location().path;
-            let name = path
+            let shown = std::path::PathBuf::from(tab.location().display());
+            let name = shown
                 .file_name()
-                .map_or_else(|| path.to_string_lossy(), |n| n.to_string_lossy());
+                .map_or_else(|| shown.to_string_lossy(), |n| n.to_string_lossy());
             format!(" {}:{} ", i + 1, truncate(&name, TAB_NAME_MAX))
         })
         .collect();
@@ -1116,7 +1112,7 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Th
     let tab = panel.tab();
     let border = if active { t.accent } else { t.panel_inactive };
     let title_width = usize::from(rect.width.saturating_sub(4));
-    let path = tab.location().path.to_string_lossy();
+    let path = tab.location().display();
     let title = format!(" {} ", fit_left(&path, title_width));
     let title_style = if active {
         Style::default().fg(t.accent).add_modifier(Modifier::BOLD)

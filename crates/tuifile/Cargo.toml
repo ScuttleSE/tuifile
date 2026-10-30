@@ -21,16 +21,17 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 unicode-width = "0.2"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.8"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs", "process"] }
 notify = { version = "8", default-features = false }
 globset = { version = "0.4", default-features = false }
+tempfile.workspace = true
 
 [lints]
 workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 criterion.workspace = true
+zip = { version = "9", default-features = false }
 
 [[bench]]
 name = "frame"

@@ -1,8 +1,9 @@
 //! The state of the application and the event loop.
 
 use std::{
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyModifiers};
@@ -10,10 +11,11 @@ use futures::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend, layout::Rect};
 use std::{io, pin::Pin};
 use tokio::sync::mpsc;
+use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::config::Settings;
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, Report};
 use tuifile_core::theme::Theme as CoreTheme;
-use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, VfsError};
+use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
 
 use crate::{
     action::Action,
@@ -33,6 +35,9 @@ use crate::{
     viewer::{Content, Viewer, ViewerAction},
     watch::WatchHandle,
 };
+
+/// The error for a write operation in an archive.
+const READ_ONLY: &str = "An archive is read-only. Use F5 to copy from it";
 
 /// A message from a background task to the event loop.
 #[derive(Debug)]
@@ -93,6 +98,84 @@ pub enum AppEvent {
         /// The panel.
         panel: PanelId,
     },
+    /// A file from an archive is in a temporary directory. Open it.
+    Extracted {
+        /// The temporary file.
+        path: PathBuf,
+    },
+}
+
+/// The directory for temporary files of this process. The files stay
+/// after the program stops, because an external program can use them.
+/// [`clean_temp`] removes them at the next start.
+pub fn temp_root() -> PathBuf {
+    temp_base().join(format!("tuifile-{}", std::process::id()))
+}
+
+fn temp_base() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+/// Remove the temporary directories of processes that do not run.
+/// The function blocks.
+fn clean_temp() {
+    let Ok(dir) = std::fs::read_dir(temp_base()) else {
+        return;
+    };
+    for item in dir.flatten() {
+        let name = item.file_name();
+        let Some(pid) = name
+            .to_str()
+            .and_then(|n| n.strip_prefix("tuifile-"))
+            .and_then(|n| n.parse::<u32>().ok())
+        else {
+            continue;
+        };
+        let own = item.metadata().is_ok_and(|m| {
+            use std::os::unix::fs::MetadataExt;
+            m.is_dir() && m.uid() == rustix::process::getuid().as_raw()
+        });
+        if own && !Path::new(&format!("/proc/{pid}")).exists() {
+            let _ = std::fs::remove_dir_all(item.path());
+        }
+    }
+}
+
+/// Copy a file from a VFS to a new directory in [`temp_root`]. Return
+/// the path of the copy.
+async fn extract_temp(location: &Location, mode: u32) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let root = temp_root();
+    let r = root.clone();
+    let dir = tokio::task::spawn_blocking(move || {
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&r)?;
+        tempfile::Builder::new().prefix("open-").tempdir_in(&r)
+    })
+    .await
+    .map_err(std::io::Error::other)??
+    .keep();
+    let name = location
+        .path
+        .file_name()
+        .map_or_else(|| OsString::from("file"), OsStr::to_os_string);
+    let path = dir.join(name);
+    let mut reader = location
+        .vfs
+        .open_read(&location.path)
+        .await
+        .map_err(std::io::Error::other)?;
+    let mut file = tokio::fs::File::create(&path).await?;
+    tokio::io::copy(&mut reader, &mut file).await?;
+    file.sync_all().await?;
+    let perm = std::fs::Permissions::from_mode((mode & 0o700) | 0o400);
+    tokio::fs::set_permissions(&path, perm).await?;
+    Ok(path)
 }
 
 /// An input from the frontend. The frontend is the terminal or the window.
@@ -170,7 +253,17 @@ fn read_error_text(path: &Path, error: &VfsError) -> String {
 /// Replace a `~` at the start of a path with the home directory.
 /// The directories of all tabs of a panel.
 fn tab_paths(p: &Panel) -> Vec<PathBuf> {
-    p.tabs().iter().map(|t| t.location().path.clone()).collect()
+    p.tabs().iter().map(|t| local_dir(t.location())).collect()
+}
+
+/// The local directory of a location. For a location in an archive, it
+/// is the directory of the local archive file.
+fn local_dir(location: &Location) -> PathBuf {
+    if location.is_local() {
+        return location.path.clone();
+    }
+    let anchor = location.local_anchor();
+    anchor.parent().map_or(anchor.path, |p| p.path)
 }
 
 /// The text of an exit code. A signal gives `None`.
@@ -365,8 +458,8 @@ impl App {
     pub fn snapshot(&self) -> SavedState {
         let [l, r] = &self.panels;
         SavedState {
-            left: Some(l.tab().location().path.clone()),
-            right: Some(r.tab().location().path.clone()),
+            left: Some(local_dir(l.tab().location())),
+            right: Some(local_dir(r.tab().location())),
             active: if self.active == 0 {
                 Side::Left
             } else {
@@ -425,6 +518,7 @@ impl App {
     /// Start the first read of both panels. Call it inside the runtime.
     pub fn start(&mut self) {
         self.watch = WatchHandle::start(self.tx.clone());
+        tokio::task::spawn_blocking(clean_temp);
         for id in 0..2 {
             let generation = self.panels[id].tab_mut().begin_load(false);
             self.spawn_read(id, generation);
@@ -686,13 +780,13 @@ impl App {
                 let indices: Vec<usize> = (0..n).rev().collect();
                 let items = indices
                     .iter()
-                    .map(|&i| tab.history()[i].path.clone())
+                    .map(|&i| PathBuf::from(tab.history()[i].display()))
                     .collect();
                 let selected = n - 1 - tab.history_pos();
                 self.dir_menu = Some(DirMenu::new(DirMenuKind::History, items, indices, selected));
             }
             Action::Hotlist => {
-                let current = &self.panels[id].tab().location().path;
+                let current = &local_dir(self.panels[id].tab().location());
                 let selected = self.hotlist.iter().position(|p| p == current).unwrap_or(0);
                 self.dir_menu = Some(DirMenu::new(
                     DirMenuKind::Hotlist,
@@ -735,16 +829,24 @@ impl App {
         if text.is_empty() {
             return;
         }
-        let dir = self.panels[self.active].tab().location().path.clone();
+        let location = self.panels[self.active].tab().location();
+        let dir = local_dir(location);
         let cd = text
             .strip_prefix("cd")
             .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
         if let Some(rest) = cd {
             let rest = rest.trim();
             let target = if rest.is_empty() { "~" } else { rest };
-            let path = normalize(&dir.join(expand_home(target)));
-            let vfs = self.panels[self.active].tab().location().vfs.clone();
-            self.navigate(Some((Location::new(vfs, path), None)));
+            let location = if location.is_local() {
+                let path = normalize(&dir.join(expand_home(target)));
+                Location::new(location.vfs.clone(), path)
+            } else if target.starts_with('/') || target.starts_with('~') {
+                Location::local(normalize(&dir.join(expand_home(target))))
+            } else {
+                let path = normalize(&location.path.join(target));
+                Location::new(location.vfs.clone(), path)
+            };
+            self.navigate(Some((location, None)));
             return;
         }
         self.external = Some(External::Shell {
@@ -761,14 +863,46 @@ impl App {
             self.navigate(Some(target));
             return;
         }
-        if let Some(e) = tab.cursor_entry() {
-            let path = tab.location().path.join(e.name());
-            self.external = Some(External::Open { path });
+        let Some(e) = tab.cursor_entry() else {
+            return;
+        };
+        let location = tab.location().join(e.name());
+        if archive::format_from_name(e.name()).is_some() {
+            let vfs: Arc<dyn Vfs> = Arc::new(ArchiveVfs::new(location));
+            self.navigate(Some((Location::new(vfs, "/"), None)));
+        } else if location.is_local() {
+            self.external = Some(External::Open {
+                path: location.path,
+            });
+        } else {
+            self.extract_and_open(location, e.mode());
         }
+    }
+
+    /// Copy a file from an archive to a temporary directory in a
+    /// background task. Then open the copy with the file associations.
+    fn extract_and_open(&mut self, location: Location, mode: u32) {
+        self.status_message = Some(("Extracting…".into(), Severity::Info));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let event = match extract_temp(&location, mode).await {
+                Ok(path) => AppEvent::Extracted { path },
+                Err(e) => AppEvent::ExternalDone {
+                    message: Some((
+                        format!("Cannot extract {}: {e}", location.display()),
+                        Severity::Error,
+                    )),
+                },
+            };
+            let _ = tx.send(event);
+        });
     }
 
     /// Ask the event loop to edit the cursor file.
     fn open_editor(&mut self) {
+        if !self.active_writable() {
+            return;
+        }
         let tab = self.panels[self.active].tab();
         match tab.cursor_entry() {
             Some(e) if !e.is_dir_like() => {
@@ -793,7 +927,7 @@ impl App {
     fn update_watch(&mut self) {
         if let Some(w) = &mut self.watch {
             for (id, p) in self.panels.iter().enumerate() {
-                w.watch(id, &p.tab().location().path);
+                w.watch(id, &local_dir(p.tab().location()));
             }
         }
     }
@@ -985,7 +1119,7 @@ impl App {
         let location = Location::new(dir.vfs.clone(), dir.path.join(e.name()));
         self.view_generation += 1;
         let generation = self.view_generation;
-        self.viewer = Some(Viewer::new(&location.path, generation));
+        self.viewer = Some(Viewer::new(Path::new(&location.display()), generation));
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let result = crate::viewer::load(&location).await;
@@ -1092,6 +1226,10 @@ impl App {
                     let generation = tab.reload(name);
                     self.spawn_read(panel, generation);
                 }
+            }
+            AppEvent::Extracted { path } => {
+                self.status_message = None;
+                self.external = Some(External::Open { path });
             }
         }
         self.update_watch();
@@ -1289,7 +1427,29 @@ impl App {
         }
     }
 
+    /// Return true when the active panel shows a local directory.
+    /// Otherwise show an error: an archive is read-only.
+    fn active_writable(&mut self) -> bool {
+        let local = self.panels[self.active].tab().location().is_local();
+        if !local {
+            self.status_message = Some((READ_ONLY.into(), Severity::Error));
+        }
+        local
+    }
+
     fn open_transfer(&mut self, mode: Mode) {
+        if mode == Mode::Move && !self.active_writable() {
+            return;
+        }
+        if !self.panels[self.active].tab().location().is_local() {
+            let text = "Copy from an archive is not available yet";
+            self.status_message = Some((text.into(), Severity::Warn));
+            return;
+        }
+        if !self.panels[1 - self.active].tab().location().is_local() {
+            self.status_message = Some((READ_ONLY.into(), Severity::Error));
+            return;
+        }
         let sources = self.target_paths();
         if sources.is_empty() {
             return;
@@ -1310,6 +1470,9 @@ impl App {
     }
 
     fn open_rename(&mut self) {
+        if !self.active_writable() {
+            return;
+        }
         let tab = self.panels[self.active].tab();
         let Some(e) = tab.cursor_entry() else {
             return;
@@ -1329,6 +1492,9 @@ impl App {
     }
 
     fn open_make_dir(&mut self) {
+        if !self.active_writable() {
+            return;
+        }
         let dir = self.panels[self.active].tab().location().path.clone();
         self.open_dialog(Dialog::input(
             "Make directory",
@@ -1339,6 +1505,9 @@ impl App {
     }
 
     fn open_remove(&mut self, permanent: bool) {
+        if !self.active_writable() {
+            return;
+        }
         let paths = self.target_paths();
         if paths.is_empty() {
             return;
@@ -1403,7 +1572,7 @@ impl App {
 
     /// Do the work of a dialog that starts a command.
     fn finish_command_dialog(&mut self, purpose: Purpose, button: Option<usize>, text: &str) {
-        let active_dir = self.panels[self.active].tab().location().path.clone();
+        let active_dir = local_dir(self.panels[self.active].tab().location());
         if let (Purpose::MarkPattern { on }, Some(0)) = (&purpose, button) {
             self.mark_pattern(*on, text);
             return;
@@ -1510,7 +1679,7 @@ impl App {
         let hotlist = menu.kind == DirMenuKind::Hotlist;
         match action {
             MenuAction::Add if hotlist => {
-                let path = self.panels[self.active].tab().location().path.clone();
+                let path = local_dir(self.panels[self.active].tab().location());
                 let index = match self.hotlist.iter().position(|p| *p == path) {
                     Some(i) => i,
                     None => {
@@ -2048,6 +2217,53 @@ mod tests {
         assert_eq!(expand_home("~"), home);
         assert_eq!(expand_home("~user/x"), PathBuf::from("~user/x"));
         assert_eq!(expand_home("/a"), PathBuf::from("/a"));
+    }
+
+    #[tokio::test]
+    async fn archive_opens_as_directory() {
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = std::fs::File::create(dir.path().join("a.zip")).expect("create");
+        let mut w = zip::ZipWriter::new(file);
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file("sub/f.txt", o).expect("start");
+        w.write_all(b"hello").expect("write");
+        w.finish().expect("finish");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        // Row 0 is "..", row 1 is "a.zip".
+        app.panels[0].tab_mut().set_cursor(1);
+        app.handle_action(Action::Open);
+        settle(&mut app, &mut rx).await;
+        let loc = app.panels[0].tab().location().clone();
+        assert!(!loc.is_local());
+        assert!(loc.display().ends_with("a.zip"));
+        assert_eq!(app.panels[0].tab().cursor_entry(), None);
+        app.panels[0].tab_mut().set_cursor(1);
+        assert_eq!(
+            app.panels[0]
+                .tab()
+                .cursor_entry()
+                .map(|e| e.name().to_owned()),
+            Some("sub".into())
+        );
+        // Write operations show an error.
+        app.handle_action(Action::MakeDir);
+        assert!(app.dialogs.is_empty());
+        // The snapshot keeps the directory of the archive.
+        assert_eq!(app.snapshot().left, Some(dir.path().to_path_buf()));
+        app.handle_action(Action::Parent);
+        settle(&mut app, &mut rx).await;
+        assert!(app.panels[0].tab().location().is_local());
+        assert_eq!(
+            app.panels[0]
+                .tab()
+                .cursor_entry()
+                .map(|e| e.name().to_owned()),
+            Some("a.zip".into())
+        );
     }
 
     #[tokio::test]

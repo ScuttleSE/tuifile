@@ -377,7 +377,7 @@ impl Tab {
 
     /// True when the location has a parent. Then row 0 is `..`.
     pub fn has_parent(&self) -> bool {
-        self.location.parent().is_some()
+        self.location.parent().is_some() || self.location.vfs.source().is_some()
     }
 
     /// The number of rows, the row `..` included.
@@ -542,8 +542,15 @@ impl Tab {
     }
 
     /// Where the Parent action goes. The name to select is the current directory.
+    ///
+    /// At the root of an archive, the target is the directory of the
+    /// archive file. The name to select is the archive file.
     pub fn parent_target(&self) -> Option<(Location, Option<OsString>)> {
-        let parent = self.location.parent()?;
+        let Some(parent) = self.location.parent() else {
+            let source = self.location.vfs.source()?;
+            let name = source.path.file_name().map(OsStr::to_os_string);
+            return Some((source.parent()?, name));
+        };
         let name = self.location.path.file_name().map(OsStr::to_os_string);
         Some((parent, name))
     }

@@ -25,8 +25,8 @@ Read the sections "Archives" and "Integrity of files" in
 
 | Step | Content | State |
 |---|---|---|
-| 6.1 | `tuifile-core`: the archive VFS. Read access to zip, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 7z, gz, bz2, xz and zst. The format detection. Tests. | Started |
-| 6.2 | `tuifile`: Enter opens an archive as a directory. Backspace at the root of the archive goes back. F3 reads through the VFS. Enter on a file in an archive extracts it to a temporary directory and opens it. Write operations in an archive show an error. | Not started |
+| 6.1 | `tuifile-core`: the archive VFS. Read access to zip, tar, tar.gz, tar.bz2, tar.xz, tar.zst, 7z, gz, bz2, xz and zst. The format detection. Tests. | Complete |
+| 6.2 | `tuifile`: Enter opens an archive as a directory. Backspace at the root of the archive goes back. F3 reads through the VFS. Enter on a file in an archive extracts it to a temporary directory and opens it. Write operations in an archive show an error. | Complete |
 | 6.3 | `tuifile`: F5 copies from an archive to a local directory. The extract job uses a staging directory and the copy engine. | Not started |
 | 6.4 | `tuifile-core`: read access to rar, iso, cpio, cab, deb, rpm and others with `7z` or `bsdtar`. A message gives the name of a missing tool. | Not started |
 | 6.5 | `tuifile`: Alt+F5 packs the marked entries into a new archive. The pack job writes a temporary file, calls `fsync` and renames it. | Not started |
