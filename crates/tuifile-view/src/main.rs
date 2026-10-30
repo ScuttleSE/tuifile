@@ -5,7 +5,9 @@
 //! local file from the command line.
 
 mod app;
+mod chrome;
 mod colors;
+mod fonts;
 mod highlight;
 mod ipc;
 mod load;

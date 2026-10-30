@@ -9,6 +9,7 @@ repository.workspace = true
 [dependencies]
 tuifile-core.workspace = true
 eframe.workspace = true
+fontdb = "0.23"
 tokio = { workspace = true, features = ["rt", "io-util", "sync"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

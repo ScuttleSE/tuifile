@@ -13,6 +13,9 @@ pub struct Palette {
     pub cursor: Color32,
     pub dir: Color32,
     pub crit: Color32,
+    pub border: Color32,
+    pub dim: Color32,
+    pub warn: Color32,
 }
 
 impl Default for Palette {
@@ -25,6 +28,9 @@ impl Default for Palette {
             cursor: Color32::from_rgb(0x12, 0x2a, 0x1a),
             dir: Color32::from_rgb(0x60, 0xb0, 0xff),
             crit: Color32::from_rgb(0xff, 0x60, 0x60),
+            border: Color32::from_rgb(0x1e, 0x50, 0x30),
+            dim: Color32::from_rgb(0x3a, 0x4a, 0x3a),
+            warn: Color32::from_rgb(0xff, 0xc0, 0x40),
         }
     }
 }
@@ -52,6 +58,9 @@ impl Palette {
             cursor: p(&c.cursor, self.cursor),
             dir: p(&c.dir, self.dir),
             crit: p(&c.crit, self.crit),
+            border: p(&c.border, self.border),
+            dim: p(&c.dim, self.dim),
+            warn: p(&c.warn, self.warn),
         }
     }
 
@@ -76,6 +85,16 @@ impl Palette {
         v.selection.bg_fill = self.accent.gamma_multiply(0.4);
         v.selection.stroke = egui::Stroke::new(1.0, self.accent);
         v.hyperlink_color = self.accent;
+        v.window_corner_radius = egui::CornerRadius::ZERO;
+        v.menu_corner_radius = egui::CornerRadius::ZERO;
+        v.widgets.noninteractive.bg_stroke = egui::Stroke::NONE;
+        v.window_shadow = egui::Shadow::NONE;
+        v.popup_shadow = egui::Shadow::NONE;
+        v.widgets.noninteractive.corner_radius = egui::CornerRadius::ZERO;
+        v.widgets.inactive.corner_radius = egui::CornerRadius::ZERO;
+        v.widgets.hovered.corner_radius = egui::CornerRadius::ZERO;
+        v.widgets.active.corner_radius = egui::CornerRadius::ZERO;
+        v.widgets.open.corner_radius = egui::CornerRadius::ZERO;
         v
     }
 }

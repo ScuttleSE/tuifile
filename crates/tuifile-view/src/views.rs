@@ -14,7 +14,7 @@ use crate::colors::Palette;
 use crate::load::{self, Content, ImageDoc, ListRow, TextDoc};
 use crate::search::{self, Match};
 
-const FONT_SIZE: f32 = 14.0;
+pub const FONT_SIZE: f32 = 15.0;
 /// A line is cut after this number of characters.
 const MAX_LINE_CHARS: usize = 5000;
 
@@ -38,10 +38,20 @@ pub enum ScrollCmd {
 pub struct Scroller {
     pub y: f32,
     pub view_h: f32,
+    pub total_h: f32,
     pub cmd: Option<ScrollCmd>,
 }
 
 impl Scroller {
+    /// The scroll position in percent, as in the terminal viewer.
+    pub fn percent(&self) -> usize {
+        let last = (self.total_h - self.view_h).max(0.0);
+        if last <= 0.0 {
+            return 100;
+        }
+        ((self.y / last * 100.0).round() as usize).min(100)
+    }
+
     fn resolve(&self, cmd: ScrollCmd, row_h: f32, total_h: f32) -> f32 {
         let max = (total_h - self.view_h).max(0.0);
         let y = match cmd {
@@ -73,6 +83,7 @@ impl Scroller {
         if let Some(cmd) = self.cmd.take() {
             area = area.vertical_scroll_offset(self.resolve(cmd, row_h, row_h * total_rows as f32));
         }
+        self.total_h = row_h * total_rows as f32;
         let out = area.show_rows(ui, row_h, total_rows, add);
         self.y = out.state.clamped_offset().y;
         self.view_h = out.inner_rect.height();
@@ -213,7 +224,7 @@ fn text_view(
     } else {
         ((gutter + doc.max_cols.min(MAX_LINE_CHARS)) as f32 * char_w + 24.0).max(avail_w)
     };
-    let needle = search::needle(&view.query);
+    let needle = search::Needle::new(&view.query);
     let show_matches = view.current.is_some() && !needle.is_empty();
     let current = view.current;
     let rows_ref = rows.as_deref();

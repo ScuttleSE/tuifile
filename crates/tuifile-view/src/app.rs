@@ -5,18 +5,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Key, RichText, TextureHandle, TextureOptions, ViewportCommand};
+use eframe::egui::{
+    self, Event, FontId, Key, RichText, TextureHandle, TextureOptions, ViewportCommand,
+};
 use tuifile_core::ipc::{Chain, Message};
 use tuifile_core::location::Location;
 
+use crate::chrome::{self, Cell, SearchView, TopBar};
 use crate::colors::Palette;
+use crate::fonts;
 use crate::load::{self, Content, LoadError, Loaded};
 use crate::search::{self, Match};
-use crate::views::{self, ScrollCmd, Scroller, TextState};
+use crate::views::{self, FONT_SIZE, ScrollCmd, Scroller, TextState};
 
 /// Show "Loading" only after this time.
 const LOADING_DELAY: Duration = Duration::from_millis(150);
-const HELP: &str = "Esc close  / search  n next  w wrap  h hex  +/- zoom";
 
 type LoadResult = (u64, Result<Loaded, LoadError>);
 
@@ -53,7 +56,9 @@ pub struct ViewState {
     pub wrap: bool,
     pub hex: bool,
     pub search_open: bool,
-    pub focus_search: bool,
+    pub search_text: String,
+    pub search_fresh: bool,
+    pub search_button: usize,
     pub query: String,
     pub status: String,
     pub current: Option<Match>,
@@ -68,7 +73,9 @@ impl ViewState {
             wrap,
             hex: false,
             search_open: false,
-            focus_search: false,
+            search_text: String::new(),
+            search_fresh: false,
+            search_button: 0,
             query: String::new(),
             status: String::new(),
             current: None,
@@ -99,7 +106,16 @@ impl ViewerApp {
     pub fn new(ctx: &egui::Context, messages: Receiver<Message>) -> Self {
         let (load_tx, load_rx) = channel();
         let palette = Palette::default();
+        ctx.set_fonts(fonts::definitions());
         ctx.set_visuals(palette.visuals());
+        for theme in [egui::Theme::Dark, egui::Theme::Light] {
+            ctx.style_mut_of(theme, |style| {
+                for font in style.text_styles.values_mut() {
+                    *font = FontId::monospace(FONT_SIZE);
+                }
+                style.spacing.scroll = egui::style::ScrollStyle::thin();
+            });
+        }
         ViewerApp {
             messages,
             load_tx,
@@ -150,7 +166,9 @@ impl ViewerApp {
         if focus {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        self.view = ViewState::new(self.view.wrap);
+        let mut view = ViewState::new(self.view.wrap);
+        view.query = std::mem::take(&mut self.view.query);
+        self.view = view;
         self.start_load(ctx, location);
     }
 
@@ -231,10 +249,10 @@ impl ViewerApp {
             }
             let k = |key| i.key_pressed(key);
             let shift = i.modifiers.shift;
-            if k(Key::Escape) || k(Key::Q) {
+            if k(Key::Escape) || k(Key::Q) || k(Key::F3) || k(Key::F10) {
                 out.push(Action::Close);
             }
-            if k(Key::W) {
+            if k(Key::W) || k(Key::F2) {
                 out.push(Action::Wrap);
             }
             if k(Key::H) || k(Key::F4) {
@@ -286,8 +304,14 @@ impl ViewerApp {
             Action::Wrap => self.view.wrap = !self.view.wrap,
             Action::Hex => self.view.hex = !self.view.hex,
             Action::Search => {
-                self.view.search_open = true;
-                self.view.focus_search = true;
+                if self.is_text_view() {
+                    self.view.search_open = true;
+                    self.view.search_text = self.view.query.clone();
+                    self.view.search_fresh = true;
+                    self.view.search_button = 0;
+                } else {
+                    self.view.status = "Search works in the text view.".into();
+                }
             }
             Action::Next => self.search(true),
             Action::Prev => self.search(false),
@@ -315,7 +339,7 @@ impl ViewerApp {
             self.view.status = "Search works in the text view.".into();
             return;
         }
-        let needle = search::needle(&self.view.query);
+        let needle = search::Needle::new(&self.view.query);
         if needle.is_empty() {
             return;
         }
@@ -340,89 +364,185 @@ impl ViewerApp {
         }
     }
 
-    fn top_bar(&self, ui: &mut egui::Ui) {
+    fn is_text_view(&self) -> bool {
+        matches!(&self.state, State::Ready(r)
+            if matches!(r.loaded.content, Content::Text(_)) && !self.view.hex)
+    }
+
+    /// The scroll position in percent for text and hex views.
+    fn percent(&self) -> Option<usize> {
+        let State::Ready(r) = &self.state else {
+            return None;
+        };
+        let hex = self.view.hex && !r.loaded.bytes.is_empty();
+        matches!(r.loaded.content, Content::Text(_) | Content::Hex)
+            .then(|| self.scroller.percent())
+            .or_else(|| hex.then(|| self.scroller.percent()))
+    }
+
+    fn top_bar(&self, ui: &mut egui::Ui, cell: Cell) {
         let p = self.palette;
         egui::Panel::top("top")
-            .frame(egui::Frame::new().fill(p.cursor).inner_margin(6.0))
+            .frame(egui::Frame::new().fill(p.border))
             .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 2.0;
-                let title = self
+                let size = egui::vec2(ui.available_width(), cell.h);
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let location = self
                     .location
                     .as_ref()
                     .map(Location::display)
                     .unwrap_or_default();
-                ui.add(egui::Label::new(RichText::new(title).color(p.accent).strong()).truncate());
+                let mut bar = TopBar {
+                    location: &location,
+                    message: (!self.view.status.is_empty()).then_some(self.view.status.as_str()),
+                    kind: None,
+                    size: None,
+                    note: None,
+                    percent: self.percent(),
+                };
+                let size_text;
                 if let State::Ready(r) = &self.state {
-                    let mut line = r.loaded.kind.clone();
+                    bar.kind = Some(r.loaded.kind.as_str());
                     if let Some(size) = r.loaded.size {
-                        line.push_str(&format!("  ·  {}", load::format_size(size)));
+                        size_text = load::format_size(size);
+                        bar.size = Some(size_text.as_str());
                     }
-                    ui.label(line);
-                    if let Some(note) = &r.loaded.note {
-                        ui.add(egui::Label::new(RichText::new(note).color(p.muted)).truncate());
-                    }
+                    bar.note = r.loaded.note.as_deref();
+                }
+                chrome::draw_top_bar(ui.painter(), rect, cell, p, &bar);
+            });
+    }
+
+    /// The labels of the function key bar.
+    fn key_labels(&self) -> [&'static str; 10] {
+        [
+            "",
+            if self.view.wrap { "Unwrap" } else { "Wrap" },
+            "Quit",
+            if self.view.hex { "Text" } else { "Hex" },
+            "",
+            "",
+            "Search",
+            "",
+            "",
+            "Quit",
+        ]
+    }
+
+    fn bottom_bar(&self, ui: &mut egui::Ui, cell: Cell) -> Option<Action> {
+        let p = self.palette;
+        let mut action = None;
+        egui::Panel::bottom("keys")
+            .frame(egui::Frame::new().fill(p.bg))
+            .show(ui, |ui| {
+                let size = egui::vec2(ui.available_width(), cell.h);
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                chrome::draw_key_bar(ui.painter(), rect, cell, p, &self.key_labels());
+                if response.clicked()
+                    && let Some(pos) = response.interact_pointer_pos()
+                {
+                    let column = ((pos.x - rect.min.x) / cell.w).floor().max(0.0) as usize;
+                    action = match chrome::key_cell_at(cell.cols(rect.width()), column) {
+                        Some(1) => Some(Action::Wrap),
+                        Some(2 | 9) => Some(Action::Close),
+                        Some(3) => Some(Action::Hex),
+                        Some(6) => Some(Action::Search),
+                        _ => None,
+                    };
                 }
             });
+        action
     }
 
-    fn bottom_bar(&self, ui: &mut egui::Ui) {
-        let p = self.palette;
-        egui::Panel::bottom("help")
-            .frame(egui::Frame::new().fill(p.cursor).inner_margin(4.0))
-            .show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(HELP).color(p.muted)).truncate());
-            });
-    }
-
-    fn search_bar(&mut self, ui: &mut egui::Ui) {
-        if !self.view.search_open {
+    /// Run the search of the dialog and close it.
+    fn finish_search(&mut self, ok: bool) {
+        self.view.search_open = false;
+        if !ok {
             return;
         }
-        let p = self.palette;
-        let mut run = None;
-        let mut close = false;
-        egui::Panel::bottom("search")
-            .frame(egui::Frame::new().fill(p.cursor).inner_margin(4.0))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("Search:").color(p.accent));
-                    let edit = egui::TextEdit::singleline(&mut self.view.query)
-                        .id_salt("search-field")
-                        .desired_width(300.0);
-                    let response = ui.add(edit);
-                    if self.view.focus_search {
-                        response.request_focus();
-                        self.view.focus_search = false;
+        if self.view.search_text != self.view.query {
+            self.view.query = self.view.search_text.clone();
+            self.view.current = None;
+        }
+        self.search(true);
+    }
+
+    /// Handle the keys and the clicks of the search dialog and draw it.
+    fn search_dialog(&mut self, ctx: &egui::Context, area: egui::Rect, cell: Cell) {
+        let events = ctx.input(|i| i.events.clone());
+        let mut result = None;
+        let v = &mut self.view;
+        for event in events {
+            match event {
+                Event::Text(t) | Event::Paste(t) => {
+                    let t: String = t.chars().filter(|c| !c.is_control()).collect();
+                    if v.search_fresh {
+                        v.search_text.clear();
+                        v.search_fresh = false;
                     }
-                    if response.changed() {
-                        self.view.current = None;
-                    }
-                    if response.lost_focus() {
-                        let (enter, esc, shift) = ui.input(|i| {
-                            (
-                                i.key_pressed(Key::Enter),
-                                i.key_pressed(Key::Escape),
-                                i.modifiers.shift,
-                            )
-                        });
-                        if enter {
-                            run = Some(!shift);
-                        } else if esc {
-                            close = true;
+                    v.search_text.push_str(&t);
+                }
+                Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => match key {
+                    Key::Enter => result = Some(v.search_button == 0),
+                    Key::Escape => result = Some(false),
+                    Key::Backspace => {
+                        if v.search_fresh {
+                            v.search_text.clear();
+                            v.search_fresh = false;
+                        } else {
+                            v.search_text.pop();
                         }
                     }
-                    if !self.view.status.is_empty() {
-                        ui.label(RichText::new(&self.view.status).color(p.crit));
+                    Key::Tab if modifiers.shift => v.search_button = (v.search_button + 1) % 2,
+                    Key::Tab | Key::ArrowLeft | Key::ArrowRight => {
+                        v.search_button = (v.search_button + 1) % 2;
                     }
-                });
-            });
-        if let Some(forward) = run {
-            self.search(forward);
+                    _ => {}
+                },
+                _ => {}
+            }
         }
-        if close {
-            self.view.search_open = false;
-            self.view.status.clear();
+        let rect = chrome::dialog_rect(area, cell);
+        let click = ctx.input(|i| {
+            i.pointer
+                .primary_clicked()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(pos) = click {
+            let inner = rect.shrink2(egui::vec2(cell.w, cell.h));
+            let row = ((pos.y - inner.min.y) / cell.h).floor();
+            if row == 3.0 {
+                let column = ((pos.x - inner.min.x) / cell.w).floor();
+                for (i, (start, width)) in chrome::button_columns(cell.cols(inner.width()))
+                    .into_iter()
+                    .enumerate()
+                {
+                    if column >= start as f32 && column < (start + width) as f32 {
+                        result = Some(i == 0);
+                    }
+                }
+            }
         }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("search-dialog"),
+        ));
+        let view = SearchView {
+            text: &self.view.search_text,
+            fresh: self.view.search_fresh,
+            button: self.view.search_button,
+        };
+        chrome::draw_search_dialog(&painter, area, cell, self.palette, &view);
+        if let Some(ok) = result {
+            self.finish_search(ok);
+        }
+        ctx.request_repaint();
     }
 }
 
@@ -439,7 +559,19 @@ impl eframe::App for ViewerApp {
         while let Ok((generation, result)) = self.load_rx.try_recv() {
             self.handle_result(&ctx, generation, result);
         }
-        for action in self.actions(&ctx) {
+        if ctx.input(|i| {
+            i.events
+                .iter()
+                .any(|e| matches!(e, Event::Key { pressed: true, .. }))
+        }) {
+            self.view.status.clear();
+        }
+        let actions = if self.view.search_open {
+            Vec::new()
+        } else {
+            self.actions(&ctx)
+        };
+        for action in actions {
             self.apply(&ctx, action);
         }
         if self.quit {
@@ -448,12 +580,10 @@ impl eframe::App for ViewerApp {
             return;
         }
 
-        self.top_bar(ui);
-        self.bottom_bar(ui);
-        let is_text = matches!(&self.state, State::Ready(r)
-            if matches!(r.loaded.content, Content::Text(_)) && !self.view.hex);
-        if is_text {
-            self.search_bar(ui);
+        let cell = Cell::measure(&ctx);
+        self.top_bar(ui, cell);
+        if let Some(action) = self.bottom_bar(ui, cell) {
+            self.apply(&ctx, action);
         }
         let p = self.palette;
         if let State::Ready(r) = &self.state
@@ -463,29 +593,35 @@ impl eframe::App for ViewerApp {
         {
             views::exif_panel(ui, doc, p);
         }
-        egui::CentralPanel::default().show(ui, |ui| match &self.state {
-            State::Empty => {}
-            State::Loading { since } => {
-                let elapsed = since.elapsed();
-                if elapsed >= LOADING_DELAY {
-                    ui.label("Loading…");
-                } else {
-                    ctx.request_repaint_after(LOADING_DELAY - elapsed);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(p.bg))
+            .show(ui, |ui| match &self.state {
+                State::Empty => {}
+                State::Loading { since } => {
+                    let elapsed = since.elapsed();
+                    if elapsed >= LOADING_DELAY {
+                        ui.label("Loading…");
+                    } else {
+                        ctx.request_repaint_after(LOADING_DELAY - elapsed);
+                    }
                 }
-            }
-            State::Failed(e) => {
-                ui.label(RichText::new(e).color(p.crit));
-            }
-            State::Ready(r) => {
-                views::show(
-                    ui,
-                    r,
-                    &mut self.view,
-                    &mut self.scroller,
-                    p,
-                    self.generation,
-                );
-            }
-        });
+                State::Failed(e) => {
+                    ui.label(RichText::new(e).color(p.crit));
+                }
+                State::Ready(r) => {
+                    views::show(
+                        ui,
+                        r,
+                        &mut self.view,
+                        &mut self.scroller,
+                        p,
+                        self.generation,
+                    );
+                }
+            });
+        if self.view.search_open && self.is_text_view() {
+            let area = ctx.content_rect();
+            self.search_dialog(&ctx, area, cell);
+        }
     }
 }

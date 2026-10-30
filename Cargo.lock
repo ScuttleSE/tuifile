@@ -3588,6 +3588,7 @@ dependencies = [
  "chardetng",
  "eframe",
  "encoding_rs",
+ "fontdb",
  "image",
  "kamadak-exif",
  "resvg",

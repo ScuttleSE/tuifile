@@ -113,6 +113,12 @@ pub struct ViewerColors {
     pub dir: String,
     /// Errors.
     pub crit: String,
+    /// The border lines and the background of the top bar.
+    pub border: String,
+    /// Text of inactive elements.
+    pub dim: String,
+    /// Warnings.
+    pub warn: String,
 }
 
 impl ViewerColors {
@@ -128,6 +134,9 @@ impl ViewerColors {
             cursor: c(theme.cursor),
             dir: c(theme.dir),
             crit: c(theme.crit),
+            border: c(theme.border),
+            dim: c(theme.dim),
+            warn: c(theme.warn),
         }
     }
 }
@@ -135,6 +144,8 @@ impl ViewerColors {
 /// A message from tuifile to the viewer.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
+// The message has few values and goes through a socket. A box does not help.
+#[allow(clippy::large_enum_variant)]
 pub enum Message {
     /// Show a file or a directory. A new `show` stops the load of the
     /// previous file.
