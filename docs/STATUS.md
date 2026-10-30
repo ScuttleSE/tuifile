@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 8: the viewer, version 2 |
-| Latest handoff | `docs/handoff/0025-milestone-7-approved.md` |
+| Latest handoff | `docs/handoff/0026-step-8-1-markdown-structured.md` |
 
 ## Milestones
 
@@ -26,8 +26,8 @@ Read the section "Viewer" in `docs/PLAN.md` before each step.
 
 | Step | Content | State |
 |---|---|---|
-| 8.1 | `tuifile-view`: Markdown with `egui_commonmark`. Formatted JSON, TOML and YAML. Split `load.rs` into one module for each file type. Tests. | Next |
-| 8.2 | `tuifile-view`: PDF with `hayro`. `pdftoppm` when `hayro` cannot show a page. Keys for the next page and the previous page. | Not started |
+| 8.1 | `tuifile-view`: Markdown with `egui_commonmark`. Formatted JSON, TOML and YAML. Split `load.rs` into one module for each file type. Tests. | Complete |
+| 8.2 | `tuifile-view`: PDF with `hayro`. `pdftoppm` when `hayro` cannot show a page. Keys for the next page and the previous page. | Next |
 | 8.3 | `tuifile-view`: audio tags and cover art with `lofty`. Fonts with sample text and `ab_glyph`. | Not started |
 | 8.4 | `tuifile-view`: video thumbnails with `ffmpegthumbnailer`, metadata with `ffprobe`. A key plays the video with `mpv`. A message gives the name of a missing tool. | Not started |
 | 8.5 | `tuifile-core` and `tuifile-view`: previewers from the config. A pattern gives a command. The viewer shows the text or image output. A time limit stops the command. | Not started |
