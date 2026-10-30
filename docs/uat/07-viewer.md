@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 7: the viewer, version 1 |
 | Commit | `b252fc3` |
-| Result | Approved |
+| Result | Open |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -81,3 +81,4 @@ Give your opinion on these subjects. Write a note in the column "Note".
 | 3 | Test 3: the BMP image showed as hex. Each file larger than 8 KiB lost one byte. | Keep all bytes of the first read. | `45b9daa` | Complete |
 | 4 | Tests 13, 14 and 16: the clipboard keys did nothing in window mode. egui changed them to clipboard events. | Convert the clipboard events to keys. | `6393c68` | Complete |
 | 5 | Ctrl+V did nothing. egui sent a paste event only when the clipboard had text. | Disable the clipboard keys of egui. | `9fc5cea` | Complete |
+| 6 | The top bar, the bottom bar and the search of the viewer did not look like the TUI. | Use the font, the bars and the dialog layout of the TUI. | `85105fa` | Complete |
