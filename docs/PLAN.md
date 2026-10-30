@@ -719,13 +719,32 @@ The name pattern can have these placeholders:
 | `[D]` | The modification date, `YYYY-MM-DD`. |
 | `[[` / `]]` | The characters `[` and `]`. |
 
-When the extension is empty, the default name pattern removes the dot. The
-program applies the name pattern, then Search and Replace, then Case. Each
-change of a field updates the list immediately.
+The extension is the text after the last dot of the name. A dot at the
+start of the name does not start an extension, so `.bashrc` has no
+extension. Directories use the same rule as files. `[N2-5]` uses
+characters (Unicode scalar values). `[N3]` is one character and `[N3-]`
+goes to the end of the name. The program clips a range that is outside
+the name. A range that starts at 0 is an error. A `[` without `]` and an
+unknown placeholder are errors. The list shows the error message.
+
+When the extension is empty, the program removes a dot that is directly
+before `[E]` in the name pattern. This rule applies to the last dot of a
+literal text only. The default name pattern `[N].[E]` uses it. `[D]` is
+empty when the modification time is not known.
+
+The program applies the name pattern, then Search and Replace, then Case.
+Plain Search replaces each match with Replace. An empty Search does
+nothing. Case "first letter upper" changes the first character of the
+whole name to upper case and all other characters to lower case. The
+counter of the first entry is the start value. The counter of each next
+entry adds the step. Each change of a field updates the list
+immediately.
 
 The list shows a new name in the Crit color in these cases:
 
-- The name is empty, is `.` or `..`, or has `/` or a null character.
+- The name is empty, is `.` or `..`, has `/` or a null character, or is
+  longer than 255 bytes.
+- The old name is not UTF-8. The name pattern cannot use it.
 - Two entries get the same new name.
 - The new name is the name of an entry that the dialog does not
   rename.
@@ -743,8 +762,11 @@ The rename is a job in the job queue. These rules apply:
   that entry first. A cycle of names uses a temporary name
   `.tuifile-<random>.rename` in the same directory.
 - An error shows the error dialog: retry, skip, skip all or stop.
-- After a stop or an error, the job gives each temporary name its old
-  name again.
+- After a stop or a fatal error, the job gives each temporary name its
+  old name again. When a completed rename of the same cycle occupies
+  that name, the job undoes that rename first.
+- A pair that waits for a skipped pair fails with an error, because the
+  old name is not free. The job does not replace it.
 - The job calls `fsync` on the directory one time, at the end.
 
 ## Directory compare

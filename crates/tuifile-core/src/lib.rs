@@ -11,6 +11,7 @@ pub mod find;
 pub mod ipc;
 pub mod location;
 pub mod ops;
+pub mod rename;
 pub mod sort;
 pub mod theme;
 pub mod vfs;

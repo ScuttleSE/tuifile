@@ -3979,6 +3979,7 @@ dependencies = [
  "globset",
  "lzma-rust2 0.24.0",
  "nucleo-matcher",
+ "regex",
  "rustix 1.1.6",
  "ruzstd",
  "serde",
