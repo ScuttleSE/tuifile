@@ -251,7 +251,10 @@ fn draw_find(frame: &mut Frame, screen: Rect, w: &FindWindow, t: &Theme) {
     let left_width = width.saturating_sub(right.width());
     let left = format!(" Filter: {}", w.filter());
     let spans = vec![
-        Span::styled(fit_left(&format!("{left}█"), left_width), base.fg(t.fg)),
+        Span::styled(
+            fit(&fit_left(&format!("{left}█"), left_width), left_width),
+            base.fg(t.fg),
+        ),
         Span::styled(right, base.fg(color)),
     ];
     frame.render_widget(Paragraph::new(Line::from(spans)).style(base), a.filter);
