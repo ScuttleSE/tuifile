@@ -15,7 +15,7 @@ fn main() -> ExitCode {
         Some("demo-dir") => demo::run(&args[1..]),
         _ => {
             eprintln!("usage: cargo xtask doclint [--comments] [FILE...]");
-            eprintln!("       cargo xtask demo-dir <path> [--force] [--many N]");
+            eprintln!("       cargo xtask demo-dir <path> [--force] [--many N] [--big MIB]");
             ExitCode::FAILURE
         }
     }

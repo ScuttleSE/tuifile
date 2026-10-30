@@ -18,11 +18,15 @@ const PNG: &[u8] = &[
     0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
 ];
 
+/// The default size of `ops/big.bin` in MiB.
+const DEFAULT_BIG_MIB: usize = 1024;
+
 /// Run the command with the arguments after `demo-dir`.
 pub fn run(args: &[String]) -> ExitCode {
     let mut path = None;
     let mut force = false;
     let mut many = DEFAULT_MANY;
+    let mut big_mib = DEFAULT_BIG_MIB;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.as_str() {
@@ -31,14 +35,18 @@ pub fn run(args: &[String]) -> ExitCode {
                 Some(n) => many = n,
                 None => return fail("--many needs a number"),
             },
+            "--big" => match it.next().and_then(|n| n.parse().ok()) {
+                Some(n) => big_mib = n,
+                None => return fail("--big needs a number of MiB"),
+            },
             _ if path.is_none() => path = Some(PathBuf::from(a)),
             _ => return fail("too many arguments"),
         }
     }
     let Some(path) = path else {
-        return fail("usage: cargo xtask demo-dir <path> [--force] [--many N]");
+        return fail("usage: cargo xtask demo-dir <path> [--force] [--many N] [--big MIB]");
     };
-    match generate(&path, force, many) {
+    match generate(&path, force, many, big_mib) {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => fail(&e.to_string()),
     }
@@ -58,7 +66,7 @@ fn err(msg: String) -> std::io::Error {
 }
 
 /// Make the demo directory at `root`.
-pub fn generate(root: &Path, force: bool, many: usize) -> std::io::Result<()> {
+pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::io::Result<()> {
     if root.exists() && !is_empty(root)? {
         if !force {
             return Err(err(format!(
@@ -188,6 +196,42 @@ pub fn generate(root: &Path, force: bool, many: usize) -> std::io::Result<()> {
         File::create(many_dir.join(format!("f{i:07}")))?;
     }
 
+    // Test data for the file operations of milestone 2.
+    for i in 0..3000 {
+        put(
+            &format!("ops/tree/dir{:02}/file{i:04}.txt", i % 30),
+            format!("file {i}\n").as_bytes(),
+            1,
+        )?;
+    }
+    for name in ["a.txt", "b.txt", "c.txt"] {
+        put(&format!("ops/conflict/src/{name}"), b"new content\n", 0)?;
+    }
+    for name in ["a.txt", "b.txt"] {
+        put(&format!("ops/conflict/dst/{name}"), b"old\n", 3)?;
+    }
+    for name in [
+        "photo.JPG",
+        "photo.png",
+        "notes.txt",
+        "notes.md",
+        "data.csv",
+        "run.sh",
+    ] {
+        put(&format!("ops/patterns/{name}"), b"p\n", 2)?;
+    }
+    put("ops/patterns/dir.txt/inner", b"d\n", 2)?;
+    put("ops/errors/good1.txt", b"good\n", 1)?;
+    put("ops/errors/good2.txt", b"good\n", 1)?;
+    let bad = put("ops/errors/unreadable.txt", b"bad\n", 1)?;
+    fs::set_permissions(&bad, fs::Permissions::from_mode(0o000))?;
+    let big = root.join("ops/big.bin");
+    let mut f = File::create(&big)?;
+    let block: Vec<u8> = (0..1024 * 1024).map(|i| (i % 251) as u8).collect();
+    for _ in 0..big_mib {
+        f.write_all(&block)?;
+    }
+
     let secret = put("noaccess/secret.txt", b"no\n", 1)?;
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o000))?;
     put("noaccess-dir/inner.txt", b"no\n", 1)?;
@@ -196,7 +240,8 @@ pub fn generate(root: &Path, force: bool, many: usize) -> std::io::Result<()> {
     println!("Demo directory: {}", root.display());
     println!("Files in many/: {many}");
     println!("Fifo: {}", if fifo { "yes" } else { "skipped" });
-    println!("No access: noaccess/secret.txt, noaccess-dir/");
+    println!("No access: noaccess/secret.txt, noaccess-dir/, ops/errors/unreadable.txt");
+    println!("Size of ops/big.bin: {big_mib} MiB");
     Ok(())
 }
 
@@ -222,7 +267,11 @@ mod tests {
     fn makes_entries() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path().join("demo");
-        generate(&root, false, 10).unwrap();
+        generate(&root, false, 10, 1).unwrap();
+        assert_eq!(
+            fs::metadata(root.join("ops/big.bin")).unwrap().len(),
+            1 << 20
+        );
         assert!(root.join(MARKER).is_file());
         assert_eq!(fs::read_dir(root.join("many")).unwrap().count(), 10);
         assert_eq!(
@@ -237,13 +286,13 @@ mod tests {
         assert!(fs::metadata(root.join("loop-a")).is_err());
         let m = fs::metadata(root.join("src/run.sh")).unwrap();
         assert_eq!(m.permissions().mode() & 0o777, 0o755);
-        assert!(generate(&root, false, 10).is_err());
-        generate(&root, true, 5).unwrap();
+        assert!(generate(&root, false, 10, 1).is_err());
+        generate(&root, true, 5, 1).unwrap();
         assert_eq!(fs::read_dir(root.join("many")).unwrap().count(), 5);
         let other = t.path().join("other");
         fs::create_dir(&other).unwrap();
         fs::write(other.join("x"), "x").unwrap();
-        assert!(generate(&other, true, 1).is_err());
+        assert!(generate(&other, true, 1, 1).is_err());
         reset_modes(&root);
     }
 }
