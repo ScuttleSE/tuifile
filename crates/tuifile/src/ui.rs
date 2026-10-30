@@ -28,6 +28,31 @@ const EXT_WIDTH: usize = 5;
 const SIZE_WIDTH: usize = 6;
 const DATE_WIDTH: usize = 16;
 
+/// The smallest terminal width that the layout supports.
+pub const MIN_WIDTH: u16 = 40;
+/// The smallest terminal height that the layout supports.
+pub const MIN_HEIGHT: u16 = 8;
+const TOO_SMALL: &str = "Terminal too small";
+
+/// Show only a message. Center it when it fits, else use the top left.
+fn draw_too_small(frame: &mut Frame, area: Rect, t: &Theme) {
+    let len = TOO_SMALL.width() as u16;
+    let rect = if area.width >= len && area.height > 0 {
+        Rect::new(
+            area.x + (area.width - len) / 2,
+            area.y + area.height / 2,
+            len,
+            1,
+        )
+    } else {
+        Rect::new(area.x, area.y, area.width, area.height.min(1))
+    };
+    frame.render_widget(
+        Paragraph::new(TOO_SMALL).style(base_style(t).fg(t.warn)),
+        rect,
+    );
+}
+
 /// The number of rows that a panel can show in a terminal of `height` lines.
 pub fn list_rows(height: u16) -> usize {
     usize::from(height.saturating_sub(RESERVED_LINES + BORDER_LINES + HEADER_LINES)).max(1)
@@ -39,6 +64,10 @@ pub fn draw(frame: &mut Frame, app: &App) {
     let area = frame.area();
     if let Some(bg) = t.bg {
         frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
+    }
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
+        draw_too_small(frame, area, t);
+        return;
     }
     let [panels, status, keys] = Layout::vertical([
         Constraint::Min(0),
@@ -514,6 +543,7 @@ fn fit_left(s: &str, width: usize) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
 
@@ -554,5 +584,102 @@ mod tests {
     fn rows_for_height() {
         assert_eq!(list_rows(24), 19);
         assert_eq!(list_rows(2), 1);
+    }
+
+    use ratatui::{Terminal, backend::TestBackend};
+    use std::ffi::OsStr;
+
+    fn app_with_entries() -> App {
+        let (mut app, _rx) = App::new("/tmp".into());
+        for id in 0..2 {
+            let tab = app.panels[id].tab_mut();
+            let g = tab.begin_load(false);
+            let batch: Vec<Entry> = (0..100)
+                .map(|i| {
+                    Entry::new(
+                        Box::<OsStr>::from(OsStr::new(&format!("file{i:03}.txt"))),
+                        if i % 10 == 0 {
+                            EntryKind::Dir
+                        } else {
+                            EntryKind::File
+                        },
+                        i * 1000,
+                        1_700_000_000,
+                        0,
+                        0o644,
+                    )
+                })
+                .collect();
+            tab.apply_batch(g, batch, false);
+            tab.finish_load(g);
+            tab.move_cursor(50);
+        }
+        app
+    }
+
+    fn screen(term: &Terminal<TestBackend>) -> String {
+        term.backend().to_string()
+    }
+
+    #[test]
+    fn no_panic_at_any_size() {
+        let mut app = app_with_entries();
+        let mut sizes: Vec<(u16, u16)> = Vec::new();
+        // All small sizes, then a coarser grid. A full grid is slow in a debug build.
+        for w in 0..=130 {
+            for h in 0..=40 {
+                if (w <= 60 && h <= 20) || (w % 3 == 0 && h % 3 == 0) {
+                    sizes.push((w, h));
+                }
+            }
+        }
+        sizes.extend([(300, 100), (500, 3), (3, 500), (200, 60), (1000, 1)]);
+        for (w, h) in sizes {
+            app.set_terminal_height(h);
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, &app)).unwrap();
+            for id in 0..2 {
+                let tab = app.panels[id].tab();
+                let rows = app.list_rows;
+                assert!(rows >= 1);
+                assert!(tab.cursor() >= tab.scroll(), "{w}x{h}");
+                assert!(tab.cursor() < tab.scroll() + rows, "{w}x{h}");
+                assert!(tab.scroll() + rows <= tab.row_count().max(rows), "{w}x{h}");
+            }
+        }
+    }
+
+    #[test]
+    fn small_terminal_shows_only_the_message() {
+        let app = app_with_entries();
+        let mut term = Terminal::new(TestBackend::new(39, 20)).unwrap();
+        term.draw(|f| draw(f, &app)).unwrap();
+        let s = screen(&term);
+        assert!(s.contains("Terminal too small"), "{s}");
+        assert!(!s.contains("file"), "{s}");
+        let mut term = Terminal::new(TestBackend::new(60, 7)).unwrap();
+        term.draw(|f| draw(f, &app)).unwrap();
+        assert!(screen(&term).contains("Terminal too small"));
+        let mut term = Terminal::new(TestBackend::new(10, 3)).unwrap();
+        term.draw(|f| draw(f, &app)).unwrap();
+        assert!(screen(&term).contains("Terminal t"));
+        let mut term = Terminal::new(TestBackend::new(40, 8)).unwrap();
+        term.draw(|f| draw(f, &app)).unwrap();
+        assert!(!screen(&term).contains("Terminal too small"));
+    }
+
+    #[test]
+    fn paging_with_few_rows() {
+        let mut app = app_with_entries();
+        app.set_terminal_height(0);
+        for a in [
+            crate::action::Action::PageDown,
+            crate::action::Action::PageUp,
+            crate::action::Action::CursorEnd,
+            crate::action::Action::CursorHome,
+        ] {
+            app.handle_action(a);
+        }
+        assert_eq!(app.panels[0].tab().cursor(), 0);
     }
 }
