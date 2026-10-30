@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 6: archives in the VFS |
-| Latest handoff | `docs/handoff/0020-milestone-5-complete.md` |
+| Latest handoff | `docs/handoff/0021-milestone-6-uat-06.md` |
 
 ## Milestones
 
@@ -30,7 +30,7 @@ Read the sections "Archives" and "Integrity of files" in
 | 6.3 | `tuifile`: F5 copies from an archive to a local directory. The extract job uses a staging directory and the copy engine. | Complete |
 | 6.4 | `tuifile-core`: read access to rar, iso, cpio, cab, deb, rpm and others with `7z` or `bsdtar`. A message gives the name of a missing tool. | Complete |
 | 6.5 | `tuifile`: Alt+F5 packs the marked entries into a new archive. The pack job writes a temporary file, calls `fsync` and renames it. | Complete |
-| UAT 06 | The user tests the look and feel of milestone 6. | Not started |
+| UAT 06 | The user tests the look and feel of milestone 6. `docs/uat/06-archives.md`. | Next |
 
 ## Steps of milestone 5
 
@@ -108,3 +108,4 @@ to 2.6.
 | 03 | 3 | Approved |
 | 04 | 4 | Approved |
 | 05 | 5 | Approved |
+| 06 | 6 | Open |
