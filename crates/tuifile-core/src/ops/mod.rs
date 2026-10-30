@@ -1,5 +1,5 @@
-//! File operations on the local file system: copy, move, delete, extract
-//! and pack.
+//! File operations: copy, move, delete, extract, pack and the transfer
+//! to a writable VFS.
 //!
 //! The functions in this module block. Run them in a blocking task. They
 //! obey the rules in "Integrity of files" in `docs/PLAN.md`.
@@ -13,6 +13,7 @@ mod plan;
 mod remove;
 mod run;
 mod trash;
+mod upload;
 
 use std::fmt;
 use std::io;
@@ -33,6 +34,7 @@ pub use run::{
     ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space, run_transfer,
 };
 pub use trash::move_to_trash;
+pub use upload::{run_download, run_upload, run_vfs_delete};
 
 /// A stop signal for a job. Clones share the same signal.
 #[derive(Debug, Clone, Default)]

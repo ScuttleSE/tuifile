@@ -77,11 +77,38 @@ pub enum Purpose {
         /// The entries.
         sources: Vec<PathBuf>,
     },
-    /// Copy entries from an archive. The input line has the target
-    /// directory.
+    /// Copy entries from an archive, or copy or move entries from a
+    /// server. The input line has the local target directory.
     Extract {
+        /// Copy or move. Only a writable VFS can move.
+        mode: Mode,
         /// The entries.
         sources: Vec<tuifile_core::Location>,
+    },
+    /// Copy or move entries into a writable VFS, for example a server.
+    /// The input line has the target directory in that VFS.
+    Upload {
+        /// Copy or move.
+        mode: Mode,
+        /// The entries.
+        sources: Vec<tuifile_core::Location>,
+        /// The target directory. The input line changes the path.
+        dest: tuifile_core::Location,
+    },
+    /// Delete entries permanently in a writable VFS.
+    VfsDelete {
+        /// The entries.
+        targets: Vec<tuifile_core::Location>,
+    },
+    /// Make a directory in a writable VFS. The input line has the name.
+    VfsMakeDir {
+        /// The parent directory.
+        dir: tuifile_core::Location,
+    },
+    /// Rename an entry in a writable VFS. The input line has the new name.
+    VfsRename {
+        /// The entry.
+        from: tuifile_core::Location,
     },
     /// Pack entries into a new archive. The input line has the path of
     /// the archive.

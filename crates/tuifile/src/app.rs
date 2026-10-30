@@ -26,7 +26,7 @@ use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsE
 mod connect;
 
 pub use connect::{AppPrompter, Prompt, Session, connect_session};
-use connect::{RemoteState, ViewKey, remote_key, tab_local_dir, write_refusal};
+use connect::{RemoteState, ViewKey, remote_key, tab_local_dir};
 
 use crate::{
     action::{Action, FilterAction},
@@ -2465,15 +2465,31 @@ impl App {
         }
     }
 
-    /// Return true when the active panel shows a local directory.
-    /// Otherwise show an error: an archive is read-only.
+    /// Return true when the active panel shows a local directory or a
+    /// writable VFS. Otherwise show an error: an archive is read-only.
     fn active_writable(&mut self) -> bool {
         let location = self.panels[self.active].tab().location();
-        let local = location.is_local();
-        if !local {
-            self.status_message = Some((write_refusal(location).into(), Severity::Error));
+        let writable = location.is_local() || location.vfs.is_writable();
+        if !writable {
+            self.status_message = Some((READ_ONLY.into(), Severity::Error));
         }
-        local
+        writable
+    }
+
+    /// The locations of the marked entries, or of the cursor entry.
+    fn target_locations(&self) -> Vec<Location> {
+        let tab = self.panels[self.active].tab();
+        if tab.location().is_local() {
+            return self
+                .target_paths()
+                .into_iter()
+                .map(Location::local)
+                .collect();
+        }
+        tab.target_entries()
+            .iter()
+            .map(|e| tab.location().join(e.name()))
+            .collect()
     }
 
     fn open_transfer(&mut self, mode: Mode) {
@@ -2483,33 +2499,55 @@ impl App {
         if mode == Mode::Move && !self.active_writable() {
             return;
         }
-        let other = self.panels[1 - self.active].tab().location();
-        if !other.is_local() {
-            self.status_message = Some((write_refusal(other).into(), Severity::Error));
+        let other = self.panels[1 - self.active].tab().location().clone();
+        if !other.is_local() && !other.vfs.is_writable() {
+            self.status_message = Some((READ_ONLY.into(), Severity::Error));
             return;
         }
-        let tab = self.panels[self.active].tab();
-        if !tab.location().is_local() {
-            let sources: Vec<Location> = tab
-                .target_entries()
-                .iter()
-                .map(|e| tab.location().join(e.name()))
-                .collect();
+        let (title, verb) = match mode {
+            Mode::Copy => ("Copy", "Copy"),
+            Mode::Move => ("Move", "Move"),
+        };
+        if !other.is_local() {
+            let sources = self.target_locations();
             let paths: Vec<PathBuf> = sources.iter().map(|l| l.path.clone()).collect();
             if sources.is_empty() {
                 return;
             }
-            let dest = self.panels[1 - self.active].tab().location().path.clone();
+            let d = Dialog::input(
+                title,
+                format!(
+                    "{verb} {} to this directory on the server:",
+                    Self::describe(&paths)
+                ),
+                other.path.to_string_lossy().into_owned(),
+                Purpose::Upload {
+                    mode,
+                    sources,
+                    dest: other,
+                },
+            );
+            self.open_dialog(d);
+            return;
+        }
+        let tab = self.panels[self.active].tab();
+        if !tab.location().is_local() {
+            let sources = self.target_locations();
+            let paths: Vec<PathBuf> = sources.iter().map(|l| l.path.clone()).collect();
+            if sources.is_empty() {
+                return;
+            }
             let source = if remote_key(tab.location()).is_some() {
                 "the server"
             } else {
                 "the archive"
             };
+            let title = if mode == Mode::Copy { "Extract" } else { title };
             let d = Dialog::input(
-                "Extract",
-                format!("Copy {} from {source} to:", Self::describe(&paths)),
-                dest.to_string_lossy(),
-                Purpose::Extract { sources },
+                title,
+                format!("{verb} {} from {source} to:", Self::describe(&paths)),
+                other.path.to_string_lossy(),
+                Purpose::Extract { mode, sources },
             );
             self.open_dialog(d);
             return;
@@ -2518,11 +2556,7 @@ impl App {
         if sources.is_empty() {
             return;
         }
-        let (title, verb) = match mode {
-            Mode::Copy => ("Copy", "Copy"),
-            Mode::Move => ("Move", "Move"),
-        };
-        let dest = self.panels[1 - self.active].tab().location().path.clone();
+        let dest = other.path;
         let mut d = Dialog::input(
             title,
             format!("{verb} {} to:", Self::describe(&sources)),
@@ -2597,6 +2631,21 @@ impl App {
         let Some(e) = tab.cursor_entry() else {
             return;
         };
+        if !tab.location().is_local() {
+            let from = tab.location().join(e.name());
+            let name = e.name().to_string_lossy().into_owned();
+            let mut d = Dialog::input(
+                "Rename",
+                format!("New name for \"{name}\":"),
+                name,
+                Purpose::VfsRename { from },
+            );
+            if let Some(i) = &mut d.input {
+                i.cursor_before_extension();
+            }
+            self.open_dialog(d);
+            return;
+        }
         let from = tab.location().path.join(e.name());
         let name = from
             .file_name()
@@ -2622,7 +2671,17 @@ impl App {
         if !self.active_writable() {
             return;
         }
-        let dir = self.panels[self.active].tab().location().path.clone();
+        let location = self.panels[self.active].tab().location().clone();
+        if !location.is_local() {
+            self.open_dialog(Dialog::input(
+                "Make directory",
+                "Name of the new directory:",
+                "",
+                Purpose::VfsMakeDir { dir: location },
+            ));
+            return;
+        }
+        let dir = location.path;
         self.open_dialog(Dialog::input(
             "Make directory",
             "Name of the new directory:",
@@ -2633,6 +2692,25 @@ impl App {
 
     fn open_remove(&mut self, permanent: bool) {
         if !self.active_writable() {
+            return;
+        }
+        if !self.panels[self.active].tab().location().is_local() {
+            let targets = self.target_locations();
+            if targets.is_empty() {
+                return;
+            }
+            let paths: Vec<PathBuf> = targets.iter().map(|l| l.path.clone()).collect();
+            let what = Self::describe(&paths);
+            self.open_dialog(Dialog::confirm(
+                "Delete",
+                vec![
+                    format!("Delete {what} permanently?"),
+                    "A remote directory has no trash. You cannot restore the entries.".to_string(),
+                ],
+                &DELETE_BUTTONS,
+                Tone::Danger,
+                Purpose::VfsDelete { targets },
+            ));
             return;
         }
         let paths = self.target_paths();
@@ -2758,13 +2836,61 @@ impl App {
                 };
                 (spec, None)
             }
-            (Purpose::Extract { sources }, Some(0)) => {
+            (Purpose::Extract { mode, sources }, Some(0)) => {
                 let text = text.trim();
                 if text.is_empty() {
                     return;
                 }
                 let dest = active_dir.join(expand_home(text));
-                (JobSpec::Extract { sources, dest }, None)
+                let spec = JobSpec::Extract {
+                    mode,
+                    sources,
+                    dest,
+                };
+                (spec, None)
+            }
+            (
+                Purpose::Upload {
+                    mode,
+                    sources,
+                    dest,
+                },
+                Some(0),
+            ) => {
+                let text = text.trim();
+                if text.is_empty() {
+                    return;
+                }
+                // The path is a path on the server. It is relative to the
+                // directory of the target panel.
+                let path = dest.path.join(text);
+                let dest = Location::new(dest.vfs, path);
+                let spec = JobSpec::Upload {
+                    mode,
+                    sources,
+                    dest,
+                };
+                (spec, None)
+            }
+            (Purpose::VfsDelete { targets }, Some(1)) => (JobSpec::VfsDelete { targets }, None),
+            (Purpose::VfsMakeDir { dir }, Some(0)) => {
+                if !self.valid_name(text) {
+                    return;
+                }
+                let spec = JobSpec::VfsMakeDir {
+                    path: dir.join(text),
+                };
+                (spec, Some(OsString::from(text)))
+            }
+            (Purpose::VfsRename { from }, Some(0)) => {
+                if !self.valid_name(text) {
+                    return;
+                }
+                let to = from.path.with_file_name(text);
+                if to == from.path {
+                    return;
+                }
+                (JobSpec::VfsRename { from, to }, Some(OsString::from(text)))
             }
             (Purpose::Pack { sources }, Some(0)) => {
                 let text = text.trim();
@@ -3126,7 +3252,25 @@ impl App {
         } else {
             (Mode::Copy, "Copy")
         };
-        let dest = self.panels[self.active].tab().location().path.clone();
+        let location = self.panels[self.active].tab().location().clone();
+        if !location.is_local() {
+            let d = Dialog::input(
+                title,
+                format!(
+                    "{title} {} from the clipboard to this directory on the server:",
+                    Self::describe(&files.paths)
+                ),
+                location.path.to_string_lossy().into_owned(),
+                Purpose::Upload {
+                    mode,
+                    sources: files.paths.into_iter().map(Location::local).collect(),
+                    dest: location,
+                },
+            );
+            self.open_dialog(d);
+            return;
+        }
+        let dest = location.path;
         let mut d = Dialog::input(
             title,
             format!(

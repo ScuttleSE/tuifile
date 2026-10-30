@@ -83,6 +83,17 @@ pub trait Handler {
     fn error(&mut self, error: &OpError) -> ErrorChoice;
     /// Ask the user for a decision when the target `dst` exists.
     fn conflict(&mut self, src: &Path, dst: &Path) -> ConflictChoice;
+    /// Ask the user for a decision when the target `dst` exists. The
+    /// runner gives the metadata, because the paths can be on a server.
+    fn conflict_entries(
+        &mut self,
+        src: &Path,
+        _src_entry: &crate::entry::Entry,
+        dst: &Path,
+        _dst_entry: &crate::entry::Entry,
+    ) -> ConflictChoice {
+        self.conflict(src, dst)
+    }
 }
 
 /// The result of a job.

@@ -15,11 +15,13 @@ use std::{
 
 use tokio::sync::{mpsc, oneshot};
 use tuifile_core::Location;
+use tuifile_core::entry::{Entry, EntryKind};
 use tuifile_core::ops::{
     ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, PackFormat, Progress,
-    Report, move_to_trash, run_compare, run_delete, run_extract, run_multi_rename, run_pack,
-    run_transfer,
+    Report, move_to_trash, run_compare, run_delete, run_download, run_multi_rename, run_pack,
+    run_transfer, run_upload, run_vfs_delete,
 };
+use tuifile_core::vfs::VfsError;
 
 use crate::{app::AppEvent, panel::PanelId};
 
@@ -47,12 +49,42 @@ pub enum JobSpec {
         check_content: bool,
     },
     /// Copy entries from a VFS, for example an archive, into a local
-    /// directory.
+    /// directory. A move removes the sources after the copy.
     Extract {
+        /// Copy or move.
+        mode: Mode,
         /// The entries.
         sources: Vec<Location>,
         /// The target directory.
         dest: PathBuf,
+    },
+    /// Copy or move entries from a VFS into a directory of a writable
+    /// VFS, for example a server.
+    Upload {
+        /// Copy or move.
+        mode: Mode,
+        /// The entries.
+        sources: Vec<Location>,
+        /// The target directory.
+        dest: Location,
+    },
+    /// Delete entries permanently in a writable VFS.
+    VfsDelete {
+        /// The entries.
+        targets: Vec<Location>,
+    },
+    /// Make a directory in a writable VFS.
+    VfsMakeDir {
+        /// The new directory.
+        path: Location,
+    },
+    /// Rename an entry in a writable VFS. The rename does not replace
+    /// an entry.
+    VfsRename {
+        /// The entry.
+        from: Location,
+        /// The new path in the same VFS.
+        to: PathBuf,
     },
     /// Pack entries into a new archive.
     Pack {
@@ -115,7 +147,21 @@ impl JobSpec {
             JobSpec::Transfer {
                 mode: Mode::Move, ..
             } => "Move",
-            JobSpec::Extract { .. } => "Extract",
+            JobSpec::Extract {
+                mode: Mode::Copy, ..
+            } => "Extract",
+            JobSpec::Upload {
+                mode: Mode::Copy, ..
+            } => "Copy",
+            JobSpec::Extract {
+                mode: Mode::Move, ..
+            }
+            | JobSpec::Upload {
+                mode: Mode::Move, ..
+            } => "Move",
+            JobSpec::VfsDelete { .. } => "Delete",
+            JobSpec::VfsMakeDir { .. } => "Make directory",
+            JobSpec::VfsRename { .. } => "Rename",
             JobSpec::Pack { .. } => "Pack",
             JobSpec::Delete { .. } => "Delete",
             JobSpec::Trash { .. } => "Trash",
@@ -176,6 +222,18 @@ fn entry_info(p: &Path) -> String {
             }
         }
         Err(e) => e.to_string(),
+    }
+}
+
+/// The size and the modification time of an entry of a VFS as text.
+fn vfs_entry_info(e: &Entry) -> String {
+    let time = chrono::DateTime::<chrono::Local>::from(e.mtime())
+        .format("%Y-%m-%d %H:%M:%S")
+        .to_string();
+    if e.kind() == EntryKind::Dir {
+        format!("directory, {time}")
+    } else {
+        format!("{} bytes, {time}", crate::ui::group_thousands(e.size()))
     }
 }
 
@@ -273,6 +331,25 @@ impl Handler for ChannelHandler {
             _ => ConflictChoice::Stop,
         }
     }
+
+    fn conflict_entries(
+        &mut self,
+        src: &Path,
+        src_entry: &Entry,
+        dst: &Path,
+        dst_entry: &Entry,
+    ) -> ConflictChoice {
+        let q = Question::Conflict {
+            src: src.to_path_buf(),
+            dst: dst.to_path_buf(),
+            src_info: vfs_entry_info(src_entry),
+            dst_info: vfs_entry_info(dst_entry),
+        };
+        match self.ask(q) {
+            Some(Answer::Conflict(c)) => c,
+            _ => ConflictChoice::Stop,
+        }
+    }
 }
 
 /// Run `op` until it succeeds or the user skips or stops. For the jobs
@@ -305,6 +382,19 @@ fn single(
                 }
             },
         }
+    }
+}
+
+/// Make a closure that converts a VFS error to an `OpError`.
+fn vfs_op_error(op: &'static str, path: &Path) -> impl FnOnce(VfsError) -> OpError {
+    let path = path.to_path_buf();
+    move |e| match e {
+        VfsError::Exists(p) => OpError::Exists(p),
+        e => OpError::Io {
+            op,
+            path,
+            source: std::io::Error::other(e.to_string()),
+        },
     }
 }
 
@@ -389,10 +479,40 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             };
             run_transfer(sources, dest, opts, ctl, h)
         }
-        JobSpec::Extract { sources, dest } => {
+        JobSpec::Extract {
+            mode,
+            sources,
+            dest,
+        } => {
             // The job runs in a blocking task of the runtime.
             let rt = tokio::runtime::Handle::current();
-            run_extract(&rt, sources, dest, ctl, h)
+            run_download(&rt, sources, dest, *mode, ctl, h)
+        }
+        JobSpec::Upload {
+            mode,
+            sources,
+            dest,
+        } => {
+            let rt = tokio::runtime::Handle::current();
+            run_upload(&rt, sources, dest, *mode, ctl, h)
+        }
+        JobSpec::VfsDelete { targets } => {
+            let rt = tokio::runtime::Handle::current();
+            run_vfs_delete(&rt, targets, ctl, h)
+        }
+        JobSpec::VfsMakeDir { path } => {
+            let rt = tokio::runtime::Handle::current();
+            single(h, ctl, || {
+                rt.block_on(path.vfs.create_dir(&path.path))
+                    .map_err(vfs_op_error("make", &path.path))
+            })
+        }
+        JobSpec::VfsRename { from, to } => {
+            let rt = tokio::runtime::Handle::current();
+            single(h, ctl, || {
+                rt.block_on(from.vfs.rename(&from.path, to, false))
+                    .map_err(vfs_op_error("rename", &from.path))
+            })
         }
         JobSpec::Pack {
             sources,

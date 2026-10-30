@@ -44,7 +44,7 @@ struct Item {
     entry: Entry,
 }
 
-fn vfs_error(op: &'static str, path: &Path) -> impl FnOnce(VfsError) -> OpError {
+pub(super) fn vfs_error(op: &'static str, path: &Path) -> impl FnOnce(VfsError) -> OpError {
     let path = path.to_path_buf();
     move |e| OpError::Io {
         op,

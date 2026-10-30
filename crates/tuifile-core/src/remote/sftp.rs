@@ -986,8 +986,8 @@ impl SftpVfs {
             .await
     }
 
-    /// Replace the target without a moment where it does not exist
-    /// and keep the old data until the new name is in place.
+    /// Replace the target and keep the old data until the new name is
+    /// in place. For a short time the target name does not exist.
     async fn safe_overwrite(&self, from: &Path, to: &Path, f: &str, t: &str) -> VfsResult<()> {
         match self.inner.lstat(to).await {
             Err(VfsError::NotFound(_)) => return self.plain_rename(from, f, t).await,
@@ -1000,6 +1000,11 @@ impl SftpVfs {
         if let Err(e) = self.plain_rename(from, f, t).await {
             if let Err(back) = self.plain_rename(&old, &o, t).await {
                 tracing::warn!(old = %old.display(), error = %back, "cannot restore the old file");
+                // Tell the user where the old data is.
+                return Err(VfsError::Remote {
+                    path: to.to_path_buf(),
+                    message: format!("{e}; the old data is in {}", old.display()),
+                });
             }
             return Err(e);
         }

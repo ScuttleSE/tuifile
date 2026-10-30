@@ -161,6 +161,27 @@ impl Deleter<'_> {
     }
 }
 
+/// Remove the one entry `base/rel`. A directory must be empty. The
+/// function opens each directory of `rel` with `O_NOFOLLOW`, thus it
+/// does not remove an entry through a symbolic link in `rel`.
+pub(super) fn remove_rel(base: &Path, rel: &Path, dir: bool) -> Result<(), OpError> {
+    let path = base.join(rel);
+    let Some(name) = rel.file_name() else {
+        return Err(OpError::io("remove", &path)(Errno::INVAL));
+    };
+    let mut fd = rfs::openat(CWD, base, DIR_FLAGS & !OFlags::NOFOLLOW, FileMode::empty())
+        .map_err(OpError::io("remove", &path))?;
+    for part in rel.parent().into_iter().flat_map(Path::iter) {
+        fd = open_dir(&fd, part).map_err(OpError::io("remove", &path))?;
+    }
+    let flags = if dir {
+        AtFlags::REMOVEDIR
+    } else {
+        AtFlags::empty()
+    };
+    rfs::unlinkat(&fd, name, flags).map_err(OpError::io("remove", &path))
+}
+
 /// Delete `paths` permanently. The function does not follow symbolic links.
 ///
 /// A directory stays when the job cannot delete an entry in it.

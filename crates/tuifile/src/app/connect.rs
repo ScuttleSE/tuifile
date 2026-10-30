@@ -28,10 +28,6 @@ use crate::{
     panel::Tab,
 };
 
-/// The error for a write operation on a remote directory. Step 10.4
-/// removes it.
-pub(super) const REMOTE_WRITE: &str = "This operation is not available on a remote directory yet";
-
 /// The error for an FTP URL. Step 10.5 removes it.
 const FTP_MISSING: &str = "FTP is not available yet";
 
@@ -222,15 +218,6 @@ pub(super) fn remote_key(location: &Location) -> Option<String> {
     let anchor = location.local_anchor();
     let url = anchor.vfs.url()?;
     RemoteUrl::parse(&url).ok().map(|u| u.key())
-}
-
-/// The error text for a write operation in a location that is not local.
-pub(super) fn write_refusal(location: &Location) -> &'static str {
-    if remote_key(location).is_some() {
-        REMOTE_WRITE
-    } else {
-        super::READ_ONLY
-    }
 }
 
 /// The local directory of a tab. For a remote tab, it is the directory
@@ -647,6 +634,7 @@ mod tests {
     use super::super::{App, Input};
     use super::*;
     use crate::action::Action;
+    use tuifile_core::ops::Mode;
 
     #[derive(Debug)]
     struct Fake;
@@ -658,6 +646,9 @@ mod tests {
         }
         fn url(&self) -> Option<String> {
             Some("sftp://u@h".into())
+        }
+        fn is_writable(&self) -> bool {
+            true
         }
         fn read_dir(&self, _: &Path, _: usize) -> Receiver<VfsResult<Vec<Entry>>> {
             tokio::sync::mpsc::channel(1).1
@@ -710,11 +701,6 @@ mod tests {
         let remote = Location::new(Arc::new(Fake), "/srv");
         assert_eq!(remote_key(&remote).as_deref(), Some(KEY));
         assert_eq!(remote_key(&Location::local("/a")), None);
-        assert_eq!(write_refusal(&remote), REMOTE_WRITE);
-        assert_eq!(
-            write_refusal(&Location::local("/a")),
-            super::super::READ_ONLY
-        );
     }
 
     #[tokio::test]
@@ -999,33 +985,47 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_keys_on_a_remote_tab_give_messages() {
+    async fn write_keys_on_a_remote_tab_open_dialogs() {
         let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("f"), "x").expect("write");
         let (mut app, mut rx) = started(dir.path()).await;
         app.navigate(Some((Location::new(Arc::new(Fake), "/srv"), None)));
         pump(&mut app, &mut rx).await;
-        for code in [KeyCode::F(6), KeyCode::F(7), KeyCode::F(8)] {
-            app.handle_input(key(code));
-            assert!(app.dialogs.is_empty());
-            assert_eq!(
-                app.status_message.as_ref().map(|m| m.0.as_str()),
-                Some(REMOTE_WRITE)
-            );
-            app.status_message = None;
-        }
+        app.handle_input(key(KeyCode::F(7)));
+        assert!(matches!(
+            app.dialogs[0].purpose,
+            Purpose::VfsMakeDir { ref dir } if dir.path == Path::new("/srv")
+        ));
+        app.dialogs.clear();
         app.handle_input(key(KeyCode::F(4)));
         assert_eq!(
             app.status_message.as_ref().map(|m| m.0.as_str()),
             Some("Use F5 to download the file first")
         );
-        // F5 into a remote panel gives the message.
+        // F5 and F6 from the local panel into the remote panel upload.
         app.active = 1;
-        app.handle_input(key(KeyCode::F(5)));
-        assert!(app.dialogs.is_empty());
-        assert_eq!(
-            app.status_message.as_ref().map(|m| m.0.as_str()),
-            Some(REMOTE_WRITE)
-        );
+        let tab = app.panels[1].tab_mut();
+        let row = (0..3)
+            .find(|&i| matches!(tab.row(i), Some(crate::panel::Row::Entry(e)) if e.name() == "f"))
+            .expect("row of f");
+        tab.set_cursor(row);
+        for (code, mode) in [(KeyCode::F(5), Mode::Copy), (KeyCode::F(6), Mode::Move)] {
+            app.handle_input(key(code));
+            match &app.dialogs[0].purpose {
+                Purpose::Upload {
+                    mode: m,
+                    sources,
+                    dest,
+                } => {
+                    assert_eq!(*m, mode);
+                    assert_eq!(sources[0].path, dir.path().join("f"));
+                    assert!(sources[0].is_local());
+                    assert!(dest.is_remote());
+                }
+                other => panic!("{other:?}"),
+            }
+            app.dialogs.clear();
+        }
         app.active = 0;
         app.handle_action(Action::Find);
         assert_eq!(app.dialogs[0].title, "Find files");
