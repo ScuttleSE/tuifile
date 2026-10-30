@@ -5,6 +5,7 @@
 
 pub mod entry;
 pub mod location;
+pub mod ops;
 pub mod sort;
 pub mod vfs;
 

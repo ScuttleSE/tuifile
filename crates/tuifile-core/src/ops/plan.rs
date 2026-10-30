@@ -1,0 +1,224 @@
+//! The plan of a transfer: the list of entries to copy or move.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use super::{Control, OpError};
+
+/// The type of one item of a plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    /// A regular file.
+    File,
+    /// A symbolic link. The copy does not follow it.
+    Symlink,
+    /// The start of a directory. The entries of the directory follow.
+    Dir,
+    /// The end of a directory. All its entries are before this item.
+    DirEnd,
+    /// A special file, for example a device or a FIFO.
+    Special,
+    /// A directory that the scan cannot read.
+    Unreadable,
+}
+
+/// One step of a transfer.
+#[derive(Debug)]
+pub struct Item {
+    /// The source path.
+    pub src: PathBuf,
+    /// The target path.
+    pub dst: PathBuf,
+    /// The type of the item.
+    pub kind: ItemKind,
+    /// The size in bytes of a file. Other items have the size 0.
+    pub size: u64,
+    /// True for an entry that the user selected. False for an entry in a directory.
+    pub top: bool,
+    /// The error of an [`ItemKind::Unreadable`] item.
+    pub error: Option<io::Error>,
+}
+
+/// The list of items of a transfer, in the order of the copy.
+#[derive(Debug, Default)]
+pub struct Plan {
+    /// The items. A directory is a `Dir` item, its entries, then a `DirEnd` item.
+    pub items: Vec<Item>,
+    /// The sum of the sizes of the files.
+    pub bytes: u64,
+    /// The number of files, links and special files.
+    pub files: usize,
+}
+
+pub(super) fn is_inside(dst: &Path, src: &Path) -> bool {
+    match (fs::canonicalize(dst), fs::canonicalize(src)) {
+        (Ok(d), Ok(s)) => d.starts_with(s),
+        _ => dst.starts_with(src),
+    }
+}
+
+/// Make the plan to copy `sources` into the directory `dest_dir`.
+///
+/// The function does not follow symbolic links. It gives
+/// [`OpError::IntoItself`] when `dest_dir` is in a source directory and
+/// [`OpError::SameFile`] when a target is equal to its source.
+pub fn scan(sources: &[PathBuf], dest_dir: &Path, ctl: &Control) -> Result<Plan, OpError> {
+    let mut plan = Plan::default();
+    for src in sources {
+        let Some(name) = src.file_name() else {
+            return Err(OpError::SameFile(src.clone()));
+        };
+        let dst = dest_dir.join(name);
+        let meta = fs::symlink_metadata(src).map_err(OpError::io("read", src))?;
+        if meta.is_dir() && is_inside(dest_dir, src) {
+            return Err(OpError::IntoItself {
+                src: src.clone(),
+                dst: dest_dir.to_path_buf(),
+            });
+        }
+        if let Ok(target) = fs::symlink_metadata(&dst)
+            && (target.dev(), target.ino()) == (meta.dev(), meta.ino())
+        {
+            return Err(OpError::SameFile(src.clone()));
+        }
+        let start = plan.items.len();
+        add(&mut plan, src.clone(), dst, &meta, ctl)?;
+        plan.items[start].top = true;
+        if meta.is_dir()
+            && let Some(end) = plan.items.last_mut()
+        {
+            end.top = true;
+        }
+    }
+    Ok(plan)
+}
+
+/// Add one entry and, for a directory, all entries in it.
+fn add(
+    plan: &mut Plan,
+    src: PathBuf,
+    dst: PathBuf,
+    meta: &fs::Metadata,
+    ctl: &Control,
+) -> Result<(), OpError> {
+    if ctl.is_stopped() {
+        return Err(OpError::Stopped);
+    }
+    let ft = meta.file_type();
+    let item = |kind, size, src, dst| Item {
+        src,
+        dst,
+        kind,
+        size,
+        top: false,
+        error: None,
+    };
+    if ft.is_dir() {
+        plan.items
+            .push(item(ItemKind::Dir, 0, src.clone(), dst.clone()));
+        scan_dir_into(plan, &src, &dst, ctl)?;
+        plan.items.push(item(ItemKind::DirEnd, 0, src, dst));
+        return Ok(());
+    }
+    let (kind, size) = if ft.is_file() {
+        (ItemKind::File, meta.len())
+    } else if ft.is_symlink() {
+        (ItemKind::Symlink, 0)
+    } else {
+        (ItemKind::Special, 0)
+    };
+    plan.files += 1;
+    plan.bytes += size;
+    plan.items.push(item(kind, size, src, dst));
+    Ok(())
+}
+
+/// Add the entries of the directory `src`. When the directory cannot be
+/// read, add one [`ItemKind::Unreadable`] item.
+pub(super) fn scan_dir_into(
+    plan: &mut Plan,
+    src: &Path,
+    dst: &Path,
+    ctl: &Control,
+) -> Result<(), OpError> {
+    let read = fs::read_dir(src).and_then(|it| {
+        let mut names = Vec::new();
+        for e in it {
+            names.push(e?.file_name());
+        }
+        Ok(names)
+    });
+    let mut names = match read {
+        Ok(n) => n,
+        Err(e) => {
+            plan.items.push(Item {
+                src: src.to_path_buf(),
+                dst: dst.to_path_buf(),
+                kind: ItemKind::Unreadable,
+                size: 0,
+                top: false,
+                error: Some(e),
+            });
+            return Ok(());
+        }
+    };
+    names.sort();
+    for name in names {
+        let s = src.join(&name);
+        let meta = match fs::symlink_metadata(&s) {
+            Ok(m) => m,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(OpError::io("read", &s)(e)),
+        };
+        add(plan, s, dst.join(&name), &meta, ctl)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plan_order_and_totals() {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("s");
+        fs::create_dir_all(s.join("sub")).unwrap();
+        fs::write(s.join("a"), b"12345").unwrap();
+        fs::write(s.join("sub/b"), b"12").unwrap();
+        std::os::unix::fs::symlink("/", s.join("link")).unwrap();
+        let t = d.path().join("t");
+        fs::create_dir(&t).unwrap();
+        let plan = scan(std::slice::from_ref(&s), &t, &Control::new()).unwrap();
+        let kinds: Vec<_> = plan.items.iter().map(|i| i.kind).collect();
+        use ItemKind::*;
+        assert_eq!(kinds, [Dir, File, Symlink, Dir, File, DirEnd, DirEnd]);
+        assert_eq!(plan.bytes, 7);
+        assert_eq!(plan.files, 3);
+        assert_eq!(plan.items[1].dst, t.join("s/a"));
+        assert!(plan.items[0].top && plan.items[6].top && !plan.items[5].top);
+    }
+
+    #[test]
+    fn into_itself_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("s");
+        fs::create_dir_all(s.join("inner")).unwrap();
+        let r = scan(std::slice::from_ref(&s), &s.join("inner"), &Control::new());
+        assert!(matches!(r, Err(OpError::IntoItself { .. })), "{r:?}");
+        let r = scan(std::slice::from_ref(&s), &s, &Control::new());
+        assert!(matches!(r, Err(OpError::IntoItself { .. })), "{r:?}");
+    }
+
+    #[test]
+    fn same_file_is_refused() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("f");
+        fs::write(&f, b"x").unwrap();
+        let r = scan(std::slice::from_ref(&f), d.path(), &Control::new());
+        assert!(matches!(r, Err(OpError::SameFile(_))), "{r:?}");
+    }
+}

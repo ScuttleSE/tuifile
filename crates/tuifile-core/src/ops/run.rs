@@ -1,0 +1,575 @@
+//! The runner of a transfer: a copy or a move of many entries.
+
+use std::fs;
+use std::io;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
+
+use rustix::fs::{CWD, RenameFlags};
+use rustix::io::Errno;
+
+use super::copy::{copy_file, copy_symlink, finish_dir, sync_dir};
+use super::plan::{ItemKind, Plan, scan, scan_dir_into};
+use super::{Control, OpError};
+
+/// The type of a transfer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// Copy the sources. The sources do not change.
+    Copy,
+    /// Move the sources. Remove each source only after its copy is complete.
+    Move,
+}
+
+/// The options of a transfer.
+#[derive(Debug, Clone, Copy)]
+pub struct Options {
+    /// Copy or move.
+    pub mode: Mode,
+    /// Compare the BLAKE3 hashes of the source and the target of each file.
+    pub check_content: bool,
+}
+
+/// The decision of the user after an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ErrorChoice {
+    /// Do the operation again.
+    Retry,
+    /// Do not do this operation. Continue with the next item.
+    Skip,
+    /// Skip this item and all items with an error after it.
+    SkipAll,
+    /// Stop the job.
+    Stop,
+}
+
+/// The decision of the user when a target exists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConflictChoice {
+    /// Replace the target.
+    Overwrite,
+    /// Replace this target and all other targets that exist.
+    OverwriteAll,
+    /// Keep the target. Do not copy this item.
+    Skip,
+    /// Keep this target and all other targets that exist.
+    SkipAll,
+    /// Stop the job.
+    Stop,
+}
+
+/// The progress of a transfer.
+#[derive(Debug, Clone, Default)]
+pub struct Progress {
+    /// The number of bytes that are copied.
+    pub bytes_done: u64,
+    /// The number of bytes to copy.
+    pub bytes_total: u64,
+    /// The number of files that are complete.
+    pub files_done: usize,
+    /// The number of files to copy.
+    pub files_total: usize,
+    /// The source of the current item.
+    pub current: PathBuf,
+}
+
+/// The interface between the runner and the user.
+///
+/// `error` and `conflict` can block until the user makes a decision.
+pub trait Handler {
+    /// Receive new progress data.
+    fn progress(&mut self, progress: &Progress);
+    /// Ask the user for a decision after an error.
+    fn error(&mut self, error: &OpError) -> ErrorChoice;
+    /// Ask the user for a decision when the target `dst` exists.
+    fn conflict(&mut self, src: &Path, dst: &Path) -> ConflictChoice;
+}
+
+/// The result of a job.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The number of files, links and directories that are complete.
+    pub done: usize,
+    /// The number of items that the job skipped.
+    pub skipped: usize,
+    /// True when the user stopped the job.
+    pub stopped: bool,
+}
+
+/// The number of free bytes for a normal user in the file system of `path`.
+pub fn free_space(path: &Path) -> io::Result<u64> {
+    let s = rustix::fs::statvfs(path)?;
+    Ok(s.f_bavail.saturating_mul(s.f_frsize))
+}
+
+/// The state of the decisions that apply to all items.
+#[derive(Default)]
+struct Policy {
+    skip_errors: bool,
+    overwrite: bool,
+    skip_conflicts: bool,
+}
+
+/// What to do after an error.
+enum Next {
+    Retry,
+    Skip,
+    Stop,
+}
+
+struct Runner<'a> {
+    opts: Options,
+    ctl: &'a Control,
+    h: &'a mut dyn Handler,
+    policy: Policy,
+    progress: Progress,
+    report: Report,
+}
+
+impl Runner<'_> {
+    fn on_error(&mut self, e: &OpError) -> Next {
+        if matches!(e, OpError::Stopped) || self.ctl.is_stopped() {
+            return Next::Stop;
+        }
+        if self.policy.skip_errors {
+            return Next::Skip;
+        }
+        match self.h.error(e) {
+            ErrorChoice::Retry => Next::Retry,
+            ErrorChoice::Skip => Next::Skip,
+            ErrorChoice::SkipAll => {
+                self.policy.skip_errors = true;
+                Next::Skip
+            }
+            ErrorChoice::Stop => Next::Stop,
+        }
+    }
+
+    /// Ask what to do when `dst` exists. `Some(true)` is overwrite.
+    fn on_conflict(&mut self, src: &Path, dst: &Path) -> Result<bool, Next> {
+        if self.policy.overwrite {
+            return Ok(true);
+        }
+        if self.policy.skip_conflicts {
+            return Err(Next::Skip);
+        }
+        match self.h.conflict(src, dst) {
+            ConflictChoice::Overwrite => Ok(true),
+            ConflictChoice::OverwriteAll => {
+                self.policy.overwrite = true;
+                Ok(true)
+            }
+            ConflictChoice::Skip => Err(Next::Skip),
+            ConflictChoice::SkipAll => {
+                self.policy.skip_conflicts = true;
+                Err(Next::Skip)
+            }
+            ConflictChoice::Stop => Err(Next::Stop),
+        }
+    }
+
+    /// Run `op` until it succeeds, the user skips it or the user stops the job.
+    ///
+    /// `op` gets `replace`. An [`OpError::Exists`] asks for a conflict
+    /// decision. Return true when the operation is complete.
+    fn attempt(
+        &mut self,
+        src: &Path,
+        dst: &Path,
+        mut op: impl FnMut(&mut Self, bool) -> Result<(), OpError>,
+    ) -> Result<bool, Stop> {
+        let mut replace = false;
+        loop {
+            let e = match op(self, replace) {
+                Ok(()) => return Ok(true),
+                Err(e) => e,
+            };
+            let next = match e {
+                OpError::Exists(_) if !replace => match self.on_conflict(src, dst) {
+                    Ok(r) => {
+                        replace = r;
+                        Next::Retry
+                    }
+                    Err(n) => n,
+                },
+                e => self.on_error(&e),
+            };
+            match next {
+                Next::Retry => {}
+                Next::Skip => {
+                    self.report.skipped += 1;
+                    return Ok(false);
+                }
+                Next::Stop => return Err(Stop),
+            }
+        }
+    }
+}
+
+/// The marker of a stopped job.
+struct Stop;
+
+/// One open directory of the plan.
+struct Frame {
+    src: PathBuf,
+    dst: PathBuf,
+    /// The job does not copy the entries of this directory.
+    skipped: bool,
+    /// All entries of the directory are complete.
+    complete: bool,
+    /// The sources to remove after the `fsync` of `dst` (move only).
+    remove: Vec<PathBuf>,
+}
+
+/// Copy or move `sources` into the directory `dest_dir`.
+///
+/// The function blocks. It obeys the rules in "Integrity of files" in
+/// `docs/PLAN.md`. A move in one file system uses `rename`. Other moves
+/// copy each file, check it, call `fsync` on the target directory and
+/// then remove the source. The job does not remove a source directory
+/// when it skipped an entry in it.
+pub fn run_transfer(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    opts: Options,
+    ctl: &Control,
+    handler: &mut dyn Handler,
+) -> Report {
+    let mut r = Runner {
+        opts,
+        ctl,
+        h: handler,
+        policy: Policy::default(),
+        progress: Progress::default(),
+        report: Report::default(),
+    };
+    if transfer(&mut r, sources, dest_dir).is_err() {
+        r.report.stopped = true;
+    }
+    r.report
+}
+
+fn transfer(r: &mut Runner<'_>, sources: &[PathBuf], dest_dir: &Path) -> Result<(), Stop> {
+    let sources = if r.opts.mode == Mode::Move {
+        move_by_rename(r, sources, dest_dir)?
+    } else {
+        sources.to_vec()
+    };
+    if sources.is_empty() {
+        return Ok(());
+    }
+
+    let mut plan = Plan::default();
+    for src in &sources {
+        loop {
+            match scan(std::slice::from_ref(src), dest_dir, r.ctl) {
+                Ok(p) => {
+                    plan.bytes += p.bytes;
+                    plan.files += p.files;
+                    plan.items.extend(p.items);
+                    break;
+                }
+                Err(e) => match r.on_error(&e) {
+                    Next::Retry => {}
+                    Next::Skip => {
+                        r.report.skipped += 1;
+                        break;
+                    }
+                    Next::Stop => return Err(Stop),
+                },
+            }
+        }
+    }
+    r.progress.bytes_total = plan.bytes;
+    r.progress.files_total = plan.files;
+    r.h.progress(&r.progress);
+
+    check_space(r, dest_dir, plan.bytes)?;
+    run_plan(r, plan, dest_dir)
+}
+
+fn check_space(r: &mut Runner<'_>, dest_dir: &Path, needed: u64) -> Result<(), Stop> {
+    loop {
+        let free = match free_space(dest_dir) {
+            Ok(f) => f,
+            // The check is not possible. The writes show the error.
+            Err(_) => return Ok(()),
+        };
+        if needed <= free {
+            return Ok(());
+        }
+        // A skip continues the job without the check, for example for a
+        // file system with reflinks or compression.
+        match r.on_error(&OpError::NoSpace { needed, free }) {
+            Next::Retry => {}
+            Next::Skip => return Ok(()),
+            Next::Stop => return Err(Stop),
+        }
+    }
+}
+
+/// Move each source with `rename` when possible. Return the sources that
+/// need a copy: sources on a different file system and directories that
+/// must merge into an existing directory.
+fn move_by_rename(
+    r: &mut Runner<'_>,
+    sources: &[PathBuf],
+    dest_dir: &Path,
+) -> Result<Vec<PathBuf>, Stop> {
+    let mut rest = Vec::new();
+    let mut moved = false;
+    for src in sources {
+        let Some(name) = src.file_name() else {
+            continue;
+        };
+        let dst = dest_dir.join(name);
+        r.progress.current = src.clone();
+        r.h.progress(&r.progress);
+        let mut need_copy = false;
+        let done = r.attempt(src, &dst, |r, replace| {
+            let meta = fs::symlink_metadata(src).map_err(OpError::io("read", src))?;
+            if let Ok(t) = fs::symlink_metadata(&dst) {
+                if (t.dev(), t.ino()) == (meta.dev(), meta.ino()) {
+                    return Err(OpError::SameFile(src.clone()));
+                }
+                if replace && (t.is_dir() || meta.is_dir()) {
+                    // `rename` cannot merge directories. A copy merges them.
+                    need_copy = true;
+                    return Ok(());
+                }
+            }
+            if meta.is_dir() && super::plan::is_inside(dest_dir, src) {
+                return Err(OpError::IntoItself {
+                    src: src.clone(),
+                    dst: dest_dir.to_path_buf(),
+                });
+            }
+            if r.ctl.is_stopped() {
+                return Err(OpError::Stopped);
+            }
+            let flags = if replace {
+                RenameFlags::empty()
+            } else {
+                RenameFlags::NOREPLACE
+            };
+            match rustix::fs::renameat_with(CWD, src, CWD, &dst, flags) {
+                Ok(()) => Ok(()),
+                Err(Errno::XDEV) => {
+                    need_copy = true;
+                    Ok(())
+                }
+                Err(Errno::EXIST) => Err(OpError::Exists(dst.clone())),
+                Err(Errno::INVAL | Errno::NOSYS) if !replace => {
+                    if fs::symlink_metadata(&dst).is_ok() {
+                        return Err(OpError::Exists(dst.clone()));
+                    }
+                    fs::rename(src, &dst).map_err(OpError::io("move", src))
+                }
+                Err(e) => Err(OpError::io("move", src)(e)),
+            }
+        })?;
+        if need_copy {
+            rest.push(src.clone());
+        } else if done {
+            moved = true;
+            r.report.done += 1;
+            if let Some(parent) = src.parent() {
+                let _ = sync_dir(parent);
+            }
+        }
+    }
+    if moved {
+        let _ = sync_dir(dest_dir);
+    }
+    Ok(rest)
+}
+
+fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), Stop> {
+    let is_move = r.opts.mode == Mode::Move;
+    let mut stack = vec![Frame {
+        src: PathBuf::new(),
+        dst: dest_dir.to_path_buf(),
+        skipped: false,
+        complete: true,
+        remove: Vec::new(),
+    }];
+    let mut i = 0;
+    while i < plan.items.len() {
+        if r.ctl.is_stopped() {
+            return Err(Stop);
+        }
+        let item = &plan.items[i];
+        let (src, dst, kind, size) = (item.src.clone(), item.dst.clone(), item.kind, item.size);
+        let parent_skipped = stack.last().is_some_and(|f| f.skipped);
+        r.progress.current = src.clone();
+        r.h.progress(&r.progress);
+
+        match kind {
+            ItemKind::Dir => {
+                let ok = !parent_skipped
+                    && r.attempt(&src, &dst, |_, _| match fs::create_dir(&dst) {
+                        Ok(()) => Ok(()),
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                            match fs::symlink_metadata(&dst) {
+                                // The directory merges into the existing directory.
+                                Ok(m) if m.is_dir() => Ok(()),
+                                _ => Err(OpError::io("make", &dst)(e)),
+                            }
+                        }
+                        Err(e) => Err(OpError::io("make", &dst)(e)),
+                    })?;
+                stack.push(Frame {
+                    src,
+                    dst,
+                    skipped: !ok,
+                    complete: ok,
+                    remove: Vec::new(),
+                });
+            }
+            ItemKind::DirEnd => {
+                let Some(frame) = stack.pop() else {
+                    break;
+                };
+                let ok = !frame.skipped && finish_frame(r, &frame, is_move)?;
+                if ok {
+                    r.report.done += 1;
+                }
+                if (!ok || !frame.complete)
+                    && let Some(p) = stack.last_mut()
+                {
+                    p.complete = false;
+                }
+            }
+            ItemKind::Unreadable if !parent_skipped => {
+                let err = plan.items[i].error.take().map_or_else(
+                    || OpError::io("read", &src)(io::Error::other("read error")),
+                    |e| OpError::io("read", &src)(e),
+                );
+                let mut e = err;
+                loop {
+                    match r.on_error(&e) {
+                        Next::Retry => {
+                            let mut sub = Plan::default();
+                            match scan_dir_into(&mut sub, &src, &dst, r.ctl) {
+                                Ok(()) => {}
+                                Err(OpError::Stopped) => return Err(Stop),
+                                Err(e2) => {
+                                    e = e2;
+                                    continue;
+                                }
+                            }
+                            if let Some(ItemKind::Unreadable) = sub.items.first().map(|x| x.kind) {
+                                if let Some(io) = sub.items[0].error.take() {
+                                    e = OpError::io("read", &src)(io);
+                                }
+                                continue;
+                            }
+                            r.progress.bytes_total += sub.bytes;
+                            r.progress.files_total += sub.files;
+                            plan.items.splice(i + 1..i + 1, sub.items);
+                            break;
+                        }
+                        Next::Skip => {
+                            r.report.skipped += 1;
+                            if let Some(f) = stack.last_mut() {
+                                f.complete = false;
+                            }
+                            break;
+                        }
+                        Next::Stop => return Err(Stop),
+                    }
+                }
+            }
+            _ if parent_skipped => {
+                r.report.skipped += 1;
+            }
+            ItemKind::File | ItemKind::Symlink | ItemKind::Special | ItemKind::Unreadable => {
+                let start = r.progress.bytes_done;
+                let check = r.opts.check_content;
+                let ok = r.attempt(&src, &dst, |r, replace| {
+                    r.progress.bytes_done = start;
+                    match kind {
+                        ItemKind::File => {
+                            let mut last = std::time::Instant::now();
+                            let ctl = r.ctl;
+                            let progress = &mut r.progress;
+                            let h = &mut *r.h;
+                            copy_file(&src, &dst, replace, check, ctl, &mut |n| {
+                                progress.bytes_done += n;
+                                if last.elapsed().as_millis() >= 50 {
+                                    last = std::time::Instant::now();
+                                    h.progress(progress);
+                                }
+                            })
+                        }
+                        ItemKind::Symlink => copy_symlink(&src, &dst, replace),
+                        _ => Err(OpError::Special(src.clone())),
+                    }
+                })?;
+                r.progress.bytes_done = start + size;
+                r.progress.files_done += 1;
+                if let Some(f) = stack.last_mut() {
+                    if ok {
+                        r.report.done += 1;
+                        if is_move {
+                            f.remove.push(src);
+                        }
+                    } else {
+                        f.complete = false;
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    r.h.progress(&r.progress);
+    // The root frame: the files that the user selected directly.
+    if let Some(root) = stack.pop()
+        && is_move
+        && !root.remove.is_empty()
+    {
+        sync_attempt(r, dest_dir)?;
+        remove_sources(r, &root.remove)?;
+    }
+    Ok(())
+}
+
+fn sync_attempt(r: &mut Runner<'_>, dir: &Path) -> Result<bool, Stop> {
+    r.attempt(dir, dir, |_, _| sync_dir(dir))
+}
+
+/// Copy the metadata of a directory. For a move, remove the sources in it.
+/// Return false when the user skipped an operation.
+fn finish_frame(r: &mut Runner<'_>, frame: &Frame, is_move: bool) -> Result<bool, Stop> {
+    if !r.attempt(&frame.src, &frame.dst, |_, _| {
+        finish_dir(&frame.src, &frame.dst)
+    })? {
+        return Ok(false);
+    }
+    if !is_move {
+        return Ok(true);
+    }
+    // The name of the new directory must be on the disk before the
+    // source directory goes.
+    if let Some(parent) = frame.dst.parent()
+        && !sync_attempt(r, parent)?
+    {
+        return Ok(false);
+    }
+    if !remove_sources(r, &frame.remove)? || !frame.complete {
+        return Ok(false);
+    }
+    r.attempt(&frame.src, &frame.src, |_, _| {
+        fs::remove_dir(&frame.src).map_err(OpError::io("remove", &frame.src))
+    })
+}
+
+fn remove_sources(r: &mut Runner<'_>, paths: &[PathBuf]) -> Result<bool, Stop> {
+    let mut all = true;
+    for p in paths {
+        all &= r.attempt(p, p, |_, _| {
+            fs::remove_file(p).map_err(OpError::io("remove", p))
+        })?;
+    }
+    Ok(all)
+}
