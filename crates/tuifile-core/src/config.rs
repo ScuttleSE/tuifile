@@ -45,7 +45,7 @@ pub fn config_dir() -> Option<PathBuf> {
 impl Config {
     /// Parse the TOML text of a config file.
     pub fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|e| e.to_string())
+        toml::from_str(text).map_err(|e| crate::theme::toml_message(text, &e))
     }
 
     /// Read a config file. A missing file gives the defaults without
@@ -150,6 +150,9 @@ mod tests {
         assert_eq!(c.keys["ctrl+h"], "none");
         assert_eq!(Config::parse("").unwrap(), Config::default());
         assert!(Config::parse("colour = 1").is_err());
+        let e = Config::parse("theme = \"a\"\neditor = 3\n").unwrap_err();
+        assert!(e.starts_with("line 2: "), "{e}");
+        assert!(!e.contains('\n'));
     }
 
     #[test]

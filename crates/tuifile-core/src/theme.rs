@@ -59,6 +59,18 @@ impl fmt::Display for ThemeError {
 
 impl std::error::Error for ThemeError {}
 
+/// A short message for a TOML error: the line number and the message.
+pub(crate) fn toml_message(text: &str, e: &toml::de::Error) -> String {
+    let message = e.message().trim();
+    match e.span() {
+        Some(span) => {
+            let line = text[..span.start.min(text.len())].matches('\n').count() + 1;
+            format!("line {line}: {message}")
+        }
+        None => message.to_string(),
+    }
+}
+
 /// A theme: a name and a set of colors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Theme {
@@ -228,7 +240,8 @@ impl Theme {
 
     /// Parse the TOML text of a theme file.
     pub fn parse(name: &str, text: &str) -> Result<Self, ThemeError> {
-        let f: ThemeFile = toml::from_str(text).map_err(|e| ThemeError::Toml(e.to_string()))?;
+        let f: ThemeFile =
+            toml::from_str(text).map_err(|e| ThemeError::Toml(toml_message(text, &e)))?;
         let base = match &f.base {
             Some(b) => Some(Self::builtin(b).ok_or_else(|| ThemeError::UnknownBase(b.clone()))?),
             None => None,
