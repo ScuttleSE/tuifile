@@ -146,6 +146,17 @@ fn read_error_text(path: &Path, error: &VfsError) -> String {
     format!("Cannot open {name}: {reason}")
 }
 
+/// Replace a `~` at the start of a path with the home directory.
+fn expand_home(text: &str) -> PathBuf {
+    let home = std::env::var_os("HOME");
+    match (text.strip_prefix('~'), home) {
+        (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+            PathBuf::from(home).join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(text),
+    }
+}
+
 /// The state of the application.
 pub struct App {
     /// The two panels. The left panel is first.
@@ -804,7 +815,7 @@ impl App {
                 if text.is_empty() {
                     return;
                 }
-                let dest = active_dir.join(text);
+                let dest = active_dir.join(expand_home(text));
                 let spec = JobSpec::Transfer {
                     mode,
                     sources,
@@ -1181,6 +1192,15 @@ mod tests {
         assert!(!app.quit);
         app.handle_action(Action::Quit);
         assert!(app.quit);
+    }
+
+    #[test]
+    fn home_is_expanded() {
+        let home = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
+        assert_eq!(expand_home("~/x"), home.join("x"));
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~user/x"), PathBuf::from("~user/x"));
+        assert_eq!(expand_home("/a"), PathBuf::from("/a"));
     }
 
     #[test]
