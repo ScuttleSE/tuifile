@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 7: the viewer, version 1 |
-| Latest handoff | `docs/handoff/0023-milestone-7-uat-07.md` |
+| Current milestone | 8: the viewer, version 2 |
+| Latest handoff | `docs/handoff/0024-milestone-7-complete.md` |
 
 ## Milestones
 
@@ -16,8 +16,9 @@
 | 4 | Complete |
 | 5 | Complete |
 | 6 | Complete |
-| 7 | In progress |
-| 8 to 11 | Not started |
+| 7 | Complete |
+| 8 | Next |
+| 9 to 11 | Not started |
 
 ## Steps of milestone 7
 
@@ -31,7 +32,7 @@ before each step.
 | 7.3 | `tuifile`: the start of the viewer. F9 starts and stops follow mode. Shift+F3 opens the viewer in focused mode. | Complete |
 | 7.4 | `tuifile`: the clipboard with `wl-clipboard-rs`. Ctrl+C, Ctrl+X, Ctrl+V and Alt+C. | Complete |
 | 7.5 | `tuifile`: the menu "open with" (Alt+O) and the association editor. The program writes the config safely. | Complete |
-| UAT 07 | The user tests the look and feel of milestone 7. `docs/uat/07-viewer.md`. | Next |
+| UAT 07 | The user tests the look and feel of milestone 7. `docs/uat/07-viewer.md`. | Approved |
 
 ## Steps of milestone 6
 
@@ -124,4 +125,4 @@ to 2.6.
 | 04 | 4 | Approved |
 | 05 | 5 | Approved |
 | 06 | 6 | Approved |
-| 07 | 7 | Open |
+| 07 | 7 | Approved |
