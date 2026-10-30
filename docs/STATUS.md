@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 11: known bugs and CVEs |
-| Latest handoff | `docs/handoff/0050-step-11-1-audit.md` |
+| Latest handoff | `docs/handoff/0051-milestone-11-uat-11.md` |
 
 ## Milestones
 
@@ -31,12 +31,12 @@ Read `docs/audit.md` and the section "Integrity of files" in
 | Step | Content | State |
 |---|---|---|
 | 11.1 | `docs/audit.md`: the known bugs and CVEs of MC and DC, the class of each problem, the area of tuifile and the check. | Complete |
-| 11.2 | `tuifile`: control characters in names. Rows A1. Tests. | Next |
-| 11.3 | `tuifile` and `tuifile-view`: external commands, temporary files and the IPC socket. Rows A2 to A4, A21 and A22. Tests. | Not started |
-| 11.4 | `tuifile-core` and `tuifile-view`: archives and bad files. Rows A5 to A7 and A23. Tests with bad archives and bad files. | Not started |
-| 11.5 | `tuifile-core`: copy, move, delete, trash and rename. Rows A8 to A15. Integrity tests. Review by Opus. | Not started |
-| 11.6 | `tuifile-core`: remote file systems, dependencies and optional parts. Rows A16 to A20. Tests. | Not started |
-| UAT 11 | The user tests the fixes that change the look or the behavior. `docs/uat/11-audit.md`. | Not started |
+| 11.2 | `tuifile`: control characters in names. Row A1. Tests. | Complete |
+| 11.3 | `tuifile` and `tuifile-view`: external commands, temporary files and the IPC socket. Rows A2 to A4, A21 and A22. Tests. | Complete |
+| 11.4 | `tuifile-core` and `tuifile-view`: archives and bad files. Rows A5 to A7 and A23. Tests with bad archives and bad files. | Complete |
+| 11.5 | `tuifile-core`: copy, move, delete, trash and rename. Rows A8 to A15. Integrity tests. Review by Opus. | Complete |
+| 11.6 | `tuifile-core`: remote file systems, dependencies and optional parts. Rows A16 to A20. Tests. | Complete |
+| UAT 11 | The user tests the fixes that change the look or the behavior. `docs/uat/11-audit.md`. | Next |
 
 ## Steps of milestone 10
 
@@ -191,3 +191,4 @@ to 2.6.
 | 08 | 8 | Approved |
 | 09 | 9 | Approved |
 | 10 | 10 | Approved |
+| 11 | 11 | Open |
