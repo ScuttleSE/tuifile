@@ -94,7 +94,18 @@ fn install(tmp: &Path, dst: &Path, replace: bool) -> Result<(), OpError> {
         Ok(()) => Ok(()),
         Err(Errno::EXIST) => Err(OpError::Exists(dst.to_path_buf())),
         Err(Errno::INVAL | Errno::NOSYS) => {
-            // The file system does not support RENAME_NOREPLACE.
+            // The file system does not support RENAME_NOREPLACE. A hard
+            // link fails when `dst` exists, thus it has no race.
+            match fs::hard_link(tmp, dst) {
+                Ok(()) => {
+                    let _ = fs::remove_file(tmp);
+                    return Ok(());
+                }
+                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                    return Err(OpError::Exists(dst.to_path_buf()));
+                }
+                Err(_) => {}
+            }
             if fs::symlink_metadata(dst).is_ok() {
                 return Err(OpError::Exists(dst.to_path_buf()));
             }
@@ -189,11 +200,12 @@ fn copy_data(
         return Ok(());
     }
     let mut done = 0u64;
-    loop {
+    while done < size {
         if ctl.is_stopped() {
             return Err(OpError::Stopped);
         }
-        match rfs::copy_file_range(from, None, to, None, RANGE_CHUNK) {
+        let want = usize::try_from(size - done).map_or(RANGE_CHUNK, |n| n.min(RANGE_CHUNK));
+        match rfs::copy_file_range(from, None, to, None, want) {
             Ok(0) => break,
             Ok(n) => {
                 done += n as u64;
@@ -209,14 +221,17 @@ fn copy_data(
         }
     }
     // A normal copy continues at the current positions. It copies the rest
-    // when `copy_file_range` is not available or stops early.
+    // when `copy_file_range` is not available or stops early. The copy
+    // ends at `size`. A file that grows thus does not keep the copy busy.
+    // The size check in `copy_file` finds the change.
     let mut buf = vec![0u8; BUFFER];
     let (mut reader, mut writer) = (from, to);
-    loop {
+    while done < size {
         if ctl.is_stopped() {
             return Err(OpError::Stopped);
         }
-        let n = match reader.read(&mut buf) {
+        let want = usize::try_from(size - done).map_or(BUFFER, |n| n.min(BUFFER));
+        let n = match reader.read(&mut buf[..want]) {
             Ok(0) => break,
             Ok(n) => n,
             Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
@@ -225,6 +240,7 @@ fn copy_data(
         writer
             .write_all(&buf[..n])
             .map_err(OpError::io("write", dst))?;
+        done += n as u64;
         on_bytes(n as u64);
     }
     Ok(())

@@ -430,7 +430,7 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                 let Some(frame) = stack.pop() else {
                     break;
                 };
-                let ok = !frame.skipped && finish_frame(r, &frame, is_move)?;
+                let ok = !frame.skipped && finish_frame(r, &frame, is_move, dest_dir)?;
                 if ok {
                     r.report.done += 1;
                 }
@@ -482,6 +482,10 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
             }
             _ if parent_skipped => {
                 r.report.skipped += 1;
+                if matches!(kind, ItemKind::File | ItemKind::Symlink | ItemKind::Special) {
+                    r.progress.bytes_done += size;
+                    r.progress.files_done += 1;
+                }
             }
             ItemKind::File | ItemKind::Symlink | ItemKind::Special | ItemKind::Unreadable => {
                 let start = r.progress.bytes_done;
@@ -528,8 +532,10 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
         && is_move
         && !root.remove.is_empty()
     {
-        sync_attempt(r, dest_dir)?;
-        remove_sources(r, &root.remove)?;
+        // Remove nothing when the names of the new files are not on the disk.
+        if sync_attempt(r, dest_dir)? {
+            remove_sources(r, &root.remove)?;
+        }
     }
     Ok(())
 }
@@ -540,7 +546,12 @@ fn sync_attempt(r: &mut Runner<'_>, dir: &Path) -> Result<bool, Stop> {
 
 /// Copy the metadata of a directory. For a move, remove the sources in it.
 /// Return false when the user skipped an operation.
-fn finish_frame(r: &mut Runner<'_>, frame: &Frame, is_move: bool) -> Result<bool, Stop> {
+fn finish_frame(
+    r: &mut Runner<'_>,
+    frame: &Frame,
+    is_move: bool,
+    dest_dir: &Path,
+) -> Result<bool, Stop> {
     if !r.attempt(&frame.src, &frame.dst, |_, _| {
         finish_dir(&frame.src, &frame.dst)
     })? {
@@ -549,12 +560,18 @@ fn finish_frame(r: &mut Runner<'_>, frame: &Frame, is_move: bool) -> Result<bool
     if !is_move {
         return Ok(true);
     }
-    // The name of the new directory must be on the disk before the
-    // source directory goes.
-    if let Some(parent) = frame.dst.parent()
-        && !sync_attempt(r, parent)?
-    {
-        return Ok(false);
+    // The names of the new directories must be on the disk before the
+    // sources go. Each directory from the parent of `frame.dst` up to
+    // `dest_dir` can be new.
+    let mut dir = frame.dst.parent();
+    while let Some(d) = dir {
+        if !sync_attempt(r, d)? {
+            return Ok(false);
+        }
+        if d == dest_dir || !d.starts_with(dest_dir) {
+            break;
+        }
+        dir = d.parent();
     }
     if !remove_sources(r, &frame.remove)? || !frame.complete {
         return Ok(false);
