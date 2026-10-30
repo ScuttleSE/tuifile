@@ -100,14 +100,67 @@ pub fn decode_text(bytes: &[u8]) -> (String, String) {
     (text.into_owned(), enc.name().to_string())
 }
 
-/// Format JSON bytes with indentation. Return `None` when the bytes are
-/// not JSON or are too long.
-pub fn pretty_json(bytes: &[u8]) -> Option<String> {
-    if bytes.len() >= MAX_JSON {
+/// The structured formats that the viewer formats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Structured {
+    /// JSON.
+    Json,
+    /// TOML.
+    Toml,
+    /// YAML.
+    Yaml,
+}
+
+impl Structured {
+    /// Find the format from a lowercase file extension.
+    pub fn from_extension(ext: &str) -> Option<Self> {
+        match ext {
+            "json" => Some(Structured::Json),
+            "toml" => Some(Structured::Toml),
+            "yaml" | "yml" => Some(Structured::Yaml),
+            _ => None,
+        }
+    }
+
+    /// The name of the format.
+    pub fn name(self) -> &'static str {
+        match self {
+            Structured::Json => "JSON",
+            Structured::Toml => "TOML",
+            Structured::Yaml => "YAML",
+        }
+    }
+
+    /// Parse the text and write it again with indentation. The keys keep
+    /// their order. The error text tells why the parse failed.
+    pub fn format(self, text: &str) -> Result<String, String> {
+        match self {
+            Structured::Json => {
+                let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+                serde_json::to_string_pretty(&v).map_err(|e| e.to_string())
+            }
+            Structured::Toml => {
+                let v: toml::Value = toml::from_str(text).map_err(|e| e.to_string())?;
+                toml::to_string_pretty(&v).map_err(|e| e.to_string())
+            }
+            Structured::Yaml => {
+                let v: serde_yaml_ng::Value =
+                    serde_yaml_ng::from_str(text).map_err(|e| e.to_string())?;
+                serde_yaml_ng::to_string(&v).map_err(|e| e.to_string())
+            }
+        }
+    }
+}
+
+/// Format the text of a file of a structured type.
+///
+/// Return `None` when the text is longer than `MAX_JSON` bytes. The
+/// viewer does not format such a text.
+pub fn format_structured(format: Structured, text: &str) -> Option<Result<String, String>> {
+    if text.len() >= MAX_JSON {
         return None;
     }
-    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    serde_json::to_string_pretty(&value).ok()
+    Some(format.format(text))
 }
 
 /// Make the result for a text file.
@@ -116,7 +169,7 @@ pub(super) fn load_text(
     name: &OsStr,
     size: u64,
     truncated: bool,
-    note: Option<String>,
+    mut note: Option<String>,
     options: Options,
     cancel: &AtomicBool,
 ) -> Result<Loaded, LoadError> {
@@ -124,15 +177,22 @@ pub(super) fn load_text(
     let (mut text, encoding) = decode_text(&bytes);
     let ext = extension_lower(name);
     let mut label = format!("text, {encoding}");
-    let mut syntax_name = ext.clone();
-    if ext == "json"
+    if let Some(format) = Structured::from_extension(&ext)
         && !truncated
-        && let Some(p) = pretty_json(&bytes)
+        && let Some(result) = format_structured(format, &text)
     {
-        text = p;
-        label.push_str(", JSON (formatted)");
-        syntax_name = "json".to_string();
+        match result {
+            Ok(formatted) => {
+                text = formatted;
+                label.push_str(&format!(", {} (formatted)", format.name()));
+            }
+            Err(e) => {
+                let first = e.lines().next().unwrap_or_default();
+                note = Some(format!("Not valid {}: {first}", format.name()));
+            }
+        }
     }
+    let syntax_name = ext;
     check(cancel)?;
     let mut doc = TextDoc::new(text);
     if let Some(lang) = highlight::highlight(&mut doc, &syntax_name, name, options.dark, cancel) {

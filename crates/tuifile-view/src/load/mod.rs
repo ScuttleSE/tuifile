@@ -295,7 +295,7 @@ pub async fn load(
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::images::MAX_SIDE;
-    use super::text::{decode_text, pretty_json};
+    use super::text::{Structured, decode_text, format_structured};
     use super::*;
     use std::io::{Cursor, Write};
 
@@ -382,10 +382,85 @@ mod tests {
     }
 
     #[test]
-    fn json_pretty_print() {
-        let p = pretty_json(br#"{"b":1,"a":[1,2]}"#).unwrap();
+    fn structured_extensions() {
+        assert_eq!(Structured::from_extension("json"), Some(Structured::Json));
+        assert_eq!(Structured::from_extension("toml"), Some(Structured::Toml));
+        assert_eq!(Structured::from_extension("yaml"), Some(Structured::Yaml));
+        assert_eq!(Structured::from_extension("yml"), Some(Structured::Yaml));
+        assert_eq!(Structured::from_extension("txt"), None);
+    }
+
+    #[test]
+    fn json_pretty_print_keeps_order() {
+        let p = Structured::Json.format(r#"{"b":1,"a":[1,2]}"#).unwrap();
         assert!(p.starts_with("{\n  \"b\": 1,"), "{p}");
-        assert!(pretty_json(b"{oops").is_none());
+        assert!(p.find("\"b\"") < p.find("\"a\""));
+        assert!(Structured::Json.format("{oops").is_err());
+    }
+
+    #[test]
+    fn toml_pretty_print_keeps_order() {
+        let p = Structured::Toml
+            .format("z = 1\na = 2\n[t]\nk = \"v\"\n")
+            .unwrap();
+        assert!(p.find("z = 1") < p.find("a = 2"), "{p}");
+        assert!(p.contains("[t]"), "{p}");
+        assert!(Structured::Toml.format("a = ").is_err());
+    }
+
+    #[test]
+    fn yaml_pretty_print_keeps_order() {
+        let p = Structured::Yaml.format("z:   1\na: [1,   2]\n").unwrap();
+        assert!(p.find("z: 1") < p.find("a:"), "{p}");
+        assert!(Structured::Yaml.format("a: [1,").is_err());
+    }
+
+    #[test]
+    fn format_has_a_size_limit() {
+        let small = format_structured(Structured::Json, "{\"a\":1}");
+        assert!(matches!(small, Some(Ok(_))));
+        let big = format!("[{}0]", "0,".repeat(MAX_JSON / 2));
+        assert!(big.len() >= MAX_JSON);
+        assert!(format_structured(Structured::Json, &big).is_none());
+    }
+
+    #[test]
+    fn load_formats_json_and_yaml() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.json");
+        std::fs::write(&p, r#"{"b":1,"a":2}"#).unwrap();
+        let l = run(&Location::local(&p)).unwrap();
+        assert!(l.kind.contains("JSON (formatted)"), "{}", l.kind);
+        assert!(l.note.is_none());
+        let Content::Text(doc) = l.content else {
+            panic!("not text");
+        };
+        assert_eq!(doc.len(), 4);
+        let y = dir.path().join("a.yml");
+        std::fs::write(&y, "a:   1\n").unwrap();
+        let l = run(&Location::local(&y)).unwrap();
+        assert!(l.kind.contains("YAML (formatted)"), "{}", l.kind);
+    }
+
+    #[test]
+    fn parse_error_shows_original_with_note() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, src, label) in [
+            ("a.json", "{oops", "JSON"),
+            ("a.toml", "a = ", "TOML"),
+            ("a.yaml", "a: [1,", "YAML"),
+        ] {
+            let p = dir.path().join(name);
+            std::fs::write(&p, src).unwrap();
+            let l = run(&Location::local(&p)).unwrap();
+            assert!(!l.kind.contains("formatted"), "{}", l.kind);
+            let note = l.note.unwrap();
+            assert!(note.starts_with(&format!("Not valid {label}: ")), "{note}");
+            let Content::Text(doc) = l.content else {
+                panic!("not text");
+            };
+            assert_eq!(doc.text, src);
+        }
     }
 
     #[test]
