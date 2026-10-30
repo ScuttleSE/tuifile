@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 10: SFTP, then FTP |
-| Latest handoff | `docs/handoff/0048-milestone-10-uat-10.md` |
+| Current milestone | 11: known bugs and CVEs |
+| Latest handoff | `docs/handoff/0049-milestone-10-complete.md` |
 
 ## Milestones
 
@@ -19,8 +19,8 @@
 | 7 | Complete |
 | 8 | Complete |
 | 9 | Complete |
-| 10 | In progress |
-| 11 | Not started |
+| 10 | Complete |
+| 11 | Next |
 
 ## Steps of milestone 10
 
@@ -34,7 +34,7 @@ Read the sections "Remote file systems" and "Integrity of files" in
 | 10.3 | `tuifile`: Ctrl+F, the connection menu, quick connect, the host key dialog and the password dialog. The panel on a remote VFS. F3, Enter, the viewer and the state file. Ctrl+Shift+F. | Complete |
 | 10.4 | `tuifile-core` and `tuifile`: the upload job, move, F7, F8 and Shift+F6 on a remote VFS. Integrity tests. Review by Opus. | Complete |
 | 10.5 | `tuifile-core`: the FTP and FTPS VFS. The FTP test server and `cargo xtask demo-server`. Tests. | Complete |
-| UAT 10 | The user tests the look and feel of milestone 10. `docs/uat/10-sftp-ftp.md`. | Next |
+| UAT 10 | The user tests the look and feel of milestone 10. `docs/uat/10-sftp-ftp.md`. | Approved |
 
 ## Steps of milestone 9
 
@@ -174,4 +174,4 @@ to 2.6.
 | 07 | 7 | Approved |
 | 08 | 8 | Approved |
 | 09 | 9 | Approved |
-| 10 | 10 | Open |
+| 10 | 10 | Approved |
