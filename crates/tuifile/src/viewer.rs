@@ -158,13 +158,19 @@ pub fn wrap_cells(cells: &[(char, usize)], width: usize) -> Vec<&[(char, usize)]
 
 /// Read the start of a file for the viewer. Call it in a background task.
 pub async fn load(location: &Location) -> Result<Content, String> {
+    load_limited(location, MAX_BYTES).await
+}
+
+/// Read a maximum of `limit` bytes from the start of a file. Call it in
+/// a background task. The preview panel uses a smaller limit than the viewer.
+pub async fn load_limited(location: &Location, limit: u64) -> Result<Content, String> {
     let path = &location.path;
     let fail = |e: VfsError| error_text(path, &e);
     let size = location.vfs.metadata(path).await.map_err(fail)?.size();
     let reader = location.vfs.open_read(path).await.map_err(fail)?;
-    let mut data = Vec::with_capacity(size.min(MAX_BYTES) as usize);
+    let mut data = Vec::with_capacity(size.min(limit) as usize);
     reader
-        .take(MAX_BYTES)
+        .take(limit)
         .read_to_end(&mut data)
         .await
         .map_err(|e| fail(VfsError::from_io(path, e)))?;
@@ -641,5 +647,21 @@ mod tests {
         let missing = Location::local(dir.path().join("no"));
         let e = load(&missing).await.unwrap_err();
         assert!(e.starts_with("Cannot read no: "), "{e}");
+    }
+
+    #[tokio::test]
+    async fn load_limited_stops_at_the_limit() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("big.txt");
+        std::fs::write(&p, vec![b'a'; 3000]).unwrap();
+        let c = load_limited(&Location::local(p.clone()), 1000)
+            .await
+            .unwrap();
+        assert_eq!(c.data().len(), 1000);
+        assert_eq!(c.size(), 3000);
+        assert!(c.truncated());
+        let c = load(&Location::local(p)).await.unwrap();
+        assert_eq!(c.data().len(), 3000);
+        assert!(!c.truncated());
     }
 }
