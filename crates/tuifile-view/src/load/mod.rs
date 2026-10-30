@@ -6,6 +6,7 @@
 mod hex;
 mod images;
 mod list;
+pub mod pdf;
 mod text;
 
 use std::ffi::OsStr;
@@ -105,6 +106,8 @@ pub enum Kind {
     Raster(image::ImageFormat),
     /// An SVG image.
     Svg,
+    /// A PDF file.
+    Pdf,
     /// Text.
     Text,
     /// Other data.
@@ -127,6 +130,9 @@ pub fn is_markdown(name: &OsStr) -> bool {
 pub fn classify(head: &[u8], name: &OsStr) -> Kind {
     if let Ok(format) = image::guess_format(head) {
         return Kind::Raster(format);
+    }
+    if pdf::has_magic(head) && extension_lower(name) == "pdf" {
+        return Kind::Pdf;
     }
     if extension_lower(name) == "svg" {
         return Kind::Svg;
@@ -231,6 +237,7 @@ pub async fn load(
     let kind = classify(&bytes, name);
     let limit = match kind {
         Kind::Raster(_) | Kind::Svg => MAX_IMAGE,
+        Kind::Pdf => pdf::MAX_PDF,
         Kind::Text => MAX_TEXT,
         Kind::Binary => MAX_HEX,
     };
@@ -276,6 +283,31 @@ pub async fn load(
                     note = Some(format!("The image has an error: {e}"));
                 }
             }
+            hex_loaded(bytes, size, note, "hex")
+        }
+        Kind::Pdf if !truncated => {
+            let bytes = Arc::new(bytes);
+            match pdf::open(Arc::clone(&bytes), cancel) {
+                Ok(doc) => {
+                    let kind = format!("PDF, {} pages", doc.pdf.as_ref().map_or(0, |p| p.pages));
+                    let mut hex = bytes.as_ref().clone();
+                    hex.truncate(MAX_HEX);
+                    return Ok(Loaded {
+                        kind,
+                        size: Some(size),
+                        note,
+                        bytes: Arc::new(hex),
+                        content: Content::Image(doc),
+                    });
+                }
+                Err(LoadError::Cancelled) => return Err(LoadError::Cancelled),
+                Err(LoadError::Failed(e)) => {
+                    tracing::warn!("cannot show PDF: {e}");
+                    note = Some(e);
+                }
+            }
+            let mut bytes = bytes.as_ref().clone();
+            bytes.truncate(MAX_HEX);
             hex_loaded(bytes, size, note, "hex")
         }
         Kind::Text => {
@@ -325,11 +357,27 @@ mod tests {
             classify(&png, OsStr::new("a.png")),
             Kind::Raster(image::ImageFormat::Png)
         );
+        assert_eq!(classify(b"%PDF-1.4\n", OsStr::new("a.PDF")), Kind::Pdf);
+        assert_eq!(classify(b"%PDF-1.4\n", OsStr::new("a.txt")), Kind::Text);
+        assert_eq!(classify(b"hello", OsStr::new("a.pdf")), Kind::Text);
         assert_eq!(classify(b"<svg></svg>", OsStr::new("a.SVG")), Kind::Svg);
         assert_eq!(classify(b"hello\n", OsStr::new("a.txt")), Kind::Text);
         assert_eq!(classify(&[1, 2, 0, 3], OsStr::new("a.bin")), Kind::Binary);
         assert_eq!(classify(b"", OsStr::new("empty")), Kind::Text);
         assert!(is_text(&[0xff, 0xfe, b'a', 0]));
+    }
+
+    #[test]
+    fn load_pdf_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("a.pdf");
+        std::fs::write(&p, pdf::tests::tiny_pdf(2)).unwrap();
+        let l = run(&Location::local(&p)).unwrap();
+        assert_eq!(l.kind, "PDF, 2 pages");
+        let Content::Image(doc) = l.content else {
+            panic!("not an image");
+        };
+        assert_eq!(doc.pdf.as_ref().map(|p| p.pages), Some(2));
     }
 
     #[test]

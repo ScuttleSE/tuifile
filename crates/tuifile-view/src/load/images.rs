@@ -21,6 +21,8 @@ pub struct ImageDoc {
     pub height: u32,
     /// The EXIF fields as name and value.
     pub exif: Vec<(String, String)>,
+    /// The link to the PDF worker, when the image is a PDF page.
+    pub pdf: Option<super::pdf::PdfHandle>,
 }
 
 impl std::fmt::Debug for ImageDoc {
@@ -54,6 +56,7 @@ pub fn decode_image(bytes: &[u8], kind: Kind) -> Result<ImageDoc, String> {
                 width,
                 height,
                 exif,
+                pdf: None,
             })
         }
         _ => Err("not an image".to_string()),
@@ -85,6 +88,7 @@ fn decode_svg(bytes: &[u8]) -> Result<ImageDoc, String> {
         width: w.round() as u32,
         height: h.round() as u32,
         exif: Vec::new(),
+        pdf: None,
     })
 }
 

@@ -14,6 +14,7 @@ use tuifile_core::location::Location;
 use crate::chrome::{self, Cell, SearchView, TopBar};
 use crate::colors::Palette;
 use crate::fonts;
+use crate::load::pdf::{PageReply, PdfHandle, step_page};
 use crate::load::{self, Content, LoadError, Loaded};
 use crate::search::{self, Match};
 use crate::views::{self, FONT_SIZE, ScrollCmd, Scroller, TextState};
@@ -50,6 +51,10 @@ enum Action {
     ZoomOut,
     ZoomFit,
     Scroll(ScrollCmd),
+    /// Move the PDF page by this number of pages.
+    Page(isize),
+    /// Go to the first or the last page of the PDF.
+    PageEdge(bool),
 }
 
 /// The state of the view of the current file.
@@ -66,6 +71,8 @@ pub struct ViewState {
     pub query: String,
     pub status: String,
     pub current: Option<Match>,
+    /// The PDF page that the viewer shows or loads. It is zero based.
+    pub page: usize,
     pub zoom: f32,
     pub pan: egui::Vec2,
     pub text: TextState,
@@ -85,6 +92,7 @@ impl ViewState {
             query: String::new(),
             status: String::new(),
             current: None,
+            page: 0,
             zoom: 1.0,
             pan: egui::Vec2::ZERO,
             text: TextState::default(),
@@ -97,6 +105,8 @@ pub struct ViewerApp {
     messages: Receiver<Message>,
     load_tx: Sender<LoadResult>,
     load_rx: Receiver<LoadResult>,
+    page_tx: Sender<PageReply>,
+    page_rx: Receiver<PageReply>,
     generation: u64,
     cancel: Arc<AtomicBool>,
     location: Option<Location>,
@@ -111,6 +121,7 @@ impl ViewerApp {
     /// Make the application. `messages` gives the messages of tuifile.
     pub fn new(ctx: &egui::Context, messages: Receiver<Message>) -> Self {
         let (load_tx, load_rx) = channel();
+        let (page_tx, page_rx) = channel();
         let palette = Palette::default();
         ctx.set_fonts(fonts::definitions());
         ctx.set_visuals(palette.visuals());
@@ -126,6 +137,8 @@ impl ViewerApp {
             messages,
             load_tx,
             load_rx,
+            page_tx,
+            page_rx,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             location: None,
@@ -255,6 +268,7 @@ impl ViewerApp {
             }
             let k = |key| i.key_pressed(key);
             let shift = i.modifiers.shift;
+            let pdf = self.is_pdf();
             if k(Key::Escape) || k(Key::Q) || k(Key::F3) || k(Key::F10) {
                 out.push(Action::Close);
             }
@@ -264,7 +278,21 @@ impl ViewerApp {
             if k(Key::H) || k(Key::F4) {
                 out.push(Action::Hex);
             }
-            if k(Key::M) || k(Key::F5) {
+            if pdf {
+                if k(Key::F5) || k(Key::ArrowRight) || k(Key::PageDown) || (k(Key::Space) && !shift)
+                {
+                    out.push(Action::Page(1));
+                }
+                if k(Key::F6) || k(Key::ArrowLeft) || k(Key::PageUp) || (k(Key::Space) && shift) {
+                    out.push(Action::Page(-1));
+                }
+                if k(Key::Home) {
+                    out.push(Action::PageEdge(false));
+                }
+                if k(Key::End) {
+                    out.push(Action::PageEdge(true));
+                }
+            } else if k(Key::M) || k(Key::F5) {
                 out.push(Action::Source);
             }
             if k(Key::Slash) || k(Key::F7) {
@@ -291,16 +319,16 @@ impl ViewerApp {
             if k(Key::ArrowDown) {
                 out.push(Action::Scroll(ScrollCmd::Rows(1.0)));
             }
-            if k(Key::PageUp) || (k(Key::Space) && shift) {
+            if !pdf && (k(Key::PageUp) || (k(Key::Space) && shift)) {
                 out.push(Action::Scroll(ScrollCmd::Pages(-1.0)));
             }
-            if k(Key::PageDown) || (k(Key::Space) && !shift) {
+            if !pdf && (k(Key::PageDown) || (k(Key::Space) && !shift)) {
                 out.push(Action::Scroll(ScrollCmd::Pages(1.0)));
             }
-            if k(Key::Home) {
+            if !pdf && k(Key::Home) {
                 out.push(Action::Scroll(ScrollCmd::Home));
             }
-            if k(Key::End) {
+            if !pdf && k(Key::End) {
                 out.push(Action::Scroll(ScrollCmd::End));
             }
             out
@@ -323,8 +351,14 @@ impl ViewerApp {
                     self.view.status = "Search works in the text view.".into();
                 }
             }
+            Action::Next if self.is_pdf() => self.step_pdf(ctx, 1),
+            Action::Prev if self.is_pdf() => self.step_pdf(ctx, -1),
             Action::Next => self.search(true),
             Action::Prev => self.search(false),
+            Action::Page(delta) => self.step_pdf(ctx, delta),
+            Action::PageEdge(last) => {
+                self.step_pdf(ctx, if last { isize::MAX } else { isize::MIN })
+            }
             Action::ZoomIn => self.view.zoom = (self.view.zoom * 1.25).min(64.0),
             Action::ZoomOut => self.view.zoom = (self.view.zoom / 1.25).max(0.05),
             Action::ZoomFit => {
@@ -376,6 +410,72 @@ impl ViewerApp {
         }
     }
 
+    fn pdf(&self) -> Option<&PdfHandle> {
+        match &self.state {
+            State::Ready(r) => match &r.loaded.content {
+                Content::Image(doc) => doc.pdf.as_ref(),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn is_pdf(&self) -> bool {
+        self.pdf().is_some()
+    }
+
+    /// Ask the PDF worker for another page. The worker renders it in
+    /// the background. The old page stays visible until the new page
+    /// is ready.
+    fn step_pdf(&mut self, ctx: &egui::Context, delta: isize) {
+        let (Some(pdf), view) = (
+            match &self.state {
+                State::Ready(r) => match &r.loaded.content {
+                    Content::Image(doc) => doc.pdf.as_ref(),
+                    _ => None,
+                },
+                _ => None,
+            },
+            &mut self.view,
+        ) else {
+            return;
+        };
+        if let Some(page) = step_page(view.page, delta, pdf.pages) {
+            pdf.request(page, self.generation, &self.page_tx, ctx);
+            view.page = page;
+            view.status.clear();
+        }
+    }
+
+    fn handle_page(&mut self, ctx: &egui::Context, reply: PageReply) {
+        if reply.tag != self.generation || reply.page != self.view.page {
+            return;
+        }
+        let State::Ready(r) = &mut self.state else {
+            return;
+        };
+        let Content::Image(doc) = &mut r.loaded.content else {
+            return;
+        };
+        let Some(pdf) = doc.pdf.as_mut() else {
+            return;
+        };
+        match reply.result {
+            Ok(pixels) => {
+                doc.width = pixels.size[0] as u32;
+                doc.height = pixels.size[1] as u32;
+                pdf.page = reply.page;
+                r.texture = Some(ctx.load_texture("image", pixels, TextureOptions::LINEAR));
+                self.view.zoom = 1.0;
+                self.view.pan = egui::Vec2::ZERO;
+            }
+            Err(e) => {
+                self.view.page = pdf.page;
+                self.view.status = e;
+            }
+        }
+    }
+
     fn is_text_view(&self) -> bool {
         matches!(&self.state, State::Ready(r)
         if !self.view.hex
@@ -421,6 +521,7 @@ impl ViewerApp {
                     percent: self.percent(),
                 };
                 let size_text;
+                let page_note;
                 if let State::Ready(r) = &self.state {
                     bar.kind = Some(r.loaded.kind.as_str());
                     if let Some(size) = r.loaded.size {
@@ -428,6 +529,12 @@ impl ViewerApp {
                         bar.size = Some(size_text.as_str());
                     }
                     bar.note = r.loaded.note.as_deref();
+                    if let Content::Image(doc) = &r.loaded.content
+                        && let Some(pdf) = &doc.pdf
+                    {
+                        page_note = format!("Page {} of {}", self.view.page + 1, pdf.pages);
+                        bar.note = Some(page_note.as_str());
+                    }
                 }
                 chrome::draw_top_bar(ui.painter(), rect, cell, p, &bar);
             });
@@ -444,9 +551,10 @@ impl ViewerApp {
                 State::Ready(r) if matches!(r.loaded.content, Content::Markdown(_)) => {
                     if self.view.source { "Render" } else { "Source" }
                 }
+                _ if self.is_pdf() => "Next",
                 _ => "",
             },
-            "",
+            if self.is_pdf() { "Prev" } else { "" },
             "Search",
             "",
             "",
@@ -471,6 +579,8 @@ impl ViewerApp {
                         Some(1) => Some(Action::Wrap),
                         Some(2 | 9) => Some(Action::Close),
                         Some(3) => Some(Action::Hex),
+                        Some(4) if self.is_pdf() => Some(Action::Page(1)),
+                        Some(5) if self.is_pdf() => Some(Action::Page(-1)),
                         Some(4) => Some(Action::Source),
                         Some(6) => Some(Action::Search),
                         _ => None,
@@ -581,6 +691,9 @@ impl eframe::App for ViewerApp {
         let ctx = ui.ctx().clone();
         while let Ok(m) = self.messages.try_recv() {
             self.handle_message(&ctx, m);
+        }
+        while let Ok(reply) = self.page_rx.try_recv() {
+            self.handle_page(&ctx, reply);
         }
         while let Ok((generation, result)) = self.load_rx.try_recv() {
             self.handle_result(&ctx, generation, result);
