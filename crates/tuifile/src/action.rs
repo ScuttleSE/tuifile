@@ -2,7 +2,7 @@
 
 use tuifile_core::SortKey;
 
-use crate::{dialog::DialogAction, panel::PanelId};
+use crate::{dialog::DialogAction, panel::PanelId, viewer::ViewerAction};
 
 /// A command that the user can start with a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -103,6 +103,10 @@ pub enum Action {
     /// Start the action of the function key with this number, 1 to 10.
     /// A click on the function key bar gives it.
     FunctionKey(u8),
+    /// Open the cursor file in the terminal viewer.
+    View,
+    /// An action in the terminal viewer.
+    Viewer(ViewerAction),
     /// An action in the open dialog.
     Dialog(DialogAction),
 }

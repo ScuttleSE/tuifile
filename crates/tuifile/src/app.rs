@@ -26,6 +26,7 @@ use crate::{
     state::{SavedState, Side, StartPlan},
     theme::Theme,
     ui,
+    viewer::{Content, Viewer, ViewerAction},
     watch::WatchHandle,
 };
 
@@ -71,6 +72,13 @@ pub enum AppEvent {
     },
     /// A message from a job of the job queue.
     Job(JobEvent),
+    /// The terminal viewer read its file.
+    ViewLoaded {
+        /// The number of the load.
+        generation: u64,
+        /// The content, or the text of the error.
+        result: Result<Content, String>,
+    },
     /// The directory of a panel changed on the disk.
     DirChanged {
         /// The panel.
@@ -189,6 +197,10 @@ pub struct App {
     pub progress_hidden: bool,
     /// The size of the screen in character cells.
     pub screen: Rect,
+    /// The terminal viewer. It covers the panels when it is open.
+    pub viewer: Option<Viewer>,
+    viewer_keys: Keymap,
+    view_generation: u64,
     clicks: ClickTracker,
     quit_pending: bool,
     dialog_keys: Keymap,
@@ -241,6 +253,9 @@ impl App {
             progress_hidden: false,
             screen: Rect::new(0, 0, 80, 24),
             clicks: ClickTracker::default(),
+            viewer: None,
+            viewer_keys: Keymap::viewer(),
+            view_generation: 0,
             quit_pending: false,
             dialog_keys: Keymap::dialog(),
             watch: None,
@@ -460,9 +475,16 @@ impl App {
                 self.active = panel;
                 self.panels[panel].tab_mut().sort_by(key, show_hidden);
             }
+            Action::View => self.open_viewer(),
+            Action::Viewer(a) => self.handle_viewer_action(a),
             Action::FunctionKey(n) => {
                 let key = KeyEvent::new(crossterm::event::KeyCode::F(n), KeyModifiers::NONE);
-                match self.keymap.action(&key) {
+                let keymap = if self.viewer.is_some() {
+                    &self.viewer_keys
+                } else {
+                    &self.keymap
+                };
+                match keymap.action(&key) {
                     Some(Action::FunctionKey(_)) | None => {}
                     Some(a) => return self.handle_action(a),
                 }
@@ -472,6 +494,62 @@ impl App {
         self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
+    }
+
+    /// Open the cursor entry in the terminal viewer. A directory opens in the panel.
+    fn open_viewer(&mut self) {
+        let tab = self.panels[self.active].tab();
+        let Some(e) = tab.cursor_entry() else {
+            return;
+        };
+        if e.is_dir_like() {
+            let target = tab.open_target();
+            self.navigate(target);
+            return;
+        }
+        let dir = tab.location();
+        let location = Location::new(dir.vfs.clone(), dir.path.join(e.name()));
+        self.view_generation += 1;
+        let generation = self.view_generation;
+        self.viewer = Some(Viewer::new(location.path.clone(), generation));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let result = crate::viewer::load(&location).await;
+            let _ = tx.send(AppEvent::ViewLoaded { generation, result });
+        });
+    }
+
+    /// The size of the text area of the terminal viewer: columns and rows.
+    fn viewer_size(&self) -> (usize, usize) {
+        let body = ui::viewer_body(self.screen);
+        (usize::from(body.width), usize::from(body.height))
+    }
+
+    fn handle_viewer_action(&mut self, action: ViewerAction) {
+        let (width, height) = self.viewer_size();
+        let Some(v) = &mut self.viewer else {
+            return;
+        };
+        match action {
+            ViewerAction::Close => self.viewer = None,
+            ViewerAction::Search => {
+                let needle = v.needle.clone();
+                self.open_dialog(Dialog::input(
+                    "Search",
+                    "Text to find. Upper case letters make the case important:",
+                    needle,
+                    Purpose::ViewerSearch,
+                ));
+            }
+            ViewerAction::SearchNext | ViewerAction::SearchPrev => {
+                let forward = action == ViewerAction::SearchNext;
+                if !v.needle.is_empty() && !v.find(forward, width) {
+                    let text = format!("Not found: {}", v.needle);
+                    self.status_message = Some((text, Severity::Warn));
+                }
+            }
+            other => v.handle(other, width, height),
+        }
     }
 
     /// Change the state for a message from a background task.
@@ -519,6 +597,13 @@ impl App {
                 self.show_question();
                 if self.quit_pending && self.jobs.is_idle() {
                     self.quit = true;
+                }
+            }
+            AppEvent::ViewLoaded { generation, result } => {
+                if let Some(v) = &mut self.viewer
+                    && v.generation == generation
+                {
+                    v.loaded(result);
                 }
             }
             AppEvent::DirChanged { panel } => {
@@ -861,6 +946,14 @@ impl App {
             self.mark_pattern(*on, text);
             return;
         }
+        if let (Purpose::ViewerSearch, Some(0)) = (&purpose, button) {
+            if let Some(v) = &mut self.viewer {
+                v.needle = text.to_string();
+                v.found = None;
+            }
+            self.handle_viewer_action(ViewerAction::SearchNext);
+            return;
+        }
         let (spec, select) = match (purpose, button) {
             (Purpose::Transfer { mode, sources }, Some(b @ (0 | 1))) => {
                 let text = text.trim();
@@ -946,6 +1039,10 @@ impl App {
                         self.handle_dialog_action(a);
                         self.dirty = true;
                     }
+                } else if self.viewer.is_some() {
+                    if let Some(action) = self.viewer_keys.action(&key) {
+                        self.handle_action(action);
+                    }
                 } else if let Some(action) = self.keymap.action(&key) {
                     self.handle_action(action);
                 }
@@ -977,6 +1074,25 @@ impl App {
                 self.status_message = None;
                 self.handle_dialog_action(DialogAction::Push(i));
                 self.dirty = true;
+            }
+            return;
+        }
+        if self.viewer.is_some() {
+            let bar = ui::viewer_key_bar(self.screen);
+            let action = match m.kind {
+                MouseKind::WheelUp => {
+                    Some(Action::Viewer(ViewerAction::Scroll(-mouse::WHEEL_ROWS)))
+                }
+                MouseKind::WheelDown => {
+                    Some(Action::Viewer(ViewerAction::Scroll(mouse::WHEEL_ROWS)))
+                }
+                MouseKind::Left if m.row == bar.y && bar.height > 0 => {
+                    ui::function_key_at(m.col, bar.width).map(|n| Action::FunctionKey(n + 1))
+                }
+                _ => None,
+            };
+            if let Some(a) = action {
+                self.handle_action(a);
             }
             return;
         }
@@ -1335,6 +1451,57 @@ mod tests {
         app.dialogs.clear();
         app.handle_mouse(at(MouseKind::Left, 3, 1), t);
         assert!(app.panels[0].tab().order().descending);
+    }
+
+    #[tokio::test]
+    async fn viewer_opens_searches_and_closes() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let text: String = (0..100).map(|i| format!("line {i}\n")).collect();
+        std::fs::write(dir.path().join("a.txt"), text).expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(80, 24);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(key(KeyCode::F(3)));
+        while app.viewer.as_ref().is_some_and(|v| v.content.is_none()) {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        let mut term = Terminal::new(TestBackend::new(80, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let screen = format!("{}", term.backend());
+        assert!(screen.contains("line 0"), "{screen}");
+        assert!(screen.contains("Text, wrap"), "{screen}");
+        assert!(screen.contains("7Search"), "{screen}");
+        app.handle_input(key(KeyCode::Char('/')));
+        type_text(&mut app, "line 50");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.viewer.as_ref().map(|v| v.top), Some(50));
+        app.handle_input(key(KeyCode::Char('n')));
+        assert!(matches!(&app.status_message, Some((m, _)) if m == "Not found: line 50"));
+        // The wheel scrolls. A click on F10 in the bar closes the viewer.
+        app.handle_mouse(
+            crate::mouse::MouseInput {
+                kind: MouseKind::WheelUp,
+                col: 5,
+                row: 5,
+            },
+            std::time::Instant::now(),
+        );
+        assert_eq!(app.viewer.as_ref().map(|v| v.top), Some(47));
+        app.handle_mouse(
+            crate::mouse::MouseInput {
+                kind: MouseKind::Left,
+                col: 75,
+                row: 23,
+            },
+            std::time::Instant::now(),
+        );
+        assert!(app.viewer.is_none());
+        app.handle_input(key(KeyCode::Char('/')));
+        assert!(app.dialogs.is_empty());
     }
 
     #[test]

@@ -17,6 +17,7 @@ use crate::{
     ops::Running,
     panel::{Row, Tab},
     theme::Theme,
+    viewer::{Content, HEX_WIDTH, ViewMode, Viewer, wrap_cells},
 };
 
 /// The number of lines under the panels. Later steps use them for the
@@ -115,15 +116,25 @@ pub fn draw(frame: &mut Frame, app: &App) {
     if let Some(bg) = t.bg {
         frame.render_widget(Block::default().style(Style::default().bg(bg)), area);
     }
-    let Some(areas) = Areas::new(area) else {
+    if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
         draw_too_small(frame, area, t);
+        return;
+    }
+    if let Some(v) = &app.viewer {
+        draw_viewer(frame, area, v, app.status_message.as_ref(), t);
+        if let Some(d) = app.dialogs.last() {
+            draw_dialog(frame, area, d, t);
+        }
+        return;
+    }
+    let Some(areas) = Areas::new(area) else {
         return;
     };
     for (id, rect) in areas.panels.into_iter().enumerate() {
         draw_panel(frame, rect, app.panels[id].tab(), id == app.active, t);
     }
     draw_status(frame, areas.status, app);
-    draw_key_bar(frame, areas.keys, t);
+    draw_key_bar(frame, areas.keys, &FUNCTION_KEYS, t);
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
     } else if app.progress_visible()
@@ -460,7 +471,7 @@ fn buttons_line(d: &Dialog, width: usize, t: &Theme) -> Line<'static> {
 const FUNCTION_KEYS: [(&str, bool); 10] = [
     ("Help", false),
     ("Rename", true),
-    ("View", false),
+    ("View", true),
     ("Edit", false),
     ("Copy", true),
     ("Move", true),
@@ -470,11 +481,11 @@ const FUNCTION_KEYS: [(&str, bool); 10] = [
     ("Exit", true),
 ];
 
-fn draw_key_bar(frame: &mut Frame, rect: Rect, t: &Theme) {
+fn draw_key_bar(frame: &mut Frame, rect: Rect, keys: &[(&str, bool); 10], t: &Theme) {
     let bar = base_style(t);
     let total = usize::from(rect.width);
     let mut spans = Vec::new();
-    for (i, (label, ready)) in FUNCTION_KEYS.iter().enumerate() {
+    for (i, (label, ready)) in keys.iter().enumerate() {
         let start = total * i / 10;
         let end = total * (i + 1) / 10;
         let cell = end - start;
@@ -493,6 +504,206 @@ fn draw_key_bar(frame: &mut Frame, rect: Rect, t: &Theme) {
         spans.push(Span::styled(fit(label, label_width), bar.fg(label_color)));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)).style(bar), rect);
+}
+
+/// The text area of the terminal viewer: all lines except the first and the last.
+pub fn viewer_body(area: Rect) -> Rect {
+    Rect::new(
+        area.x,
+        area.y.saturating_add(1),
+        area.width,
+        area.height.saturating_sub(2),
+    )
+}
+
+/// The function key bar of the terminal viewer: the last line.
+pub fn viewer_key_bar(area: Rect) -> Rect {
+    if area.height < 2 {
+        return Rect::default();
+    }
+    Rect::new(area.x, area.bottom() - 1, area.width, 1)
+}
+
+fn draw_viewer(
+    frame: &mut Frame,
+    area: Rect,
+    v: &Viewer,
+    message: Option<&(String, Severity)>,
+    t: &Theme,
+) {
+    let base = base_style(t);
+    let title_rect = Rect::new(area.x, area.y, area.width, 1);
+    let body = viewer_body(area);
+    let mode = match v.mode {
+        ViewMode::Text if v.wrap => "Text, wrap",
+        ViewMode::Text => "Text",
+        ViewMode::Hex => "Hex",
+    };
+    let mut right = match &v.content {
+        Some(c) if c.truncated() => format!(
+            "{mode} │ first {} of {} │ {:>3}%",
+            human_size(c.data().len() as u64),
+            human_size(c.size()),
+            v.percent()
+        ),
+        Some(c) => format!("{mode} │ {} │ {:>3}%", human_size(c.size()), v.percent()),
+        None => mode.to_string(),
+    };
+    right.push(' ');
+    let right_width = right.width();
+    let path = v.path.to_string_lossy();
+    let left_width = usize::from(area.width).saturating_sub(right_width + 1);
+    let mut spans = vec![
+        Span::styled(
+            format!(
+                " {}",
+                fit(
+                    &fit_left(&path, left_width.saturating_sub(1)),
+                    left_width.saturating_sub(1)
+                )
+            ),
+            base.fg(t.accent).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(" ", base),
+    ];
+    if let Some((text, severity)) = message {
+        let color = match severity {
+            Severity::Info => t.fg,
+            Severity::Warn => t.warn,
+            Severity::Error => t.crit,
+        };
+        spans = vec![
+            Span::styled(
+                format!(" {}", fit(text, left_width.saturating_sub(1))),
+                base.fg(color),
+            ),
+            Span::styled(" ", base),
+        ];
+    }
+    spans.push(Span::styled(right, base.fg(t.muted)));
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(base.bg(t.border)),
+        title_rect,
+    );
+    let lines = match (&v.content, &v.error) {
+        (_, Some(e)) => vec![Line::from(Span::styled(e.clone(), base.fg(t.crit)))],
+        (None, None) => vec![Line::from(Span::styled("Loading…", base.fg(t.muted)))],
+        (Some(c), None) => match v.mode {
+            ViewMode::Text => text_lines(v, c, body, t),
+            ViewMode::Hex => hex_lines(v, c, body, t),
+        },
+    };
+    frame.render_widget(Paragraph::new(lines).style(base), body);
+    let labels: [(&str, bool); 10] = [
+        ("", false),
+        (if v.wrap { "Unwrap" } else { "Wrap" }, true),
+        ("Quit", true),
+        (
+            if v.mode == ViewMode::Hex {
+                "Text"
+            } else {
+                "Hex"
+            },
+            true,
+        ),
+        ("", false),
+        ("", false),
+        ("Search", true),
+        ("", false),
+        ("", false),
+        ("Quit", true),
+    ];
+    draw_key_bar(frame, viewer_key_bar(area), &labels, t);
+}
+
+/// The style of a cell of the viewer. Bytes of the last match have the cursor color.
+fn viewer_style(v: &Viewer, offset: usize, t: &Theme) -> Style {
+    match v.found {
+        Some((s, e)) if (s..e).contains(&offset) => Style::default()
+            .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
+            .bg(t.accent2),
+        _ => Style::default().fg(t.fg),
+    }
+}
+
+/// Make the spans of a row of cells. Neighbor cells with one style share a span.
+fn cell_spans(v: &Viewer, cells: &[(char, usize)], t: &Theme) -> Line<'static> {
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    let mut text = String::new();
+    let mut style = None;
+    for &(c, offset) in cells {
+        let s = viewer_style(v, offset, t);
+        if style.is_some_and(|old| old != s) {
+            spans.push(Span::styled(std::mem::take(&mut text), style.unwrap_or(s)));
+        }
+        style = Some(s);
+        text.push(c);
+    }
+    if let Some(s) = style {
+        spans.push(Span::styled(text, s));
+    }
+    Line::from(spans)
+}
+
+fn text_lines(v: &Viewer, c: &Content, body: Rect, t: &Theme) -> Vec<Line<'static>> {
+    let (width, height) = (usize::from(body.width), usize::from(body.height));
+    let mut out = Vec::with_capacity(height);
+    let mut line = v.top;
+    let mut skip = v.top_sub;
+    while out.len() < height && line < c.line_count() {
+        let cells = c.line_cells(line);
+        if v.wrap {
+            for row in wrap_cells(&cells, width).into_iter().skip(skip) {
+                if out.len() == height {
+                    break;
+                }
+                out.push(cell_spans(v, row, t));
+            }
+        } else {
+            let mut start = 0;
+            let mut col = 0;
+            while start < cells.len() && col < v.left {
+                col += cells[start].0.width().unwrap_or(1);
+                start += 1;
+            }
+            let rows = wrap_cells(&cells[start..], width);
+            out.push(cell_spans(v, rows[0], t));
+        }
+        skip = 0;
+        line += 1;
+    }
+    out
+}
+
+fn hex_lines(v: &Viewer, c: &Content, body: Rect, t: &Theme) -> Vec<Line<'static>> {
+    let data = c.data();
+    let muted = Style::default().fg(t.muted);
+    (v.top..c.hex_rows())
+        .take(usize::from(body.height))
+        .map(|row| {
+            let start = row * HEX_WIDTH;
+            let end = (start + HEX_WIDTH).min(data.len());
+            let mut spans = vec![Span::styled(format!("{start:08x}  "), muted)];
+            for i in 0..HEX_WIDTH {
+                let gap = if i == 7 { "  " } else { " " };
+                let text = match data.get(start + i).filter(|_| start + i < end) {
+                    Some(b) => format!("{b:02x}{gap}"),
+                    None => format!("  {gap}"),
+                };
+                spans.push(Span::styled(text, viewer_style(v, start + i, t)));
+            }
+            spans.push(Span::styled(" ", muted));
+            for (i, b) in data[start..end].iter().enumerate() {
+                let ch = if b.is_ascii_graphic() || *b == b' ' {
+                    char::from(*b)
+                } else {
+                    '.'
+                };
+                spans.push(Span::styled(ch.to_string(), viewer_style(v, start + i, t)));
+            }
+            Line::from(spans)
+        })
+        .collect()
 }
 
 fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {

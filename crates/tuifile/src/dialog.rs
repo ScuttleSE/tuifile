@@ -89,6 +89,8 @@ pub enum Purpose {
         /// Mark or unmark.
         on: bool,
     },
+    /// Search in the terminal viewer. The input line has the text.
+    ViewerSearch,
     /// The error question of a job.
     JobError(JobId),
     /// The conflict question of a job.

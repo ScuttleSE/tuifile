@@ -13,6 +13,7 @@ pub mod state;
 pub mod terminal;
 pub mod theme;
 pub mod ui;
+pub mod viewer;
 pub mod watch;
 pub mod window;
 

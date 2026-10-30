@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::{action::Action, dialog::DialogAction};
+use crate::{action::Action, dialog::DialogAction, viewer::ViewerAction};
 
 /// A key and its modifiers, in a normalized form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -93,9 +93,45 @@ impl Keymap {
             (KeyCode::F(8), shift, Action::Delete),
             (KeyCode::Delete, shift, Action::Delete),
             (KeyCode::F(12), none, Action::ShowJobs),
+            (KeyCode::F(3), none, Action::View),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
+        }
+        k
+    }
+
+    /// Make the keymap of the terminal viewer.
+    pub fn viewer() -> Self {
+        let none = KeyModifiers::NONE;
+        let shift = KeyModifiers::SHIFT;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Esc, none, ViewerAction::Close),
+            (KeyCode::F(3), none, ViewerAction::Close),
+            (KeyCode::F(10), none, ViewerAction::Close),
+            (KeyCode::Char('q'), none, ViewerAction::Close),
+            (KeyCode::Up, none, ViewerAction::Scroll(-1)),
+            (KeyCode::Down, none, ViewerAction::Scroll(1)),
+            (KeyCode::PageUp, none, ViewerAction::PageUp),
+            (KeyCode::PageDown, none, ViewerAction::PageDown),
+            (KeyCode::Char(' '), none, ViewerAction::PageDown),
+            (KeyCode::Home, none, ViewerAction::Home),
+            (KeyCode::End, none, ViewerAction::End),
+            (KeyCode::Left, none, ViewerAction::Left),
+            (KeyCode::Right, none, ViewerAction::Right),
+            (KeyCode::F(2), none, ViewerAction::ToggleWrap),
+            (KeyCode::Char('w'), none, ViewerAction::ToggleWrap),
+            (KeyCode::F(4), none, ViewerAction::ToggleHex),
+            (KeyCode::Char('h'), none, ViewerAction::ToggleHex),
+            (KeyCode::F(7), none, ViewerAction::Search),
+            (KeyCode::Char('/'), none, ViewerAction::Search),
+            (KeyCode::F(7), shift, ViewerAction::SearchNext),
+            (KeyCode::Char('n'), none, ViewerAction::SearchNext),
+            (KeyCode::Char('p'), none, ViewerAction::SearchPrev),
+        ];
+        for (code, modifiers, action) in table {
+            k.bind(KeyChord::new(code, modifiers), Action::Viewer(action));
         }
         k
     }
@@ -264,6 +300,25 @@ mod tests {
             k.dialog_action(&key(KeyCode::Char('a'), KeyModifiers::CONTROL)),
             None
         );
+    }
+
+    #[test]
+    fn viewer_keys() {
+        let k = Keymap::viewer();
+        let none = KeyModifiers::NONE;
+        let v = |a| Some(Action::Viewer(a));
+        assert_eq!(k.action(&key(KeyCode::Esc, none)), v(ViewerAction::Close));
+        assert_eq!(k.action(&key(KeyCode::F(3), none)), v(ViewerAction::Close));
+        assert_eq!(
+            k.action(&key(KeyCode::F(4), none)),
+            v(ViewerAction::ToggleHex)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::F(7), KeyModifiers::SHIFT)),
+            v(ViewerAction::SearchNext)
+        );
+        let main = Keymap::double_commander();
+        assert_eq!(main.action(&key(KeyCode::F(3), none)), Some(Action::View));
     }
 
     #[test]
