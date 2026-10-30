@@ -14,7 +14,8 @@ use crate::entry::Entry;
 #[derive(Debug, Default, Clone, Copy)]
 pub struct LocalVfs;
 
-fn make_entry(name: Box<OsStr>, full: &Path, meta: &std::fs::Metadata) -> Entry {
+/// Make an entry from the metadata of `full`. A link gets its target.
+pub(crate) fn make_entry(name: Box<OsStr>, full: &Path, meta: &std::fs::Metadata) -> Entry {
     if meta.file_type().is_symlink() {
         let target = std::fs::read_link(full)
             .ok()

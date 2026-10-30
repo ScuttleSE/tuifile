@@ -82,6 +82,17 @@ impl Entry {
         self
     }
 
+    /// Set or remove the hidden flag. A search result uses it, because
+    /// its name is a path and the first byte does not tell the state.
+    pub fn with_hidden(mut self, hidden: bool) -> Self {
+        if hidden {
+            self.flags |= HIDDEN;
+        } else {
+            self.flags &= !HIDDEN;
+        }
+        self
+    }
+
     /// Mark the entry as a link with a missing target or a link loop.
     pub fn with_broken_link(mut self, broken: bool) -> Self {
         if broken {
@@ -173,9 +184,11 @@ impl Entry {
 
 /// Return the part of `name` after the last dot.
 ///
-/// A dot at position 0 does not start an extension.
+/// A dot at position 0 does not start an extension. When the name is a
+/// relative path, only the last component counts.
 pub(crate) fn extension_of(name: &OsStr) -> Option<&OsStr> {
     let b = name.as_bytes();
+    let b = b.rsplit(|&c| c == b'/').next().unwrap_or(b);
     let pos = b.iter().rposition(|&c| c == b'.')?;
     if pos == 0 {
         None
@@ -212,6 +225,10 @@ mod tests {
         assert_eq!(e("a.").extension(), Some(OsStr::new("")));
         assert!(e(".x").is_hidden());
         assert!(!e("x").is_hidden());
+        assert_eq!(e("a.d/noext").extension(), None);
+        assert_eq!(e("a.d/b.rs").extension(), Some(OsStr::new("rs")));
+        assert_eq!(e("src/.env").extension(), None);
+        assert!(!e(".x").with_hidden(false).is_hidden());
     }
 
     #[test]

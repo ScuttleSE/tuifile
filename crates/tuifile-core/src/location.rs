@@ -26,16 +26,26 @@ impl Location {
         Self::new(Arc::new(LocalVfs), path)
     }
 
-    /// Make a location for a child of this location.
+    /// Make a location for a child of this location. A child of a
+    /// result location is a local location, because the name of a result
+    /// is a path relative to the start directory.
     pub fn join(&self, name: impl AsRef<Path>) -> Location {
+        if self.vfs.search().is_some() {
+            return Location::local(self.path.join(name));
+        }
         Location {
             vfs: Arc::clone(&self.vfs),
             path: self.path.join(name),
         }
     }
 
-    /// Make the location of the parent. The root has no parent.
+    /// Make the location of the parent. The root has no parent. The
+    /// parent of a result location is its start directory as a local
+    /// location.
     pub fn parent(&self) -> Option<Location> {
+        if self.vfs.search().is_some() {
+            return Some(Location::local(self.path.clone()));
+        }
         self.path.parent().map(|p| Location {
             vfs: Arc::clone(&self.vfs),
             path: p.to_path_buf(),

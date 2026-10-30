@@ -21,4 +21,4 @@ pub use archive::ArchiveVfs;
 pub use entry::{Entry, EntryKind};
 pub use location::Location;
 pub use sort::{SortCache, SortKey, SortOrder, natural_cmp, sort_indices};
-pub use vfs::{DEFAULT_BATCH, LocalVfs, Vfs, VfsError, VfsResult};
+pub use vfs::{DEFAULT_BATCH, LocalVfs, SearchState, SearchVfs, Vfs, VfsError, VfsResult};

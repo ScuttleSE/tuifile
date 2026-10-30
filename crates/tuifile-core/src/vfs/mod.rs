@@ -1,6 +1,7 @@
 //! The VFS trait. A VFS gives access to a tree of files.
 
 mod local;
+mod search;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -13,6 +14,7 @@ use crate::entry::Entry;
 use crate::location::Location;
 
 pub use local::LocalVfs;
+pub use search::{SearchState, SearchVfs, hit_entry, relative_name};
 
 /// The default number of entries in a batch.
 pub const DEFAULT_BATCH: usize = 1024;
@@ -78,6 +80,11 @@ pub trait Vfs: Send + Sync + fmt::Debug {
 
     /// The location of the archive file, when the VFS shows an archive.
     fn source(&self) -> Option<&Location> {
+        None
+    }
+
+    /// The search results, when the VFS shows the results of a search.
+    fn search(&self) -> Option<&SearchVfs> {
         None
     }
 
