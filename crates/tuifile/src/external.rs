@@ -61,20 +61,7 @@ pub fn editor_argv(visual: Option<&OsStr>, editor: Option<&OsStr>, path: &Path) 
     argv
 }
 
-/// Make a set of patterns. A `;` separates the patterns. The case of
-/// the letters is not important.
-pub fn pattern_set(pattern: &str) -> Result<globset::GlobSet, String> {
-    let mut builder = globset::GlobSetBuilder::new();
-    for part in pattern.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-        let glob = globset::GlobBuilder::new(part)
-            .case_insensitive(true)
-            .literal_separator(true)
-            .build()
-            .map_err(|e| e.to_string())?;
-        builder.add(glob);
-    }
-    builder.build().map_err(|e| e.to_string())
-}
+pub use tuifile_core::config::pattern_set;
 
 /// The indices of the lines that match a file name, in the order of the
 /// lines. A line with a bad pattern or an empty command does not match.

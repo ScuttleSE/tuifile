@@ -5,8 +5,11 @@
 
 use std::{
     collections::BTreeMap,
-    env, fs, io,
+    env,
+    ffi::{OsStr, OsString},
+    fs, io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use serde::Deserialize;
@@ -33,6 +36,192 @@ pub struct Config {
     /// order of the file. The first pattern that matches wins.
     #[serde(deserialize_with = "ordered_pairs")]
     pub open: Vec<(String, String)>,
+    /// The previewers of the viewer, in the order of the file. The
+    /// first previewer that matches wins.
+    pub preview: Vec<Preview>,
+}
+
+/// The kind of output of a previewer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PreviewOutput {
+    /// The command writes text. The viewer shows it as text.
+    #[default]
+    Text,
+    /// The command writes the bytes of an image file.
+    Image,
+}
+
+/// A previewer: a command that makes the text or the image for the
+/// viewer. It is one entry `[[preview]]` of the config.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Preview {
+    /// The patterns of the file names. The syntax is the syntax of
+    /// the section `[open]`.
+    pub pattern: String,
+    /// The command line. The placeholder `%f` is the path of the file.
+    /// Without `%f`, the path is the last argument. `%%` is a percent
+    /// sign. Quotes group words. A shell does not run the command.
+    pub command: String,
+    /// The kind of output. The default is `text`.
+    #[serde(default)]
+    pub output: PreviewOutput,
+    /// The time limit in seconds. The default is 10.
+    #[serde(default)]
+    pub timeout: Option<u64>,
+}
+
+/// The default time limit of a previewer in seconds.
+pub const DEFAULT_PREVIEW_TIMEOUT: u64 = 10;
+/// The maximum time limit of a previewer in seconds.
+pub const MAX_PREVIEW_TIMEOUT: u64 = 3600;
+
+/// Make a set of patterns. A `;` separates the patterns. The case of
+/// the letters is not important.
+pub fn pattern_set(pattern: &str) -> Result<globset::GlobSet, String> {
+    let mut builder = globset::GlobSetBuilder::new();
+    for part in pattern.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let glob = globset::GlobBuilder::new(part)
+            .case_insensitive(true)
+            .literal_separator(true)
+            .build()
+            .map_err(|e| e.to_string())?;
+        builder.add(glob);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// Split a command line in words without a shell. Space and tab
+/// separate the words. Single quotes keep all characters. Double quotes
+/// keep all characters except `\` before `"` or `\`. Outside quotes,
+/// a `\` keeps the next character.
+pub fn split_command(text: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut started = false;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\n' => {
+                if started {
+                    words.push(std::mem::take(&mut word));
+                    started = false;
+                }
+            }
+            '\'' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        Some('\'') => break,
+                        Some(c) => word.push(c),
+                        None => return Err("a single quote is not closed".into()),
+                    }
+                }
+            }
+            '"' => {
+                started = true;
+                loop {
+                    match chars.next() {
+                        Some('"') => break,
+                        Some('\\') => match chars.next() {
+                            Some(c @ ('"' | '\\')) => word.push(c),
+                            Some(c) => {
+                                word.push('\\');
+                                word.push(c);
+                            }
+                            None => return Err("a double quote is not closed".into()),
+                        },
+                        Some(c) => word.push(c),
+                        None => return Err("a double quote is not closed".into()),
+                    }
+                }
+            }
+            '\\' => {
+                started = true;
+                match chars.next() {
+                    Some(c) => word.push(c),
+                    None => return Err("the command ends with a backslash".into()),
+                }
+            }
+            c => {
+                started = true;
+                word.push(c);
+            }
+        }
+    }
+    if started {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+impl Preview {
+    /// Check the previewer. The error text tells the problem.
+    fn validate(&self) -> Result<(), String> {
+        pattern_set(&self.pattern)?;
+        if split_command(&self.command)?.is_empty() {
+            return Err("the command is empty".into());
+        }
+        match self.timeout {
+            Some(0) => Err("the timeout must be more than 0".into()),
+            Some(t) if t > MAX_PREVIEW_TIMEOUT => Err(format!(
+                "the timeout must not be more than {MAX_PREVIEW_TIMEOUT}"
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// True when a file name matches the patterns.
+    pub fn matches(&self, name: &OsStr) -> bool {
+        pattern_set(&self.pattern).is_ok_and(|set| set.is_match(name))
+    }
+
+    /// The time limit.
+    pub fn timeout_limit(&self) -> Duration {
+        Duration::from_secs(self.timeout.unwrap_or(DEFAULT_PREVIEW_TIMEOUT))
+    }
+
+    /// The command line for a file. The first item is the program. The
+    /// path stays one argument, also when it has spaces or quotes.
+    pub fn argv(&self, path: &Path) -> Result<Vec<OsString>, String> {
+        let words = split_command(&self.command)?;
+        let mut used = false;
+        let mut argv: Vec<OsString> = words
+            .iter()
+            .map(|w| expand_word(w, path.as_os_str(), &mut used))
+            .collect();
+        if argv.is_empty() {
+            return Err("the command is empty".into());
+        }
+        if !used {
+            argv.push(path.as_os_str().to_os_string());
+        }
+        Ok(argv)
+    }
+}
+
+/// Replace `%f` with the path and `%%` with `%` in one word.
+fn expand_word(word: &str, path: &OsStr, used: &mut bool) -> OsString {
+    let mut out = OsString::new();
+    let mut rest = word;
+    while let Some(i) = rest.find('%') {
+        out.push(&rest[..i]);
+        let tail = &rest[i + 1..];
+        if let Some(t) = tail.strip_prefix('f') {
+            out.push(path);
+            *used = true;
+            rest = t;
+        } else if let Some(t) = tail.strip_prefix('%') {
+            out.push("%");
+            rest = t;
+        } else {
+            out.push("%");
+            rest = tail;
+        }
+    }
+    out.push(rest);
+    out
 }
 
 /// Read a table of strings. Keep the order of the file.
@@ -74,7 +263,18 @@ pub fn config_dir() -> Option<PathBuf> {
 impl Config {
     /// Parse the TOML text of a config file.
     pub fn parse(text: &str) -> Result<Self, String> {
-        toml::from_str(text).map_err(|e| crate::theme::toml_message(text, &e))
+        let config: Self =
+            toml::from_str(text).map_err(|e| crate::theme::toml_message(text, &e))?;
+        for p in &config.preview {
+            p.validate()
+                .map_err(|e| format!("[[preview]] \"{}\": {e}", p.pattern))?;
+        }
+        Ok(config)
+    }
+
+    /// The first previewer that matches a file name.
+    pub fn previewer_for(&self, name: &OsStr) -> Option<&Preview> {
+        self.preview.iter().find(|p| p.matches(name))
     }
 
     /// Read a config file. A missing file gives the defaults without
@@ -238,6 +438,118 @@ mod tests {
         let e = Config::parse("theme = \"a\"\neditor = 3\n").unwrap_err();
         assert!(e.starts_with("line 2: "), "{e}");
         assert!(!e.contains('\n'));
+    }
+
+    #[test]
+    fn parse_preview() {
+        let c = Config::parse(
+            "[[preview]]\npattern = \"*.docx\"\ncommand = \"pandoc -t plain %f\"\n\
+             [[preview]]\npattern = \"*.xcf;*.psd\"\ncommand = \"convert %f png:-\"\n\
+             output = \"image\"\ntimeout = 30\n",
+        )
+        .unwrap();
+        assert_eq!(c.preview.len(), 2);
+        assert_eq!(c.preview[0].output, PreviewOutput::Text);
+        assert_eq!(c.preview[0].timeout, None);
+        assert_eq!(c.preview[0].timeout_limit(), Duration::from_secs(10));
+        assert_eq!(c.preview[1].output, PreviewOutput::Image);
+        assert_eq!(c.preview[1].timeout_limit(), Duration::from_secs(30));
+        assert!(Config::parse("").unwrap().preview.is_empty());
+    }
+
+    #[test]
+    fn preview_errors() {
+        let bad = |t: &str| Config::parse(t).unwrap_err();
+        let e = bad("[[preview]]\npattern = \"*\"\ncommand = \"a\"\noutput = \"html\"\n");
+        assert!(e.starts_with("line "), "{e}");
+        assert!(!e.contains('\n'));
+        assert!(bad("[[preview]]\npattern = \"*\"\n").contains("command"));
+        assert!(bad("[[preview]]\ncommand = \"a\"\n").contains("pattern"));
+        assert!(bad("[[preview]]\npattern = \"*\"\ncommand = \"a\"\nx = 1\n").contains("x"));
+        let e = bad("[[preview]]\npattern = \"*\"\ncommand = \"  \"\n");
+        assert!(e.contains("[[preview]]") && e.contains("empty"), "{e}");
+        assert!(bad("[[preview]]\npattern = \"[\"\ncommand = \"a\"\n").contains("[[preview]]"));
+        assert!(bad("[[preview]]\npattern = \"*\"\ncommand = \"a 'b\"\n").contains("quote"));
+        assert!(
+            bad("[[preview]]\npattern = \"*\"\ncommand = \"a\"\ntimeout = 0\n").contains("timeout")
+        );
+        assert!(
+            bad("[[preview]]\npattern = \"*\"\ncommand = \"a\"\ntimeout = 99999\n")
+                .contains("timeout")
+        );
+    }
+
+    #[test]
+    fn preview_first_match_wins() {
+        let c = Config::parse(
+            "[[preview]]\npattern = \"*.TXT\"\ncommand = \"one\"\n\
+             [[preview]]\npattern = \"*\"\ncommand = \"two\"\n\
+             [[preview]]\npattern = \"*.txt\"\ncommand = \"three\"\n",
+        )
+        .unwrap();
+        let name = |n: &str| c.previewer_for(OsStr::new(n)).map(|p| p.command.as_str());
+        assert_eq!(name("a.txt"), Some("one"));
+        assert_eq!(name("a.md"), Some("two"));
+        assert!(Config::default().previewer_for(OsStr::new("a")).is_none());
+    }
+
+    fn argv(command: &str, path: &str) -> Vec<String> {
+        let p = Preview {
+            pattern: "*".into(),
+            command: command.into(),
+            output: PreviewOutput::Text,
+            timeout: None,
+        };
+        p.argv(Path::new(path))
+            .unwrap()
+            .into_iter()
+            .map(|s| s.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    #[test]
+    fn preview_argv() {
+        assert_eq!(
+            argv("pandoc -t plain %f", "/a b.docx"),
+            ["pandoc", "-t", "plain", "/a b.docx"]
+        );
+        assert_eq!(argv("cat", "/x"), ["cat", "/x"]);
+        assert_eq!(
+            argv("tool --in=%f -o -", "/x y"),
+            ["tool", "--in=/x y", "-o", "-"]
+        );
+        assert_eq!(argv("t %f %f", "/x"), ["t", "/x", "/x"]);
+        assert_eq!(argv("t 100%% %x", "/x"), ["t", "100%", "%x", "/x"]);
+        assert_eq!(
+            argv("t 'a b' \"c d\" e\\ f \"\"", "/x"),
+            ["t", "a b", "c d", "e f", "", "/x"]
+        );
+        // A name with quotes, semicolons, dollar signs and newlines stays one argument.
+        for name in [
+            "/it's \"q\".txt",
+            "/a;rm -rf ~.txt",
+            "/$(id) `id`.txt",
+            "/a\nb %f.txt",
+            "/-x",
+        ] {
+            assert_eq!(argv("t %f", name), ["t", name]);
+        }
+        assert!(split_command("a \"b").is_err());
+        assert!(split_command("a\\").is_err());
+        assert!(split_command("  ").unwrap().is_empty());
+    }
+
+    #[test]
+    fn preview_argv_non_utf8_path() {
+        use std::os::unix::ffi::OsStrExt;
+        let p = Preview {
+            pattern: "*".into(),
+            command: "t %f".into(),
+            output: PreviewOutput::Text,
+            timeout: None,
+        };
+        let path = Path::new(OsStr::from_bytes(b"/a\xffb"));
+        assert_eq!(p.argv(path).unwrap()[1].as_bytes(), b"/a\xffb");
     }
 
     #[test]

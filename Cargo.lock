@@ -3966,6 +3966,7 @@ dependencies = [
  "chrono",
  "criterion",
  "flate2",
+ "globset",
  "lzma-rust2 0.24.0",
  "rustix 1.1.6",
  "ruzstd",
