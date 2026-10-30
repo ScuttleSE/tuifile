@@ -5,7 +5,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use crossterm::event::{Event, EventStream, KeyEvent};
+use crossterm::event::{Event, EventStream, KeyEvent, KeyModifiers};
 use futures::{Stream, StreamExt};
 use ratatui::{Terminal, backend::Backend, layout::Rect};
 use std::{io, pin::Pin};
@@ -455,6 +455,17 @@ impl App {
             Action::Scroll { panel, delta } => {
                 let rows = self.list_rows;
                 self.panels[panel].tab_mut().scroll_by(delta, rows);
+            }
+            Action::SortColumn { panel, key } => {
+                self.active = panel;
+                self.panels[panel].tab_mut().sort_by(key, show_hidden);
+            }
+            Action::FunctionKey(n) => {
+                let key = KeyEvent::new(crossterm::event::KeyCode::F(n), KeyModifiers::NONE);
+                match self.keymap.action(&key) {
+                    Some(Action::FunctionKey(_)) | None => {}
+                    Some(a) => return self.handle_action(a),
+                }
             }
             Action::Dialog(_) => {}
         }
@@ -951,6 +962,22 @@ impl App {
     /// Change the state for a mouse input. `now` is the time of the input.
     fn handle_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
         if !self.dialogs.is_empty() || self.progress_visible() {
+            if m.kind != MouseKind::Left {
+                return;
+            }
+            let layout = match (self.dialogs.last(), self.jobs.running()) {
+                (Some(d), _) => ui::DialogLayout::new(self.screen, d),
+                (None, Some(r)) => {
+                    let d = ui::progress_dialog(r, self.jobs.waiting(), self.progress_selected);
+                    ui::DialogLayout::new(self.screen, &d)
+                }
+                (None, None) => return,
+            };
+            if let Some(i) = layout.button_at(m.col, m.row) {
+                self.status_message = None;
+                self.handle_dialog_action(DialogAction::Push(i));
+                self.dirty = true;
+            }
             return;
         }
         let Some(areas) = ui::Areas::new(self.screen) else {
@@ -1296,6 +1323,18 @@ mod tests {
         app.handle_action(Action::MakeDir);
         app.handle_mouse(at(MouseKind::Left, 60, 2), t);
         assert_eq!(app.active, 0);
+        // A click on "Cancel" closes the dialog.
+        let layout = ui::DialogLayout::new(app.screen, &app.dialogs[0]);
+        let b = layout.buttons[1];
+        app.handle_mouse(at(MouseKind::Left, b.x + 1, b.y), t);
+        assert!(app.dialogs.is_empty());
+        // A click on F7 in the function key bar opens the dialog again.
+        app.handle_mouse(at(MouseKind::Left, 65, 29), t);
+        assert!(matches!(app.dialogs[0].purpose, Purpose::MakeDir { .. }));
+        // A click on the header sorts. A second click changes the direction.
+        app.dialogs.clear();
+        app.handle_mouse(at(MouseKind::Left, 3, 1), t);
+        assert!(app.panels[0].tab().order().descending);
     }
 
     #[test]

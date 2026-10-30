@@ -1,5 +1,7 @@
 //! Actions that the keymap sends to the application.
 
+use tuifile_core::SortKey;
+
 use crate::{dialog::DialogAction, panel::PanelId};
 
 /// A command that the user can start with a key.
@@ -91,6 +93,16 @@ pub enum Action {
         /// The number of rows. A negative number scrolls up.
         delta: isize,
     },
+    /// Sort a panel by a column. A click on the column header gives it.
+    SortColumn {
+        /// The panel.
+        panel: PanelId,
+        /// The sort key of the column.
+        key: SortKey,
+    },
+    /// Start the action of the function key with this number, 1 to 10.
+    /// A click on the function key bar gives it.
+    FunctionKey(u8),
     /// An action in the open dialog.
     Dialog(DialogAction),
 }

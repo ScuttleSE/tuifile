@@ -213,27 +213,109 @@ fn job_status(app: &App) -> Option<String> {
     Some(s)
 }
 
+/// The position of a dialog and of its buttons on the screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogLayout {
+    /// The dialog with its border.
+    pub rect: Rect,
+    /// The lines of text after the wrap.
+    pub wrapped: Vec<String>,
+    /// The area of each button. A button that does not fit has an empty area.
+    pub buttons: Vec<Rect>,
+}
+
+impl DialogLayout {
+    /// Calculate the layout of a dialog in the center of `area`.
+    pub fn new(area: Rect, d: &Dialog) -> Self {
+        let buttons_width: usize = d.buttons.iter().map(|b| b.label.width() + 6).sum();
+        let text_width = d.lines.iter().map(|l| l.width()).max().unwrap_or(0);
+        let want = (text_width.max(buttons_width) + 4) as u16;
+        let width = want
+            .clamp(DIALOG_MIN_WIDTH, DIALOG_MAX_WIDTH)
+            .min(area.width.saturating_sub(2));
+        let wrapped: Vec<String> = d
+            .lines
+            .iter()
+            .flat_map(|l| wrap(l, usize::from(width.saturating_sub(4)).max(1)))
+            .collect();
+        let text_lines =
+            wrapped.len() + usize::from(d.gauge.is_some()) + usize::from(d.input.is_some());
+        let body = text_lines + 2;
+        let height = (body as u16 + 2).min(area.height);
+        let rect = Rect::new(
+            area.x + (area.width - width) / 2,
+            area.y + (area.height - height) / 2,
+            width,
+            height,
+        );
+        let inner = Block::default().borders(Borders::ALL).inner(rect);
+        let y = inner.y + text_lines as u16 + 1;
+        let total: usize = d.buttons.iter().map(|b| b.label.width() + 4).sum::<usize>()
+            + 2 * d.buttons.len().saturating_sub(1);
+        let mut x = usize::from(inner.x) + usize::from(inner.width).saturating_sub(total) / 2;
+        let mut buttons = Vec::with_capacity(d.buttons.len());
+        for b in &d.buttons {
+            let w = b.label.width() + 4;
+            let r = Rect::new(x as u16, y, w as u16, 1).intersection(inner);
+            buttons.push(if y < inner.bottom() {
+                r
+            } else {
+                Rect::default()
+            });
+            x += w + 2;
+        }
+        Self {
+            rect,
+            wrapped,
+            buttons,
+        }
+    }
+
+    /// The index of the button at a cell.
+    pub fn button_at(&self, col: u16, row: u16) -> Option<usize> {
+        let pos = ratatui::layout::Position::new(col, row);
+        self.buttons.iter().position(|r| r.contains(pos))
+    }
+}
+
+/// The index of the function key at column `col` of a bar of `width` columns.
+///
+/// The first key has the index 0.
+pub fn function_key_at(col: u16, width: u16) -> Option<u8> {
+    let (col, width) = (usize::from(col), usize::from(width));
+    (0..10u8).find(|&i| {
+        let i = usize::from(i);
+        col >= width * i / 10 && col < width * (i + 1) / 10
+    })
+}
+
+/// The sort key of the column at column `col` of a header of `width` columns.
+///
+/// The space between two columns gives `None`.
+pub fn column_at(col: u16, width: u16) -> Option<SortKey> {
+    let cols = Columns::new(usize::from(width));
+    let col = usize::from(col);
+    let mut start = 0;
+    for (w, key) in [
+        (cols.name, SortKey::Name),
+        (cols.ext, SortKey::Extension),
+        (cols.size, SortKey::Size),
+        (cols.date, SortKey::Time),
+    ] {
+        if w == 0 {
+            continue;
+        }
+        if col >= start && col < start + w {
+            return Some(key);
+        }
+        start += w + 1;
+    }
+    None
+}
+
 /// Draw a dialog in the center of `area`. All dialogs use this layout.
 pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
-    let buttons_width: usize = d.buttons.iter().map(|b| b.label.width() + 6).sum();
-    let text_width = d.lines.iter().map(|l| l.width()).max().unwrap_or(0);
-    let want = (text_width.max(buttons_width) + 4) as u16;
-    let width = want
-        .clamp(DIALOG_MIN_WIDTH, DIALOG_MAX_WIDTH)
-        .min(area.width.saturating_sub(2));
-    let wrapped: Vec<String> = d
-        .lines
-        .iter()
-        .flat_map(|l| wrap(l, usize::from(width.saturating_sub(4)).max(1)))
-        .collect();
-    let body = wrapped.len() + usize::from(d.gauge.is_some()) + usize::from(d.input.is_some()) + 2;
-    let height = (body as u16 + 2).min(area.height);
-    let rect = Rect::new(
-        area.x + (area.width - width) / 2,
-        area.y + (area.height - height) / 2,
-        width,
-        height,
-    );
+    let DialogLayout { rect, wrapped, .. } = DialogLayout::new(area, d);
     let border = match d.tone {
         Tone::Normal => t.accent,
         Tone::Warn => t.warn,

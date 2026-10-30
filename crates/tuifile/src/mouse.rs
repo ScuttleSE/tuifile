@@ -9,7 +9,11 @@ use std::time::{Duration, Instant};
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::{action::Action, panel::Tab, ui::Areas};
+use crate::{
+    action::Action,
+    panel::Tab,
+    ui::{self, Areas},
+};
 
 /// The longest time between the two clicks of a double click.
 pub const DOUBLE_CLICK: Duration = Duration::from_millis(400);
@@ -94,6 +98,20 @@ fn row_at(list: Rect, tab: &Tab, y: u16) -> Option<usize> {
 /// `double` is true when the input is the second click of a double click.
 pub fn action(areas: &Areas, tabs: [&Tab; 2], input: MouseInput, double: bool) -> Option<Action> {
     let pos = input.position();
+    let click = matches!(input.kind, MouseKind::Left);
+    if areas.keys.contains(pos) {
+        let n = ui::function_key_at(input.col - areas.keys.x, areas.keys.width)?;
+        return click.then_some(Action::FunctionKey(n + 1));
+    }
+    if let Some(panel) = areas.headers.iter().position(|r| r.contains(pos))
+        && click
+    {
+        let h = areas.headers[panel];
+        return Some(match ui::column_at(input.col - h.x, h.width) {
+            Some(key) => Action::SortColumn { panel, key },
+            None => Action::ActivatePanel(panel),
+        });
+    }
     let panel = areas.panels.iter().position(|r| r.contains(pos))?;
     let list = areas.lists[panel];
     let row = if list.contains(pos) {
@@ -164,9 +182,28 @@ mod tests {
         // Below the last row of the left panel: only activate the panel.
         let a = action(&areas, tabs, at(MouseKind::Left, 3, 20), false);
         assert_eq!(a, Some(Action::ActivatePanel(0)));
-        // The header line activates the panel in this step.
+        // The header sorts. The space between two columns only activates the panel.
         let a = action(&areas, tabs, at(MouseKind::Left, 3, 1), false);
-        assert_eq!(a, Some(Action::ActivatePanel(0)));
+        assert_eq!(
+            a,
+            Some(Action::SortColumn {
+                panel: 0,
+                key: tuifile_core::SortKey::Name
+            })
+        );
+        let a = action(&areas, tabs, at(MouseKind::Left, 98, 1), false);
+        assert_eq!(
+            a,
+            Some(Action::SortColumn {
+                panel: 1,
+                key: tuifile_core::SortKey::Size
+            })
+        );
+        // The bar has 10 keys of 10 columns. Column 45 is F5.
+        let a = action(&areas, tabs, at(MouseKind::Left, 45, 29), false);
+        assert_eq!(a, Some(Action::FunctionKey(5)));
+        let a = action(&areas, tabs, at(MouseKind::WheelUp, 45, 29), false);
+        assert_eq!(a, None);
         let a = action(&areas, tabs, at(MouseKind::WheelDown, 70, 10), false);
         assert_eq!(a, Some(Action::Scroll { panel: 1, delta: 3 }));
         // The status bar is not a panel.

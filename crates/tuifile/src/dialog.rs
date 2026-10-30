@@ -294,6 +294,11 @@ impl Dialog {
                     i.delete();
                 }
             }
+            DialogAction::Push(k) if k < self.buttons.len() => {
+                self.selected = k;
+                return Outcome::Pushed(k);
+            }
+            DialogAction::Push(_) => {}
             DialogAction::Char(c) => match &mut self.input {
                 Some(i) => i.insert(c),
                 None => {
@@ -334,6 +339,8 @@ pub enum DialogAction {
     Delete,
     /// Write a character, or push the button with this hotkey.
     Char(char),
+    /// Push the button with this index. A mouse click gives it.
+    Push(usize),
 }
 
 #[cfg(test)]
