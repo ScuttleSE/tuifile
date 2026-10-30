@@ -143,6 +143,26 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     put("misc/empty.txt", b"", 6)?;
     put("misc/size-1k.bin", &[0xa5; 1024], 7)?;
     put("misc/size-5m.bin", &vec![0x5a; 5 * 1024 * 1024], 8)?;
+
+    // Test data for the terminal viewer.
+    let log: String = (1..=100_000)
+        .map(|i| format!("{i:06} INFO request {i} done in {} ms\n", i % 97))
+        .collect();
+    put("view/big.log", log.as_bytes(), 0)?;
+    let long: String = (1..=40)
+        .map(|i| format!("{i:02} {}END\n", "long line text ".repeat(i * 3)))
+        .collect();
+    put("view/long-lines.txt", long.as_bytes(), 0)?;
+    put(
+        "view/tabs-and-utf8.txt",
+        "a\tb\tc\nåäö 日本語 🎉\nctrl:\x01\x02 end\r\n".as_bytes(),
+        0,
+    )?;
+    let mut bad = b"latin1: caf".to_vec();
+    bad.extend_from_slice(&[0xe9, b'\n']);
+    put("view/latin1.txt", &bad, 0)?;
+    let binary: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
+    put("view/binary.dat", &binary, 0)?;
     for (i, sz) in [10usize, 300, 7_000, 90_000, 1_200_000].iter().enumerate() {
         put(
             &format!("sizes/file-{sz}.dat"),
