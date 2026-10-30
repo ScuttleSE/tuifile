@@ -48,6 +48,41 @@ push. Keep five handoffs in `docs/handoff/`. Move older handoffs to
 
 Give searches and large reads to a subagent. Keep only its summary.
 
+## UAT
+
+A UAT (user acceptance test) is a test of the look and feel by the
+user. A milestone is complete only when the user approves its UAT.
+
+Prepare a UAT at these times:
+
+- At the end of each milestone.
+- At the end of a step that changes the look of the TUI or the viewer,
+  for example a new dialog or a new theme.
+
+Do these steps:
+
+1. Make sure that all checks pass and that all commits are pushed.
+2. Write `docs/uat/NN-<name>.md`. Use the next number. Use
+   `docs/uat/TEMPLATE.md`.
+3. Write tests that the user can do in 15 minutes or less. Tell what
+   the user must do and what the user must see. Include the speed, the
+   layout, the colors and the keys.
+4. Write a handoff. Set the UAT as the next step in `docs/STATUS.md`.
+5. Commit and push. Then stop and tell the user that the UAT is ready.
+   Do not start the next step.
+
+After the UAT, the user writes the results in the UAT document or in
+the conversation. Then do these steps:
+
+1. Write each problem as a task in the UAT document, in the section
+   "Changes from this UAT".
+2. Fix the problems. Commit each fix alone.
+3. When the user approves, set the result to "Approved". Then the
+   milestone is complete.
+
+`cargo xtask demo-dir <path>` makes a directory with test data for the
+UAT. Add new types of test data when a milestone needs them.
+
 ## Workspace
 
 | Crate | Function |

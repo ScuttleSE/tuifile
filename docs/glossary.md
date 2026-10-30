@@ -40,6 +40,7 @@ use". The tool `doclint` finds these words.
 | **hotlist** | The list of directories that the user saved for fast access. | "bookmarks", "favorites" |
 | **milestone** | One part of the plan in `docs/PLAN.md`. | |
 | **step** | One part of a milestone. One session of an agent does one step. | |
+| **UAT** | User acceptance test. A test of the look and feel by the user at the end of a milestone. | |
 | **handoff** | A document that records the result of one step. The next agent reads it first. | |
 
 ## Words with a special use

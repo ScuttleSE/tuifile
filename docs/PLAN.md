@@ -251,3 +251,7 @@ On Sway, the user can use a rule for the window, for example:
 | 8 | Add the viewer, version 2: PDF, Markdown, audio, video, fonts and previewers from the config. |
 | 9 | Add the search (`nucleo`), multi-rename, the directory compare and the preview panel. |
 | 10 | Add SFTP, then FTP. |
+
+Each milestone ends with a UAT. The user tests the look and feel. The
+milestone is complete only when the user approves the UAT. `AGENTS.md`
+gives the procedure.
