@@ -52,6 +52,8 @@ pub const CONFLICT_BUTTONS: [Button; 5] = [
     Button::new("Skip all", 'a'),
     Button::new("Stop", 't'),
 ];
+/// The buttons of the find dialog.
+pub const FIND_BUTTONS: [Button; 2] = [Button::new("Find", 'f'), Button::new("Cancel", 'c')];
 /// The buttons of the progress dialog.
 pub const PROGRESS_BUTTONS: [Button; 2] =
     [Button::new("Background", 'b'), Button::new("Stop", 't')];
@@ -102,6 +104,11 @@ pub enum Purpose {
     MarkPattern {
         /// Mark or unmark.
         on: bool,
+    },
+    /// Search for files. The fields are the name patterns and the text.
+    Find {
+        /// The directory where the search starts.
+        start: PathBuf,
     },
     /// Search in the terminal viewer. The input line has the text.
     ViewerSearch,

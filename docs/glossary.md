@@ -43,6 +43,7 @@ use". The tool `doclint` finds these words.
 | **previewer** | The part of the viewer that shows one file type, for example images. The user can add a previewer with a command in the config. | |
 | **placeholder** | A code in a command line of the config or in a name pattern that the program replaces. `%f` is the path of the file. `[N]` is the old name. | |
 | **fuzzy match** | A match where the characters of the filter occur in the name in the same order, but not always next to each other. | |
+| **form dialog** | A dialog with more than one input line. Tab moves the focus through the fields and the buttons. | |
 | **find dialog** | The dialog that Alt+F7 opens. It starts a search for files. | |
 | **result window** | The window that shows the results of a search. It covers the panels. | |
 | **quick filter** | A filter of the entries of the active panel. Ctrl+S opens it. | |

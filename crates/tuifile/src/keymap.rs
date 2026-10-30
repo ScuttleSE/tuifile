@@ -4,7 +4,10 @@ use std::collections::HashMap;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
-use crate::{action::Action, dialog::DialogAction, menu::MenuAction, viewer::ViewerAction};
+use crate::{
+    action::Action, dialog::DialogAction, find_window::FindAction, menu::MenuAction,
+    viewer::ViewerAction,
+};
 
 /// A key and its modifiers, in a normalized form.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -191,6 +194,7 @@ impl Keymap {
             (KeyCode::Char('x'), ctrl, Action::ClipCut),
             (KeyCode::Char('v'), ctrl, Action::ClipPaste),
             (KeyCode::Char('c'), KeyModifiers::ALT, Action::CopyPaths),
+            (KeyCode::F(7), KeyModifiers::ALT, Action::Find),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -231,6 +235,40 @@ impl Keymap {
             k.bind(KeyChord::new(code, modifiers), Action::Viewer(action));
         }
         k
+    }
+
+    /// Make the keymap of the result window of the search.
+    ///
+    /// [`Keymap::results_action`] adds the text keys for the filter.
+    pub fn results() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Up, FindAction::Up),
+            (KeyCode::Down, FindAction::Down),
+            (KeyCode::PageUp, FindAction::PageUp),
+            (KeyCode::PageDown, FindAction::PageDown),
+            (KeyCode::Home, FindAction::Home),
+            (KeyCode::End, FindAction::End),
+            (KeyCode::Backspace, FindAction::Backspace),
+            (KeyCode::Enter, FindAction::Confirm),
+            (KeyCode::F(3), FindAction::View),
+            (KeyCode::Esc, FindAction::Close),
+            (KeyCode::F(10), FindAction::Close),
+        ];
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::Results(action));
+        }
+        k
+    }
+
+    /// Find the action of a key in the result window. A text key gives
+    /// a character for the filter.
+    pub fn results_action(&self, event: &KeyEvent) -> Option<Action> {
+        if let Some(a) = self.action(event) {
+            return Some(a);
+        }
+        text_char(event).map(|c| Action::Results(FindAction::Char(c)))
     }
 
     /// Make the keymap of the theme menu.
@@ -387,6 +425,37 @@ mod tests {
         assert_eq!(
             k.action(&key(KeyCode::F(10), KeyModifiers::NONE)),
             Some(Action::Quit)
+        );
+    }
+
+    #[test]
+    fn find_keys() {
+        let k = Keymap::double_commander();
+        assert_eq!(
+            k.action(&key(KeyCode::F(7), KeyModifiers::ALT)),
+            Some(Action::Find)
+        );
+        let r = Keymap::results();
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            r.results_action(&key(KeyCode::Enter, none)),
+            Some(Action::Results(FindAction::Confirm))
+        );
+        assert_eq!(
+            r.results_action(&key(KeyCode::F(3), none)),
+            Some(Action::Results(FindAction::View))
+        );
+        assert_eq!(
+            r.results_action(&key(KeyCode::F(10), none)),
+            Some(Action::Results(FindAction::Close))
+        );
+        assert_eq!(
+            r.results_action(&key(KeyCode::Char('q'), none)),
+            Some(Action::Results(FindAction::Char('q')))
+        );
+        assert_eq!(
+            r.results_action(&key(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+            None
         );
     }
 

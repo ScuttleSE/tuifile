@@ -2,7 +2,10 @@
 
 use tuifile_core::SortKey;
 
-use crate::{dialog::DialogAction, menu::MenuAction, panel::PanelId, viewer::ViewerAction};
+use crate::{
+    dialog::DialogAction, find_window::FindAction, menu::MenuAction, panel::PanelId,
+    viewer::ViewerAction,
+};
 
 /// A command that the user can start with a key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,10 +170,14 @@ pub enum Action {
     ClipPaste,
     /// Put the full paths of the entries in the clipboard as text.
     CopyPaths,
+    /// Open the find dialog.
+    Find,
+    /// An action in the result window of the search.
+    Results(FindAction),
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 49] = [
+const NAMED: [(&str, Action); 50] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -220,6 +227,7 @@ const NAMED: [(&str, Action); 49] = [
     ("clip_cut", Action::ClipCut),
     ("clip_paste", Action::ClipPaste),
     ("copy_paths", Action::CopyPaths),
+    ("find", Action::Find),
 ];
 
 impl Action {
@@ -249,5 +257,6 @@ mod tests {
         assert_eq!(names.len(), NAMED.len());
         assert_eq!(Action::from_name("copy"), Some(Action::Copy));
         assert_eq!(Action::from_name("Copy"), None);
+        assert_eq!(Action::from_name("find"), Some(Action::Find));
     }
 }

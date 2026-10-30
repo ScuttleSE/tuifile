@@ -45,6 +45,7 @@ Wayland window.
 | `ui` | The drawing code. It reads the state. It does not change the state. |
 | `window` | Window mode: the Wayland window, the grid backend and the conversion of keys. |
 | `viewer` | The terminal viewer (F3). |
+| `find_window` | The state of the result window of the search: the results, the fuzzy filter and the selection. |
 
 ## Rules of the design
 
@@ -290,6 +291,7 @@ code as an action, as a key does.
 | Click on a column header | Sort by the column. A second click changes the direction. |
 | Click on the function key bar | Start the action of the key. |
 | Click on a dialog button | Push the button. |
+| Click on a result in the result window | Select the result. A double click goes to the result. The wheel moves the selection. |
 
 ## Config
 
@@ -636,7 +638,8 @@ active panel. The dialog has these fields:
 | Text | Text in the content of the file. Lower-case text ignores the case. Empty text finds all files. | Empty |
 
 Tab and Shift+Tab move between the fields and the buttons. Enter starts
-the search.
+the search. The dialog is a form dialog. The focus moves through the
+fields and then through the buttons.
 
 The module `find` of `tuifile-core` does the search in a background
 thread. These rules apply:

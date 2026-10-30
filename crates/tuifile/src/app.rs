@@ -3,7 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use crossterm::event::{Event, EventStream, KeyEvent, KeyModifiers};
@@ -14,6 +14,7 @@ use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::config::Settings;
+use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
 use tuifile_core::theme::Theme as CoreTheme;
@@ -23,10 +24,11 @@ use crate::{
     action::Action,
     clipboard,
     dialog::{
-        CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, OK_BUTTON, Outcome,
-        PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, TextInput, Tone,
+        CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, FIND_BUTTONS, Field,
+        OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, TextInput, Tone,
     },
     external::{self, External, Programs},
+    find_window::{FindAction, FindWindow},
     keymap::{self, Keymap},
     menu::{
         AssocMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome, OpenKind, OpenMenu,
@@ -128,6 +130,20 @@ pub enum AppEvent {
     Pasted {
         /// The files, or the text of the error.
         result: Result<ClipFiles, String>,
+    },
+    /// A message from the file search.
+    Find {
+        /// The number of the search. Events of an older search are stale.
+        generation: u64,
+        /// The event.
+        event: FindEvent,
+    },
+    /// The file search did not start. An example is a bad name pattern.
+    FindFailed {
+        /// The number of the search.
+        generation: u64,
+        /// The text of the error.
+        message: String,
     },
     /// The viewer program stopped or did not connect.
     ViewerClosed {
@@ -424,6 +440,10 @@ pub struct App {
     pub viewer: Option<Viewer>,
     viewer_keys: Keymap,
     view_generation: u64,
+    /// The result window of the file search, when it is open. It covers the panels.
+    pub find: Option<FindWindow>,
+    find_keys: Keymap,
+    find_generation: u64,
     clicks: ClickTracker,
     mark_drag: Option<mouse::MarkDrag>,
     quit_pending: bool,
@@ -525,6 +545,9 @@ impl App {
             viewer: None,
             viewer_keys: Keymap::viewer(),
             view_generation: 0,
+            find: None,
+            find_keys: Keymap::results(),
+            find_generation: 0,
             quit_pending: false,
             dialog_keys: Keymap::dialog(),
             watch: None,
@@ -712,6 +735,8 @@ impl App {
             Action::CursorHome => self.panels[id].tab_mut().cursor_home(),
             Action::CursorEnd => self.panels[id].tab_mut().cursor_end(),
             Action::Open => self.open_cursor(),
+            Action::Find => self.open_find(),
+            Action::Results(a) => self.handle_find_action(a),
             Action::Parent => {
                 let target = self.panels[id].tab().parent_target();
                 self.navigate(target);
@@ -814,6 +839,8 @@ impl App {
                 let key = KeyEvent::new(crossterm::event::KeyCode::F(n), KeyModifiers::NONE);
                 let keymap = if self.viewer.is_some() {
                     &self.viewer_keys
+                } else if self.find.is_some() {
+                    &self.find_keys
                 } else {
                     &self.keymap
                 };
@@ -1448,6 +1475,11 @@ impl App {
         }
         let dir = tab.location();
         let location = Location::new(dir.vfs.clone(), dir.path.join(e.name()));
+        self.start_viewer(location);
+    }
+
+    /// Open a file in the terminal viewer. The load runs in a background task.
+    fn start_viewer(&mut self, location: Location) {
         self.view_generation += 1;
         let generation = self.view_generation;
         self.viewer = Some(Viewer::new(Path::new(&location.display()), generation));
@@ -1456,6 +1488,129 @@ impl App {
             let result = crate::viewer::load(&location).await;
             let _ = tx.send(AppEvent::ViewLoaded { generation, result });
         });
+    }
+
+    /// Open the find dialog. The search starts in the directory of the
+    /// active panel. An archive gives an error.
+    fn open_find(&mut self) {
+        let location = self.panels[self.active].tab().location();
+        if !location.is_local() {
+            self.open_dialog(Dialog::confirm(
+                "Find files",
+                vec!["The search works only in local directories. Leave the archive first.".into()],
+                &OK_BUTTON,
+                Tone::Danger,
+                Purpose::Notice,
+            ));
+            return;
+        }
+        let start = location.path.clone();
+        self.open_dialog(Dialog::form(
+            "Find files",
+            vec![format!("Search in {}", start.display())],
+            vec![
+                Field::new("Name (patterns, separated by ;)", "*"),
+                Field::new("Text in the file (empty: all files)", ""),
+            ],
+            &FIND_BUTTONS,
+            Purpose::Find { start },
+        ));
+    }
+
+    /// Open the result window and start the search in a blocking task.
+    fn start_find(&mut self, start: PathBuf, names: String, text: String) {
+        if let Some(old) = self.find.take() {
+            old.stop();
+        }
+        self.find_generation += 1;
+        let generation = self.find_generation;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.find = Some(FindWindow::new(generation, start.clone(), stop.clone()));
+        let mut spec = FindSpec::new(start);
+        if !names.is_empty() {
+            spec.names = names;
+        }
+        spec.text = text;
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let sink_tx = tx.clone();
+            let result = find::run(&spec, &stop, |event| {
+                let _ = sink_tx.send(AppEvent::Find { generation, event });
+            });
+            if let Err(message) = result {
+                let _ = tx.send(AppEvent::FindFailed {
+                    generation,
+                    message,
+                });
+            }
+        });
+    }
+
+    /// The number of result rows that the result window shows.
+    fn find_rows(&self) -> usize {
+        ui::find_list_rows(self.screen)
+    }
+
+    fn handle_find_action(&mut self, action: FindAction) {
+        let rows = self.find_rows();
+        let page = rows.saturating_sub(1).max(1) as isize;
+        let Some(w) = &mut self.find else {
+            return;
+        };
+        match action {
+            FindAction::Close => {
+                w.stop();
+                self.find = None;
+            }
+            FindAction::Confirm => {
+                let target = w.go_target();
+                w.stop();
+                if let Some((location, name)) = target {
+                    self.find = None;
+                    self.navigate(Some((location, Some(name))));
+                }
+            }
+            FindAction::View => {
+                if let Some(path) = w.view_target().map(Path::to_path_buf) {
+                    self.start_viewer(Location::local(path));
+                } else {
+                    self.status_message =
+                        Some(("Only a file opens in the viewer".into(), Severity::Info));
+                }
+            }
+            other => {
+                w.handle(other, page);
+                w.fix_scroll(rows);
+            }
+        }
+    }
+
+    /// Change the state for a mouse input in the result window. The wheel
+    /// moves the selection, a click selects and a double click goes to the result.
+    fn handle_find_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
+        let action = match m.kind {
+            MouseKind::WheelUp => Some(FindAction::Scroll(-mouse::WHEEL_ROWS)),
+            MouseKind::WheelDown => Some(FindAction::Scroll(mouse::WHEEL_ROWS)),
+            MouseKind::Left => {
+                let double = self.clicks.click(m.col, m.row, now);
+                let offset = self.find.as_ref().map_or(0, |w| w.offset);
+                let row = ui::FindAreas::new(self.screen)
+                    .and_then(|a| a.row_at(m.col, m.row, offset))
+                    .filter(|&i| self.find.as_ref().is_some_and(|w| w.row(i).is_some()));
+                if let Some(i) = row {
+                    self.handle_find_action(FindAction::Row(i));
+                    if double {
+                        self.handle_find_action(FindAction::Confirm);
+                    }
+                }
+                None
+            }
+            _ => None,
+        };
+        if let Some(a) = action {
+            self.handle_find_action(a);
+        }
+        self.dirty = true;
     }
 
     /// The size of the text area of the terminal viewer: columns and rows.
@@ -1541,6 +1696,28 @@ impl App {
                     && v.generation == generation
                 {
                     v.loaded(result);
+                }
+            }
+            AppEvent::Find { generation, event } => {
+                if let Some(w) = self.find.as_mut().filter(|w| w.generation == generation) {
+                    w.apply(event);
+                    let rows = self.find_rows();
+                    if let Some(w) = &mut self.find {
+                        w.fix_scroll(rows);
+                    }
+                }
+            }
+            AppEvent::FindFailed {
+                generation,
+                message,
+            } => {
+                if self
+                    .find
+                    .as_ref()
+                    .is_some_and(|w| w.generation == generation)
+                {
+                    self.find = None;
+                    self.status_message = Some((message, Severity::Error));
                 }
             }
             AppEvent::CommandDone { command, result } => self.command_done(command, result),
@@ -1723,6 +1900,14 @@ impl App {
 
     /// Do the work of a closed dialog. `button` is `None` after Esc.
     fn finish_dialog(&mut self, dialog: Dialog, button: Option<usize>) {
+        if let Purpose::Find { start } = &dialog.purpose {
+            if button == Some(0) {
+                let names = dialog.field_text(0).trim().to_string();
+                let text = dialog.field_text(1).to_string();
+                self.start_find(start.clone(), names, text);
+            }
+            return;
+        }
         let text = dialog.text().to_string();
         match dialog.purpose {
             Purpose::JobError(id) => {
@@ -2238,6 +2423,10 @@ impl App {
                     if let Some(action) = self.viewer_keys.action(&key) {
                         self.handle_action(action);
                     }
+                } else if self.find.is_some() {
+                    if let Some(action) = self.find_keys.results_action(&key) {
+                        self.handle_action(action);
+                    }
                 } else if !self.command.text().is_empty()
                     && let Some(action) = self.command_keys.action(&key)
                 {
@@ -2498,6 +2687,9 @@ impl App {
                 }
             }
             return;
+        }
+        if self.viewer.is_none() && self.find.is_some() {
+            return self.handle_find_mouse(m, now);
         }
         if self.viewer.is_some() {
             let bar = ui::viewer_key_bar(self.screen);
@@ -3871,5 +4063,136 @@ mod tests {
             Some(Input::Resize { cols: 5, rows: 6 })
         );
         assert_eq!(Input::from_crossterm(Event::FocusGained), None);
+    }
+
+    async fn finish_find(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while app
+            .find
+            .as_ref()
+            .is_some_and(|w| w.state == crate::find_window::SearchState::Running)
+        {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+    }
+
+    fn alt_f7() -> Input {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        Input::Key(KeyEvent::new(KeyCode::F(7), KeyModifiers::ALT))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_dialog_window_filter_and_enter() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        std::fs::write(dir.path().join("sub/target.txt"), b"needle").expect("write");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+
+        app.handle_input(alt_f7());
+        assert_eq!(app.dialogs.len(), 1);
+        assert_eq!(app.dialogs[0].field_text(0), "*");
+        // Tab moves to the Text field. The text finds only target.txt.
+        app.handle_input(key(KeyCode::Tab));
+        type_text(&mut app, "needle");
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.dialogs.is_empty());
+        finish_find(&mut app, &mut rx).await;
+        let w = app.find.as_ref().expect("window");
+        assert_eq!(w.total(), 1);
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(text.contains("sub/target.txt"), "{text}");
+        assert!(text.contains("1 of 1"), "{text}");
+        assert!(text.contains("Done"), "{text}");
+
+        // A filter that matches nothing empties the list. Enter stays.
+        type_text(&mut app, "zzzz");
+        assert_eq!(app.find.as_ref().map(FindWindow::shown_len), Some(0));
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.find.is_some());
+        for _ in 0..4 {
+            app.handle_input(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "targ");
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.find.is_none());
+        settle(&mut app, &mut rx).await;
+        let tab = app.panels[0].tab();
+        assert_eq!(tab.location().path, dir.path().join("sub"));
+        assert_eq!(
+            tab.cursor_entry().map(|e| e.name().to_os_string()),
+            Some("target.txt".into())
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_f3_views_a_file_and_esc_stops() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_input(alt_f7());
+        app.handle_input(key(KeyCode::Enter));
+        finish_find(&mut app, &mut rx).await;
+        type_text(&mut app, "a.txt");
+        app.handle_input(key(KeyCode::F(3)));
+        assert!(app.viewer.is_some());
+        // Keys go to the viewer. Closing it shows the window again.
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.viewer.is_none());
+        assert!(app.find.is_some());
+        // A directory does not open in the viewer.
+        for _ in 0..5 {
+            app.handle_input(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "sub");
+        app.handle_input(key(KeyCode::F(3)));
+        assert!(app.viewer.is_none());
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.find.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_drops_events_of_an_old_search_and_reports_a_bad_pattern() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_input(alt_f7());
+        app.handle_input(key(KeyCode::Enter));
+        finish_find(&mut app, &mut rx).await;
+        let generation = app.find.as_ref().map_or(0, |w| w.generation);
+        let hit = tuifile_core::find::FindHit {
+            path: dir.path().join("old"),
+            is_dir: false,
+        };
+        app.handle_app_event(AppEvent::Find {
+            generation: generation - 1,
+            event: FindEvent::Hits(vec![hit]),
+        });
+        assert_eq!(app.find.as_ref().map(FindWindow::total), Some(1));
+        app.handle_input(key(KeyCode::Esc));
+
+        // A pattern with a bad syntax closes the window with an error.
+        app.handle_input(alt_f7());
+        type_text(&mut app, "[");
+        app.handle_input(key(KeyCode::Enter));
+        let ev = rx.recv().await.expect("channel open");
+        app.handle_app_event(ev);
+        assert!(app.find.is_none());
+        assert!(matches!(app.status_message, Some((_, Severity::Error))));
     }
 }
