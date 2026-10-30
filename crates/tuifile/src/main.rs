@@ -19,7 +19,8 @@ Usage: tuifile [OPTIONS] [DIRECTORY]
 
 Without DIRECTORY, tuifile opens the directories of the last run.
 When the variable WAYLAND_DISPLAY is set, tuifile opens its own
-window. Otherwise it runs in the terminal.
+window. Otherwise it runs in the terminal. In an SSH session, it runs
+in the terminal. Use --window to open a window.
 
 Options:
   --window       Open a window. Stop with an error when Wayland is not
@@ -82,7 +83,7 @@ fn main() -> anyhow::Result<()> {
             anyhow::bail!("Wayland is not available. Set WAYLAND_DISPLAY or use --terminal.")
         }
         Mode::Window => true,
-        Mode::Auto => window::is_available(),
+        Mode::Auto => window::auto_window(window::is_available(), window::is_ssh()),
     };
     let cwd = env::current_dir()?;
     let arg = match start {

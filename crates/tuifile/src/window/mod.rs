@@ -43,6 +43,34 @@ pub fn is_available() -> bool {
     std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
 }
 
+/// True when the program runs in an SSH session.
+pub fn is_ssh() -> bool {
+    ["SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()))
+}
+
+/// True when the automatic mode opens a window.
+///
+/// In an SSH session, the program uses the terminal. A window can open
+/// on the remote desktop, which the user cannot see.
+pub fn auto_window(wayland: bool, ssh: bool) -> bool {
+    wayland && !ssh
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::auto_window;
+
+    #[test]
+    fn ssh_selects_terminal() {
+        assert!(auto_window(true, false));
+        assert!(!auto_window(true, true));
+        assert!(!auto_window(false, false));
+        assert!(!auto_window(false, true));
+    }
+}
+
 /// The size of the cells of the grid in points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct Metrics {
