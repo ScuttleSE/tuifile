@@ -12,6 +12,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph},
 };
 use tuifile_core::config::Connection;
+use tuifile_core::display::safe_name;
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -120,8 +121,27 @@ impl Areas {
     }
 }
 
-/// Draw the whole screen.
+/// Draw the whole screen. Then replace each unsafe character in the buffer.
 pub fn draw(frame: &mut Frame, app: &App) {
+    draw_screen(frame, app);
+    sanitize_buffer(frame.buffer_mut());
+}
+
+/// Replace each control character and each bidi character in the cells of `buf`.
+fn sanitize_buffer(buf: &mut ratatui::buffer::Buffer) {
+    for cell in &mut buf.content {
+        let symbol = cell.symbol();
+        if symbol.is_ascii() && !symbol.bytes().any(|b| b < 0x20 || b == 0x7f) {
+            continue;
+        }
+        let safe = safe_name(symbol).into_owned();
+        if safe != cell.symbol() {
+            cell.set_symbol(&safe);
+        }
+    }
+}
+
+fn draw_screen(frame: &mut Frame, app: &App) {
     let t = &app.theme;
     let area = frame.area();
     if let Some(bg) = t.bg {
@@ -622,7 +642,7 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border))
         .title(Span::styled(
-            format!(" {} ", d.title),
+            format!(" {} ", safe_name(&d.title)),
             Style::default().fg(border).add_modifier(Modifier::BOLD),
         ))
         .style(base);
@@ -1465,10 +1485,10 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
                 Severity::Warn => t.warn,
                 Severity::Error => t.crit,
             };
-            vec![Span::styled(text.clone(), base.fg(color))]
+            vec![Span::styled(safe_name(text).into_owned(), base.fg(color))]
         }
         (None, _) if app.connecting_text().is_some() => vec![Span::styled(
-            app.connecting_text().unwrap_or_default(),
+            safe_name(&app.connecting_text().unwrap_or_default()).into_owned(),
             base.fg(t.accent),
         )],
         (None, Some(Row::Entry(e))) => entry_info(e, t),
@@ -1489,7 +1509,7 @@ fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
     };
     let mut spans = vec![
         Span::styled(
-            e.name().to_string_lossy().into_owned(),
+            safe_name(&e.name().to_string_lossy()).into_owned(),
             if e.is_broken_link() {
                 base.fg(t.crit)
             } else {
@@ -1505,7 +1525,7 @@ fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
     ];
     if let Some(target) = e.link_target() {
         spans.push(Span::styled(
-            format!(" -> {}", target.to_string_lossy()),
+            format!(" -> {}", safe_name(&target.to_string_lossy())),
             base.fg(if e.is_broken_link() {
                 t.crit
             } else {
@@ -1698,7 +1718,7 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Th
         header,
     );
     if let Some(err) = tab.error() {
-        let p = Paragraph::new(err.to_string()).style(base_style(t).fg(t.crit));
+        let p = Paragraph::new(safe_name(err).into_owned()).style(base_style(t).fg(t.crit));
         frame.render_widget(p, body);
         return;
     }
@@ -1875,7 +1895,7 @@ fn row_line(
             Style::default().fg(t.dir).add_modifier(Modifier::BOLD),
         ),
         Row::Entry(e) => {
-            let full = e.name().to_string_lossy().into_owned();
+            let full = safe_name(&e.name().to_string_lossy()).into_owned();
             let (name, ext) = split_name(e, full);
             (name, ext, size_text(e), date_text(e), entry_style(e, t))
         }
@@ -2000,6 +2020,7 @@ fn fit_right(s: &str, width: usize) -> String {
 }
 
 fn truncate(s: &str, width: usize) -> String {
+    let s = &*safe_name(s);
     if s.width() <= width {
         return s.to_string();
     }
@@ -2021,6 +2042,7 @@ fn truncate(s: &str, width: usize) -> String {
 
 /// Cut `s` from the left to `width` columns. Put `…` at the start of a cut string.
 fn fit_left(s: &str, width: usize) -> String {
+    let s = &*safe_name(s);
     if s.width() <= width {
         return s.to_string();
     }
@@ -2268,5 +2290,47 @@ mod tests {
         assert_eq!(at(start + 15, a.buttons), Some(mr::FOCUS_CANCEL));
         assert_eq!(at(0, a.buttons), None);
         assert_eq!(at(0, a.list), None);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod safe_tests {
+    use super::*;
+    use ratatui::{Terminal, backend::TestBackend};
+
+    #[test]
+    fn row_line_has_no_control_character() {
+        let t = Theme::phosphor();
+        let e = Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new("a\x1b[31m\u{9b}\u{202e}b.txt")),
+            EntryKind::File,
+            1,
+            0,
+            0,
+            0o644,
+        );
+        let line = row_line(Row::Entry(&e), 60, &t, None, false);
+        let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert!(text.contains("a·[31m"));
+        assert!(!text.chars().any(tuifile_core::display::is_unsafe));
+    }
+
+    #[test]
+    fn buffer_is_sanitized() {
+        let mut term = Terminal::new(TestBackend::new(10, 1)).unwrap();
+        term.draw(|f| {
+            f.render_widget(Paragraph::new("a\u{202e}b\u{9b}c"), f.area());
+            sanitize_buffer(f.buffer_mut());
+        })
+        .unwrap();
+        let text: String = term
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|c| c.symbol())
+            .collect();
+        assert!(!text.chars().any(tuifile_core::display::is_unsafe));
     }
 }

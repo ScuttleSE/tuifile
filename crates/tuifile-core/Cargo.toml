@@ -41,6 +41,7 @@ sevenz-rust2 = { version = "0.24", default-features = false, features = ["compre
 lzma-rust2 = { version = "0.24", features = ["encoder"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 criterion.workspace = true
+unicode-width = "0.2"
 libunftp = { version = "0.24", default-features = false, features = ["ring"] }
 unftp-sbe-fs = "0.4"
 unftp-core = "0.1"

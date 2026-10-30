@@ -26,7 +26,7 @@ checks. The step column gives the step that does the check.
 
 | No. | Origin | Class | Area of tuifile | Check | Step | State |
 |---|---|---|---|---|---|---|
-| A1 | General | Control characters and escape sequences in names change the terminal. | The panels, the status bar, the dialogs, the find results, the tab bar and the viewer list. | Replace each control character in a name before the program draws it. | 11.2 | Open |
+| A1 | General | Control characters and escape sequences in names change the terminal. | The panels, the status bar, the dialogs, the find results, the tab bar and the viewer list. | Replace each control character in a name before the program draws it. | 11.2 | Fixed |
 | A2 | MC CVE-2000-1109, CVE-2004-1175, CVE-2012-4463 | A name with shell characters runs a command. | `tuifile/src/external.rs`, the associations, the previewers in `tuifile-view/src/load/tool.rs`. | Give each name as one argument. Do not put a name in a shell command. Test names with `;`, `$()`, quotes, a newline and a leading `-`. | 11.3 | Open |
 | A3 | MC CVE-2004-0231, DC #2022 | A temporary file has a name that other users can know. | The extract to a temporary directory, the viewer, the pack job. | Make each temporary directory with a random name and mode 0700. Open each temporary file with `O_EXCL`. | 11.3 | Open |
 | A4 | General | Other users can connect to the IPC socket. | `tuifile-core/src/ipc.rs`, `tuifile/src/view_link.rs`. | Put the socket in a directory with mode 0700, or set mode 0600 on the socket. | 11.3 | Open |
