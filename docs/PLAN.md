@@ -793,16 +793,26 @@ the method of the compare.
 |---|---|
 | Time | It is not in the other panel, or it is newer by more than 2 seconds. |
 | Size | It is not in the other panel, or the size is different. |
-| Content | It is not in the other panel, or the size is different, or the BLAKE3 hash is different. |
+| Content | It is not in the other panel, or the size is different, or the content is different. |
 
 The compare uses the names of the entries. It does not go into
 subdirectories. A directory gets a mark only when it is not in the
 other panel. The compare removes all old marks in the two panels.
 
+A file and a directory with the same name get a mark in both panels.
+A symbolic link is an entry. The compare uses the link and not its
+target. Two links are equal when their targets have the same text. The
+compare marks only the entries that show. A quick filter or hidden
+entries can hide a marked entry.
+
 The compare of the names, the times and the sizes occurs in a
 background task. The method Content reads the files in a job. The
 progress dialog shows the job. The job reads the files through the VFS.
-Thus the compare also operates in archives.
+Thus the compare also operates in archives. The job compares the bytes
+of the two files block by block. It stops at the first different block.
+A hash cannot stop early, thus the job does not use BLAKE3. A file that
+the job cannot read gets a mark in both panels. The job counts the
+error and continues. The status bar shows the number of errors.
 
 At the end, the status bar shows the number of marked entries in each
 panel. When no file is different, the status bar shows "The directories

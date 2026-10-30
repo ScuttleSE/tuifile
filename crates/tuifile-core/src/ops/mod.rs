@@ -4,6 +4,7 @@
 //! The functions in this module block. Run them in a blocking task. They
 //! obey the rules in "Integrity of files" in `docs/PLAN.md`.
 
+mod compare;
 mod copy;
 mod extract;
 mod multi_rename;
@@ -19,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+pub use compare::run_compare;
 pub use copy::{
     TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file, sync_dir,
 };

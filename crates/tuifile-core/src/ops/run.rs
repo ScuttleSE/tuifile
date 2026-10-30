@@ -97,6 +97,11 @@ pub struct Report {
     /// The entries that have a temporary name at the end of the job. Only
     /// the multi-rename sets them. Show each path to the user.
     pub left: Vec<PathBuf>,
+    /// The indices of the files that a compare found as different or
+    /// could not read. Only the compare job sets them.
+    pub differ: Vec<usize>,
+    /// The number of files that a compare could not read.
+    pub errors: usize,
 }
 
 /// The number of free bytes for a normal user in the file system of `path`.
