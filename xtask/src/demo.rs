@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{Duration, SystemTime};
 
+use tuifile_core::ops::{
+    ConflictChoice, Control, ErrorChoice, Handler, OpError, PackFormat, Progress, run_pack,
+};
+
 const MARKER: &str = ".tuifile-demo";
 const DEFAULT_MANY: usize = 100_000;
 
@@ -257,12 +261,104 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     put("noaccess-dir/inner.txt", b"no\n", 1)?;
     fs::set_permissions(root.join("noaccess-dir"), fs::Permissions::from_mode(0o000))?;
 
+    let archives = make_archives(root, &mut put)?;
+
     println!("Demo directory: {}", root.display());
+    println!("Archives: {archives}");
     println!("Files in many/: {many}");
     println!("Fifo: {}", if fifo { "yes" } else { "skipped" });
     println!("No access: noaccess/secret.txt, noaccess-dir/, ops/errors/unreadable.txt");
     println!("Size of ops/big.bin: {big_mib} MiB");
     Ok(())
+}
+
+/// The function that writes a test file.
+type PutFn<'a> = dyn FnMut(&str, &[u8], u64) -> std::io::Result<PathBuf> + 'a;
+
+/// A handler for the pack runner. It skips each error.
+struct Quiet;
+
+impl Handler for Quiet {
+    fn progress(&mut self, _: &Progress) {}
+    fn error(&mut self, e: &OpError) -> ErrorChoice {
+        eprintln!("pack: skip: {e}");
+        ErrorChoice::Skip
+    }
+    fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
+        ConflictChoice::Overwrite
+    }
+}
+
+/// Make test data for the archives of milestone 6. Return a summary.
+fn make_archives(root: &Path, put: &mut PutFn<'_>) -> std::io::Result<String> {
+    let dir = root.join("archives");
+    put("archives/content/readme.txt", b"Text in an archive.\n", 1)?;
+    put("archives/content/sub/deep.txt", b"deep\n", 2)?;
+    put(
+        "archives/content/sub/size-1m.bin",
+        &vec![b'z'; 1024 * 1024],
+        3,
+    )?;
+    let tool = put("archives/content/tool.sh", b"#!/bin/sh\necho hi\n", 4)?;
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o755))?;
+    symlink("readme.txt", dir.join("content/link-to-readme"))?;
+    let content = [dir.join("content")];
+    let ctl = Control::new();
+    let mut made = Vec::new();
+    for format in PackFormat::ALL {
+        let path = dir.join(format!("demo.{}", format.extension()));
+        let report = run_pack(&content, &path, format, &ctl, &mut Quiet);
+        if !report.stopped && path.is_file() {
+            made.push(format.extension().to_string());
+        }
+    }
+    // An archive in an archive.
+    let inner = [dir.join("demo.tar.gz")];
+    let nested = dir.join("nested.zip");
+    if !run_pack(&inner, &nested, PackFormat::Zip, &ctl, &mut Quiet).stopped {
+        made.push("nested.zip".into());
+    }
+    put(
+        "archives/broken.zip",
+        b"PK\x03\x04 this is not a zip file",
+        1,
+    )?;
+    put("archives/single.txt.gz", &gzip(b"one file in gzip\n"), 1)?;
+    for (name, format) in [("demo.cpio", "cpio"), ("demo.iso", "iso9660")] {
+        let ok = Command::new("bsdtar")
+            .arg(format!("--format={format}"))
+            .arg("-cf")
+            .arg(dir.join(name))
+            .arg("-C")
+            .arg(&dir)
+            .arg("content")
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        if ok {
+            made.push(name.into());
+        }
+    }
+    Ok(made.join(", "))
+}
+
+/// Compress data with the `gzip` tool. Return the data without
+/// compression when the tool is not available.
+fn gzip(data: &[u8]) -> Vec<u8> {
+    let child = Command::new("gzip")
+        .arg("-c")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn();
+    let Ok(mut child) = child else {
+        return data.to_vec();
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(data);
+    }
+    child
+        .wait_with_output()
+        .map_or_else(|_| data.to_vec(), |o| o.stdout)
 }
 
 fn reset_modes(p: &Path) {
