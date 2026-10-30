@@ -134,6 +134,7 @@ The default keymap is the keymap of Double Commander.
 | Insert | Set or remove the mark of the cursor entry. Move the cursor down. |
 | Space | Set or remove the mark. Calculate the size of a directory. |
 | `+` / `-` / `*` | Mark with a pattern. Unmark with a pattern. Invert the marks. |
+| Ctrl+A | Mark all entries. |
 | F3 | Open the terminal viewer. |
 | Shift+F3 | Open the file in the viewer in focused mode. |
 | F4 | Edit the file with `$EDITOR`. |
