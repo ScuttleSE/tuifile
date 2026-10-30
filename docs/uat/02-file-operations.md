@@ -77,4 +77,16 @@ These decisions need your opinion:
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+1. Test 7: Window mode does not show the line under the hotkey
+   letters. Fix: paint the underline in window mode.
+2. Tests 9 to 12: The user cannot show the progress dialog again after
+   Esc or "Background". Fix: add a key that shows the progress dialog.
+
+Do these tests again after the fixes:
+
+| No. | Do this | Expected result | Result |
+|---|---|---|---|
+| R1 | Do test 7 again in window mode. | The first letter of each button has a line under it, for example the O of Overwrite. | |
+| R2 | Start a copy of `big.bin`. Push Esc. | The status bar shows "Copy NN% · F12 shows". | |
+| R3 | Push F12. | The progress dialog shows again. The copy continues. | |
+| R4 | Push F12 when no job runs. | The status bar shows "No job runs". | |
