@@ -167,6 +167,14 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     put("view/latin1.txt", &bad, 0)?;
     let binary: Vec<u8> = (0..4096u32).map(|i| (i % 256) as u8).collect();
     put("view/binary.dat", &binary, 0)?;
+    put("view/gradient.bmp", &gradient_bmp(320, 200), 0)?;
+    put(
+        "view/shapes.svg",
+        b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"200\" height=\"120\">\
+          <rect x=\"10\" y=\"10\" width=\"80\" height=\"100\" fill=\"#3a7\"/>\
+          <circle cx=\"150\" cy=\"60\" r=\"40\" fill=\"#e64\"/></svg>\n",
+        0,
+    )?;
     for (i, sz) in [10usize, 300, 7_000, 90_000, 1_200_000].iter().enumerate() {
         put(
             &format!("sizes/file-{sz}.dat"),
@@ -344,6 +352,32 @@ fn make_archives(root: &Path, put: &mut PutFn<'_>) -> std::io::Result<String> {
 
 /// Compress data with the `gzip` tool. Return the data without
 /// compression when the tool is not available.
+/// Make a 24-bit BMP image with a color gradient.
+fn gradient_bmp(width: u32, height: u32) -> Vec<u8> {
+    let row = (width * 3).div_ceil(4) * 4;
+    let size = 54 + row * height;
+    let mut out = Vec::with_capacity(size as usize);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&[0, 0, 0, 0]);
+    out.extend_from_slice(&54u32.to_le_bytes());
+    out.extend_from_slice(&40u32.to_le_bytes());
+    out.extend_from_slice(&width.to_le_bytes());
+    out.extend_from_slice(&height.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&24u16.to_le_bytes());
+    out.extend_from_slice(&[0; 24]);
+    for y in 0..height {
+        for x in 0..width {
+            let r = (x * 255 / width) as u8;
+            let g = (y * 255 / height) as u8;
+            out.extend_from_slice(&[128, g, r]);
+        }
+        out.resize(out.len() + (row - width * 3) as usize, 0);
+    }
+    out
+}
+
 fn gzip(data: &[u8]) -> Vec<u8> {
     let child = Command::new("gzip")
         .arg("-c")
