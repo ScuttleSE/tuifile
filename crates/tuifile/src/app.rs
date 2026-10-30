@@ -17,10 +17,10 @@ use crate::{
     action::Action,
     dialog::{
         CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, Outcome,
-        PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, Tone,
+        PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, TextInput, Tone,
     },
     external::{self, External},
-    keymap::Keymap,
+    keymap::{self, Keymap},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
     panel::{LoadFail, Panel, PanelId},
@@ -79,6 +79,13 @@ pub enum AppEvent {
         generation: u64,
         /// The content, or the text of the error.
         result: Result<Content, String>,
+    },
+    /// A command of the command line stopped in window mode.
+    CommandDone {
+        /// The command.
+        command: String,
+        /// The output and the exit code, or the text of the error.
+        result: Result<external::Captured, String>,
     },
     /// An external program stopped. The message goes to the status bar.
     ExternalDone {
@@ -175,6 +182,22 @@ fn expand_home(text: &str) -> PathBuf {
     }
 }
 
+/// Remove `.` and `..` from a path without access to the file system.
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
 /// The state of the application.
 pub struct App {
     /// The two panels. The left panel is first.
@@ -205,6 +228,9 @@ pub struct App {
     pub screen: Rect,
     /// True in terminal mode. External programs then get the terminal.
     pub terminal_mode: bool,
+    /// The text of the command line.
+    pub command: TextInput,
+    command_keys: Keymap,
     /// An external program that the event loop must run.
     pub external: Option<External>,
     /// The terminal viewer. It covers the panels when it is open.
@@ -264,6 +290,8 @@ impl App {
             screen: Rect::new(0, 0, 80, 24),
             clicks: ClickTracker::default(),
             terminal_mode: false,
+            command: TextInput::default(),
+            command_keys: Keymap::command_line(),
             external: None,
             viewer: None,
             viewer_keys: Keymap::viewer(),
@@ -489,6 +517,7 @@ impl App {
             }
             Action::View => self.open_viewer(),
             Action::Edit => self.open_editor(),
+            Action::CommandLine(a) => self.handle_command_line(a),
             Action::Viewer(a) => self.handle_viewer_action(a),
             Action::FunctionKey(n) => {
                 let key = KeyEvent::new(crossterm::event::KeyCode::F(n), KeyModifiers::NONE);
@@ -507,6 +536,50 @@ impl App {
         self.dispatch_sorts();
         self.fix_scroll();
         self.dirty = true;
+    }
+
+    fn handle_command_line(&mut self, action: DialogAction) {
+        let c = &mut self.command;
+        match action {
+            DialogAction::Confirm => {
+                let text = std::mem::take(c).text().trim().to_string();
+                self.run_command(&text);
+            }
+            DialogAction::Cancel => *c = TextInput::default(),
+            DialogAction::Left => c.move_cursor(-1),
+            DialogAction::Right => c.move_cursor(1),
+            DialogAction::Home => c.home_end(false),
+            DialogAction::End => c.home_end(true),
+            DialogAction::Backspace => c.backspace(),
+            DialogAction::Delete => c.delete(),
+            DialogAction::Char(ch) => c.insert(ch),
+            DialogAction::NextButton | DialogAction::PrevButton | DialogAction::Push(_) => {}
+        }
+    }
+
+    /// Run a command of the command line in the directory of the active panel.
+    ///
+    /// The command `cd` changes the directory of the active panel.
+    fn run_command(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let dir = self.panels[self.active].tab().location().path.clone();
+        let cd = text
+            .strip_prefix("cd")
+            .filter(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace));
+        if let Some(rest) = cd {
+            let rest = rest.trim();
+            let target = if rest.is_empty() { "~" } else { rest };
+            let path = normalize(&dir.join(expand_home(target)));
+            let vfs = self.panels[self.active].tab().location().vfs.clone();
+            self.navigate(Some((Location::new(vfs, path), None)));
+            return;
+        }
+        self.external = Some(External::Shell {
+            command: text.to_string(),
+            dir,
+        });
     }
 
     /// Ask the event loop to edit the cursor file.
@@ -557,8 +630,53 @@ impl App {
                     let _ = tx.send(AppEvent::ExternalDone { message });
                 });
             }
-            External::Shell { .. } => {}
+            External::Shell { command, dir } => {
+                self.status_message = Some((format!("Running: {command}"), Severity::Info));
+                tokio::task::spawn_blocking(move || {
+                    let result = external::capture(&command, &dir).map_err(|e| e.to_string());
+                    let _ = tx.send(AppEvent::CommandDone { command, result });
+                });
+            }
         }
+    }
+
+    /// Show the result of a command of the command line in window mode.
+    ///
+    /// The output opens in the terminal viewer. A command without output
+    /// gives a message in the status bar.
+    fn command_done(&mut self, command: String, result: Result<external::Captured, String>) {
+        self.reload_panels();
+        let c = match result {
+            Ok(c) => c,
+            Err(e) => {
+                self.status_message = Some((format!("Cannot run {command}: {e}"), Severity::Error));
+                return;
+            }
+        };
+        let code = c.code.map_or_else(
+            || "stopped by a signal".to_string(),
+            |n| format!("exit code {n}"),
+        );
+        if c.output.is_empty() {
+            let severity = if c.code == Some(0) {
+                Severity::Info
+            } else {
+                Severity::Warn
+            };
+            self.status_message = Some((format!("{command}: {code}"), severity));
+            return;
+        }
+        if self.viewer.is_some() {
+            // Do not replace a file in the viewer. Only report the end.
+            self.status_message = Some((format!("{command}: {code}"), Severity::Info));
+            return;
+        }
+        let size = c.output.len() as u64;
+        let mut v = Viewer::new(Path::new(""), 0);
+        v.title = format!("$ {command} ({code})");
+        v.loaded(Ok(Content::new(c.output, size)));
+        v.mode = crate::viewer::ViewMode::Text;
+        self.viewer = Some(v);
     }
 
     /// Run an external program with the terminal. Call it after
@@ -569,7 +687,22 @@ impl App {
                 let argv = external::editor_from_env(&path);
                 external::run_in_terminal(&argv, path.parent()).map(|_| None)
             }
-            External::Shell { .. } => Ok(None),
+            External::Shell { command, dir } => {
+                use std::io::Write;
+                let mut out = std::io::stdout();
+                let _ = writeln!(out, "{}$ {command}", dir.display());
+                let status =
+                    external::run_in_terminal(&external::shell_argv(&command), Some(&dir))?;
+                let code = status.code().map_or_else(
+                    || "stopped by a signal".to_string(),
+                    |n| format!("exit code {n}"),
+                );
+                let _ = write!(out, "\n[{code}] Push Enter to go back to tuifile.");
+                let _ = out.flush();
+                let mut line = String::new();
+                let _ = std::io::stdin().read_line(&mut line);
+                Ok(Some((format!("{command}: {code}"), Severity::Info)))
+            }
         })
         .await;
         match result {
@@ -594,7 +727,7 @@ impl App {
         let location = Location::new(dir.vfs.clone(), dir.path.join(e.name()));
         self.view_generation += 1;
         let generation = self.view_generation;
-        self.viewer = Some(Viewer::new(location.path.clone(), generation));
+        self.viewer = Some(Viewer::new(&location.path, generation));
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let result = crate::viewer::load(&location).await;
@@ -689,6 +822,7 @@ impl App {
                     v.loaded(result);
                 }
             }
+            AppEvent::CommandDone { command, result } => self.command_done(command, result),
             AppEvent::ExternalDone { message } => {
                 if message.is_some() {
                     self.status_message = message;
@@ -1132,8 +1266,18 @@ impl App {
                     if let Some(action) = self.viewer_keys.action(&key) {
                         self.handle_action(action);
                     }
+                } else if !self.command.text().is_empty()
+                    && let Some(action) = self.command_keys.action(&key)
+                {
+                    self.handle_action(action);
+                } else if let Some(c) =
+                    keymap::text_char(&key).filter(|_| !self.command.text().is_empty())
+                {
+                    self.handle_action(Action::CommandLine(DialogAction::Char(c)));
                 } else if let Some(action) = self.keymap.action(&key) {
                     self.handle_action(action);
+                } else if let Some(c) = keymap::text_char(&key) {
+                    self.handle_action(Action::CommandLine(DialogAction::Char(c)));
                 }
             }
             Input::Mouse(m) => self.handle_mouse(m, std::time::Instant::now()),
@@ -1632,6 +1776,57 @@ mod tests {
         );
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn command_line_types_runs_and_changes_directory() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        // An empty command line: "-" opens the unmark dialog.
+        app.handle_input(key(KeyCode::Char('-')));
+        assert_eq!(app.dialogs.len(), 1);
+        app.handle_input(key(KeyCode::Esc));
+        // A letter starts the command. Then "-" and Space are text.
+        type_text(&mut app, "ls -a x");
+        app.handle_input(key(KeyCode::Backspace));
+        app.handle_input(key(KeyCode::Left));
+        app.handle_input(key(KeyCode::Delete));
+        assert_eq!(app.command.text(), "ls -a");
+        assert!(app.dialogs.is_empty());
+        app.handle_input(key(KeyCode::Esc));
+        assert_eq!(app.command.text(), "");
+
+        // In window mode, the output opens in the terminal viewer.
+        type_text(&mut app, "echo hello; touch made");
+        app.handle_input(key(KeyCode::Enter));
+        let ext = app.external.take().expect("a command");
+        app.spawn_external(ext);
+        while app.viewer.is_none() {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        let v = app.viewer.as_ref().expect("viewer");
+        assert_eq!(v.title, "$ echo hello; touch made (exit code 0)");
+        assert_eq!(v.content.as_ref().map(|c| c.data()), Some(&b"hello\n"[..]));
+        assert!(dir.path().join("made").exists());
+        app.handle_input(key(KeyCode::Esc));
+
+        // "cd" changes the directory of the active panel.
+        type_text(&mut app, "cd sub/../sub");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.external, None);
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tab().location().path, dir.path().join("sub"));
+    }
+
+    #[test]
+    fn normalize_removes_dots() {
+        assert_eq!(normalize(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
+        assert_eq!(normalize(Path::new("/..")), PathBuf::from("/"));
+    }
+
     #[test]
     fn switch_panel_toggles() {
         let (mut app, _rx) = App::new(PathBuf::from("/"));
@@ -1739,7 +1934,7 @@ mod tests {
         settle(&mut app, &mut rx).await;
         let mut term = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
         term.draw(|f| ui::draw(f, &app)).expect("draw");
-        let status = line(&term, 22);
+        let status = line(&term, 21);
         assert!(status.ends_with("1 dirs, 1 files, 5 B"), "{status:?}");
         let header = line(&term, 1);
         assert!(header.contains("Name↑"), "{header:?}");
@@ -1788,7 +1983,7 @@ mod tests {
         );
         let mut term = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
         term.draw(|f| ui::draw(f, &app)).expect("draw");
-        assert!(line(&term, 22).contains("Cannot open noaccess-dir: Permission denied"));
+        assert!(line(&term, 21).contains("Cannot open noaccess-dir: Permission denied"));
         app.handle_action(Action::CursorUp);
         assert_eq!(app.status_message, None);
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).expect("chmod");

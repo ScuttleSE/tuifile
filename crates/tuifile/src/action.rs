@@ -109,6 +109,9 @@ pub enum Action {
     View,
     /// An action in the terminal viewer.
     Viewer(ViewerAction),
+    /// An action in the command line. `Confirm` runs the command.
+    /// `Cancel` clears the line.
+    CommandLine(DialogAction),
     /// An action in the open dialog.
     Dialog(DialogAction),
 }

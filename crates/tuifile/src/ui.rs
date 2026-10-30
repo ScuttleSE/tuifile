@@ -20,9 +20,9 @@ use crate::{
     viewer::{Content, HEX_WIDTH, ViewMode, Viewer, wrap_cells},
 };
 
-/// The number of lines under the panels. Later steps use them for the
-/// status bar and the function key bar.
-const RESERVED_LINES: u16 = 2;
+/// The number of lines under the panels: the status bar, the command
+/// line and the function key bar.
+const RESERVED_LINES: u16 = 3;
 /// The lines of the border of a panel.
 const BORDER_LINES: u16 = 2;
 /// The column header line at the top of a panel.
@@ -72,6 +72,8 @@ pub struct Areas {
     pub lists: [Rect; 2],
     /// The status bar.
     pub status: Rect,
+    /// The command line.
+    pub command: Rect,
     /// The function key bar.
     pub keys: Rect,
 }
@@ -82,8 +84,9 @@ impl Areas {
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             return None;
         }
-        let [panels, status, keys] = Layout::vertical([
+        let [panels, status, command, keys] = Layout::vertical([
             Constraint::Min(0),
+            Constraint::Length(1),
             Constraint::Length(1),
             Constraint::Length(1),
         ])
@@ -104,6 +107,7 @@ impl Areas {
             headers: [lh, rh],
             lists: [ll, rl],
             status,
+            command,
             keys,
         })
     }
@@ -134,6 +138,7 @@ pub fn draw(frame: &mut Frame, app: &App) {
         draw_panel(frame, rect, app.panels[id].tab(), id == app.active, t);
     }
     draw_status(frame, areas.status, app);
+    draw_command_line(frame, areas.command, app);
     draw_key_bar(frame, areas.keys, &FUNCTION_KEYS, t);
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
@@ -551,14 +556,14 @@ fn draw_viewer(
     };
     right.push(' ');
     let right_width = right.width();
-    let path = v.path.to_string_lossy();
+    let path = &v.title;
     let left_width = usize::from(area.width).saturating_sub(right_width + 1);
     let mut spans = vec![
         Span::styled(
             format!(
                 " {}",
                 fit(
-                    &fit_left(&path, left_width.saturating_sub(1)),
+                    &fit_left(path, left_width.saturating_sub(1)),
                     left_width.saturating_sub(1)
                 )
             ),
@@ -704,6 +709,32 @@ fn hex_lines(v: &Viewer, c: &Content, body: Rect, t: &Theme) -> Vec<Line<'static
             Line::from(spans)
         })
         .collect()
+}
+
+fn draw_command_line(frame: &mut Frame, rect: Rect, app: &App) {
+    let t = &app.theme;
+    let width = usize::from(rect.width);
+    let dir = app.panels[app.active]
+        .tab()
+        .location()
+        .path
+        .to_string_lossy();
+    let prompt = format!("{}$ ", fit_left(&dir, (width / 3).max(4)));
+    let mut spans = vec![Span::styled(prompt.clone(), base_style(t).fg(t.muted))];
+    let rest = width.saturating_sub(prompt.width());
+    let field = input_line(&app.command, rest.saturating_sub(1), t).spans;
+    // The input line starts with a space and has a field color. The
+    // command line uses the base color.
+    spans.extend(field.into_iter().skip(1).map(|s| {
+        let reversed = s.style.add_modifier.contains(Modifier::REVERSED);
+        let style = if reversed {
+            base_style(t).add_modifier(Modifier::REVERSED)
+        } else {
+            base_style(t)
+        };
+        Span::styled(s.content, style)
+    }));
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(base_style(t)), rect);
 }
 
 fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
@@ -1195,7 +1226,7 @@ mod tests {
 
     #[test]
     fn rows_for_height() {
-        assert_eq!(list_rows(24), 19);
+        assert_eq!(list_rows(24), 18);
         assert_eq!(list_rows(2), 1);
     }
 

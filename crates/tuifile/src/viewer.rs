@@ -4,7 +4,7 @@
 //! state: the content, the mode, the scroll position and the search. The
 //! `ui` module draws it.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use tokio::io::AsyncReadExt;
 use tuifile_core::{Location, VfsError};
@@ -230,8 +230,8 @@ const SIDE_STEP: usize = 8;
 /// The state of the terminal viewer.
 #[derive(Debug, Clone)]
 pub struct Viewer {
-    /// The file.
-    pub path: PathBuf,
+    /// The title: the path of the file, or the command of the output.
+    pub title: String,
     /// The content. It is `None` while the file loads.
     pub content: Option<Content>,
     /// The read error.
@@ -256,9 +256,9 @@ pub struct Viewer {
 
 impl Viewer {
     /// Make a viewer for a file that loads.
-    pub fn new(path: PathBuf, generation: u64) -> Self {
+    pub fn new(path: &Path, generation: u64) -> Self {
         Self {
-            path,
+            title: path.to_string_lossy().into_owned(),
             content: None,
             error: None,
             mode: ViewMode::Text,
@@ -519,7 +519,7 @@ mod tests {
     use super::*;
 
     fn viewer(text: &[u8]) -> Viewer {
-        let mut v = Viewer::new("/x".into(), 1);
+        let mut v = Viewer::new(Path::new("/x"), 1);
         v.loaded(Ok(Content::new(text.to_vec(), text.len() as u64)));
         v
     }
@@ -622,10 +622,10 @@ mod tests {
 
     #[test]
     fn binary_shows_as_hex_and_errors_show() {
-        let mut v = Viewer::new("/x".into(), 1);
+        let mut v = Viewer::new(Path::new("/x"), 1);
         v.loaded(Ok(Content::new(vec![0, 1, 2], 3)));
         assert_eq!(v.mode, ViewMode::Hex);
-        let mut v = Viewer::new("/x".into(), 1);
+        let mut v = Viewer::new(Path::new("/x"), 1);
         v.loaded(Err("Cannot read x".into()));
         assert_eq!(v.error.as_deref(), Some("Cannot read x"));
     }

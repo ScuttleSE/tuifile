@@ -45,6 +45,18 @@ impl From<&KeyEvent> for KeyChord {
     }
 }
 
+/// The character of a text key: a key press of a character without
+/// Control and Alt. Other keys give `None`.
+pub fn text_char(event: &KeyEvent) -> Option<char> {
+    let plain = !event
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
+    match event.code {
+        KeyCode::Char(c) if plain && event.kind != KeyEventKind::Release => Some(c),
+        _ => None,
+    }
+}
+
 /// A map from key chords to actions.
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
@@ -168,15 +180,27 @@ impl Keymap {
         if let Some(a) = self.action(event) {
             return Some(a);
         }
-        let plain = !event
-            .modifiers
-            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);
-        match event.code {
-            KeyCode::Char(c) if plain && event.kind != KeyEventKind::Release => {
-                Some(Action::Dialog(DialogAction::Char(c)))
-            }
-            _ => None,
+        text_char(event).map(|c| Action::Dialog(DialogAction::Char(c)))
+    }
+
+    /// Make the keymap of the command line. It applies when the command line has text.
+    ///
+    /// [`text_char`] gives the text keys.
+    pub fn command_line() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Enter, DialogAction::Confirm),
+            (KeyCode::Esc, DialogAction::Cancel),
+            (KeyCode::Left, DialogAction::Left),
+            (KeyCode::Right, DialogAction::Right),
+            (KeyCode::Backspace, DialogAction::Backspace),
+            (KeyCode::Delete, DialogAction::Delete),
+        ];
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::CommandLine(action));
         }
+        k
     }
 
     /// Bind a chord to an action. An older binding is replaced.
