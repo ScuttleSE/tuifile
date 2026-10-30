@@ -40,7 +40,8 @@ use". The tool `doclint` finds these words.
 | **terminal mode** | The mode that shows the TUI in a terminal. The option `--terminal` selects it. | |
 | **viewer** | The program `tuifile-view`. It shows files in a Wayland window. | "lister", "preview app" |
 | **terminal viewer** | The view in the TUI that shows a file as text or hex (F3). | |
-| **previewer** | The part of the viewer that shows one file type, for example images. | |
+| **previewer** | The part of the viewer that shows one file type, for example images. The user can add a previewer with a command in the config. | |
+| **placeholder** | A code in a command line of the config that the program replaces. `%f` is the path of the file. | |
 | **follow mode** | A mode where the viewer shows the cursor entry of the active panel. The viewer does not get the keyboard focus. | |
 | **focused mode** | A mode where the viewer shows one file and gets the keyboard focus. | |
 | **theme** | A set of colors for the TUI and the viewer. | "skin", "color scheme" |

@@ -302,6 +302,7 @@ first frame.
 | `terminals` | Terminal emulators to try before the built-in list. | The built-in list. |
 | `[keys]` | Changes to the keymap. See "Keymap changes". | No changes. |
 | `[open]` | File associations. See "File associations". | `xdg-open` for each file. |
+| `[[preview]]` | Previewers of the viewer. See "Previewers from the config". | No previewers. |
 
 When the config has `theme`, the theme menu does not change the theme
 at the next start. Remove `theme` from the config to keep the selection
@@ -317,6 +318,10 @@ Example:
     editor = "hx"
     gui_editors = ["lite-xl"]
     terminals = ["ghostty"]
+
+    [[preview]]
+    pattern = "*.docx"
+    command = "pandoc -t plain %f"
 
 ## Themes
 
@@ -520,12 +525,67 @@ show files in archives without extraction.
 | Directory | Number of entries, total size | |
 | Other files | Hex view | |
 
-The user can add previewers in the config. A previewer of this type runs
-a command and shows its text or image output.
+The user can add previewers in the config. See "Previewers from the
+config".
 
 Load each file in a background thread. A new `show` message stops the
 load of the previous file. Read large text files with `memmap2` and an
 index of the lines.
+
+### Previewers from the config
+
+Each entry `[[preview]]` of the config is one previewer. It runs a
+command and shows its text or image output. The viewer reads the config
+in the loader thread for each file. Thus a change of the config has
+effect at the next file.
+
+Example:
+
+    [[preview]]
+    pattern = "*.docx;*.odt"
+    command = "pandoc -t plain %f"
+    output = "text"
+    timeout = 10
+
+    [[preview]]
+    pattern = "*.xcf"
+    command = "convert %f[0] png:-"
+    output = "image"
+    timeout = 30
+
+| Key | Value | Default |
+|---|---|---|
+| `pattern` | The patterns of the file names. The syntax is the syntax of `[open]`. | Necessary. |
+| `command` | The command line. | Necessary. |
+| `output` | `"text"` or `"image"`. | `"text"` |
+| `timeout` | The time limit in seconds, from 1 to 3600. | 10 |
+
+Rules for the command:
+
+- A shell does not run the command. The program splits the command line
+  in words. Single quotes and double quotes group a word. A backslash
+  keeps the next character.
+- The placeholder `%f` is the path of the file. It can be a part of a
+  word, for example `--in=%f`. The path always stays one argument. Thus
+  a name with spaces, quotes or `;` is safe. `%%` is a percent sign.
+- When the command has no `%f`, the path is the last argument. The
+  section `[open]` does the same.
+- A file in an archive goes to a temporary file first. The limit is
+  512 MiB.
+
+The first previewer that matches the file name wins. It has priority
+over the built-in previews. The viewer stops the command when the time
+limit ends. It reads at most 64 MiB of output.
+
+Output `"text"`: the viewer decodes the output as text and removes the
+ANSI escape sequences. The text view shows it with line numbers and the
+search. Output `"image"`: the output is the bytes of an image file. The
+image view shows it.
+
+The top bar shows the command of the previewer. When the command is
+missing, is too slow, ends with an error or gives a bad image, the
+viewer shows the built-in preview. A note names the command and the
+problem. A bad entry in the config shows as a config error.
 
 ### Clipboard
 
