@@ -1,0 +1,206 @@
+//! The entry type. An entry is one name in a directory.
+//!
+//! The entry is compact. It does not keep the full path.
+
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// The type of an entry.
+#[repr(u8)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EntryKind {
+    File,
+    Dir,
+    Symlink,
+    Fifo,
+    Socket,
+    CharDevice,
+    BlockDevice,
+    Unknown,
+}
+
+/// The entry is a symbolic link to a directory.
+pub const LINK_TO_DIR: u8 = 1;
+/// The name of the entry starts with a dot.
+pub const HIDDEN: u8 = 2;
+
+/// One name in a directory.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    name: Box<OsStr>,
+    link_target: Option<Box<OsStr>>,
+    size: u64,
+    mtime_secs: i64,
+    mtime_nsec: u32,
+    mode: u32,
+    kind: EntryKind,
+    flags: u8,
+}
+
+impl Entry {
+    /// Make an entry from plain values.
+    ///
+    /// The `mode` has the permission bits and the type bits of `st_mode`.
+    pub fn new(
+        name: impl Into<Box<OsStr>>,
+        kind: EntryKind,
+        size: u64,
+        mtime_secs: i64,
+        mtime_nsec: u32,
+        mode: u32,
+    ) -> Self {
+        let name = name.into();
+        let flags = if name.as_bytes().first() == Some(&b'.') {
+            HIDDEN
+        } else {
+            0
+        };
+        Entry {
+            name,
+            link_target: None,
+            size,
+            mtime_secs,
+            mtime_nsec,
+            mode,
+            kind,
+            flags,
+        }
+    }
+
+    /// Set the target of a symbolic link.
+    pub fn with_link(mut self, target: Option<Box<OsStr>>, link_to_dir: bool) -> Self {
+        self.link_target = target;
+        if link_to_dir {
+            self.flags |= LINK_TO_DIR;
+        } else {
+            self.flags &= !LINK_TO_DIR;
+        }
+        self
+    }
+
+    /// Make an entry from file system metadata.
+    ///
+    /// The metadata must not follow symbolic links.
+    pub fn from_metadata(
+        name: impl Into<Box<OsStr>>,
+        meta: &std::fs::Metadata,
+        link_target: Option<Box<OsStr>>,
+        link_to_dir: bool,
+    ) -> Self {
+        let mode = meta.mode();
+        let kind = match mode & 0o170000 {
+            0o100000 => EntryKind::File,
+            0o040000 => EntryKind::Dir,
+            0o120000 => EntryKind::Symlink,
+            0o010000 => EntryKind::Fifo,
+            0o140000 => EntryKind::Socket,
+            0o020000 => EntryKind::CharDevice,
+            0o060000 => EntryKind::BlockDevice,
+            _ => EntryKind::Unknown,
+        };
+        let nsec = u32::try_from(meta.mtime_nsec()).unwrap_or(0);
+        Self::new(name, kind, meta.size(), meta.mtime(), nsec, mode)
+            .with_link(link_target, link_to_dir)
+    }
+
+    /// The name of the entry.
+    pub fn name(&self) -> &OsStr {
+        &self.name
+    }
+
+    /// The type of the entry.
+    pub fn kind(&self) -> EntryKind {
+        self.kind
+    }
+
+    /// The size in bytes.
+    pub fn size(&self) -> u64 {
+        self.size
+    }
+
+    /// The time of the last change of the content.
+    pub fn mtime(&self) -> SystemTime {
+        match u64::try_from(self.mtime_secs) {
+            Ok(s) => UNIX_EPOCH + Duration::new(s, self.mtime_nsec),
+            Err(_) => UNIX_EPOCH - Duration::from_secs(self.mtime_secs.unsigned_abs()),
+        }
+    }
+
+    /// The permission bits and type bits.
+    pub fn mode(&self) -> u32 {
+        self.mode
+    }
+
+    /// The target of a symbolic link. Other entries return `None`.
+    pub fn link_target(&self) -> Option<&OsStr> {
+        self.link_target.as_deref()
+    }
+
+    /// Return true for a directory or for a link to a directory.
+    pub fn is_dir_like(&self) -> bool {
+        self.kind == EntryKind::Dir || (self.flags & LINK_TO_DIR != 0)
+    }
+
+    /// Return true when the name starts with a dot.
+    pub fn is_hidden(&self) -> bool {
+        self.flags & HIDDEN != 0
+    }
+
+    /// The extension of the name. A dot at position 0 does not start one.
+    pub fn extension(&self) -> Option<&OsStr> {
+        extension_of(&self.name)
+    }
+}
+
+/// Return the part of `name` after the last dot.
+///
+/// A dot at position 0 does not start an extension.
+pub(crate) fn extension_of(name: &OsStr) -> Option<&OsStr> {
+    let b = name.as_bytes();
+    let pos = b.iter().rposition(|&c| c == b'.')?;
+    if pos == 0 {
+        None
+    } else {
+        Some(OsStr::from_bytes(&b[pos + 1..]))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn e(name: &str) -> Entry {
+        Entry::new(
+            Box::<OsStr>::from(OsStr::new(name)),
+            EntryKind::File,
+            0,
+            0,
+            0,
+            0o644,
+        )
+    }
+
+    #[test]
+    fn size_is_small() {
+        assert!(std::mem::size_of::<Entry>() <= 64);
+    }
+
+    #[test]
+    fn extension_cases() {
+        assert_eq!(e(".bashrc").extension(), None);
+        assert_eq!(e("a.tar.gz").extension(), Some(OsStr::new("gz")));
+        assert_eq!(e("noext").extension(), None);
+        assert_eq!(e("a.").extension(), Some(OsStr::new("")));
+        assert!(e(".x").is_hidden());
+        assert!(!e("x").is_hidden());
+    }
+
+    #[test]
+    fn link_flag() {
+        let l = e("l").with_link(Some(Box::<OsStr>::from(OsStr::new("d"))), true);
+        assert!(l.is_dir_like());
+        assert_eq!(l.link_target(), Some(OsStr::new("d")));
+    }
+}

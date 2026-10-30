@@ -7,6 +7,17 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+tokio = { workspace = true, features = ["rt", "sync", "fs", "io-util"] }
+async-trait.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+tempfile.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "dir"
+harness = false
 
 [lints]
 workspace = true
