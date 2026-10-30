@@ -8,7 +8,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Paragraph},
 };
-use tuifile_core::{Entry, EntryKind};
+use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::{
@@ -22,13 +22,15 @@ use crate::{
 const RESERVED_LINES: u16 = 2;
 /// The lines of the border of a panel.
 const BORDER_LINES: u16 = 2;
+/// The column header line at the top of a panel.
+const HEADER_LINES: u16 = 1;
 const EXT_WIDTH: usize = 5;
 const SIZE_WIDTH: usize = 6;
 const DATE_WIDTH: usize = 16;
 
 /// The number of rows that a panel can show in a terminal of `height` lines.
 pub fn list_rows(height: u16) -> usize {
-    usize::from(height.saturating_sub(RESERVED_LINES + BORDER_LINES)).max(1)
+    usize::from(height.saturating_sub(RESERVED_LINES + BORDER_LINES + HEADER_LINES)).max(1)
 }
 
 /// Draw the whole screen.
@@ -107,12 +109,12 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
                 "{} dirs, {} files, {}",
                 s.dirs,
                 s.files,
-                human_size(s.bytes)
+                status_size(s.bytes)
             ),
             base,
         )
     };
-    let right_width = right.content.width() as u16 + 1;
+    let right_width = right.content.width() as u16;
     let [left_rect, right_rect] =
         Layout::horizontal([Constraint::Min(0), Constraint::Length(right_width)]).areas(rect);
     let left = match tab.row(tab.cursor()) {
@@ -227,19 +229,25 @@ fn draw_panel(frame: &mut Frame, rect: Rect, tab: &Tab, active: bool, t: &Theme)
         return;
     }
 
+    let [header, body] =
+        Layout::vertical([Constraint::Length(HEADER_LINES), Constraint::Min(0)]).areas(inner);
+    frame.render_widget(
+        Paragraph::new(header_line(usize::from(inner.width), tab.order(), t)),
+        header,
+    );
     if let Some(err) = tab.error() {
         let p = Paragraph::new(err.to_string()).style(base_style(t).fg(t.crit));
-        frame.render_widget(p, inner);
+        frame.render_widget(p, body);
         return;
     }
     if tab.is_loading() && tab.entry_count() == 0 {
         let p = Paragraph::new("Loading…").style(base_style(t).fg(t.muted));
-        frame.render_widget(p, inner);
+        frame.render_widget(p, body);
         return;
     }
 
     let width = usize::from(inner.width);
-    let rows = usize::from(inner.height);
+    let rows = usize::from(inner.height.saturating_sub(HEADER_LINES));
     let end = (tab.scroll() + rows).min(tab.row_count());
     let lines: Vec<Line> = (tab.scroll()..end)
         .filter_map(|i| {
@@ -251,24 +259,71 @@ fn draw_panel(frame: &mut Frame, rect: Rect, tab: &Tab, active: bool, t: &Theme)
             Some(row_line(row, width, t, cursor_style))
         })
         .collect();
-    frame.render_widget(Paragraph::new(lines), inner);
+    frame.render_widget(Paragraph::new(lines), body);
+}
+
+/// The widths of the columns of a list. A width of 0 means that the column is hidden.
+struct Columns {
+    name: usize,
+    ext: usize,
+    size: usize,
+    date: usize,
+}
+
+impl Columns {
+    fn new(width: usize) -> Self {
+        let ext = if width >= 24 { EXT_WIDTH } else { 0 };
+        let size = if width >= 34 { SIZE_WIDTH } else { 0 };
+        let date = if width >= 50 { DATE_WIDTH } else { 0 };
+        let fixed: usize = [ext, size, date]
+            .iter()
+            .filter(|&&w| w > 0)
+            .map(|w| w + 1)
+            .sum();
+        Self {
+            name: width.saturating_sub(fixed).max(1),
+            ext,
+            size,
+            date,
+        }
+    }
+}
+
+fn header_line(width: usize, order: SortOrder, t: &Theme) -> Line<'static> {
+    let cols = Columns::new(width);
+    let muted = Style::default().fg(t.muted);
+    let accent = Style::default().fg(t.accent);
+    let arrow = if order.descending { "↓" } else { "↑" };
+    let mut spans = Vec::new();
+    let mut cell = |label: &str, key: SortKey, w: usize, right: bool, lead: bool| {
+        if w == 0 {
+            return;
+        }
+        if lead {
+            spans.push(Span::styled(" ", muted));
+        }
+        let mark = if order.key == key { arrow } else { "" };
+        let pad = w.saturating_sub(label.width() + mark.width());
+        if right {
+            spans.push(Span::styled(" ".repeat(pad), muted));
+        }
+        spans.push(Span::styled(truncate(label, w), muted));
+        spans.push(Span::styled(mark.to_string(), accent));
+        if !right {
+            spans.push(Span::styled(" ".repeat(pad), muted));
+        }
+    };
+    cell("Name", SortKey::Name, cols.name, false, false);
+    cell("Ext", SortKey::Extension, cols.ext, false, true);
+    cell("Size", SortKey::Size, cols.size, true, true);
+    cell("Date", SortKey::Time, cols.date, false, true);
+    Line::from(spans)
 }
 
 fn row_line(row: Row<'_>, width: usize, t: &Theme, cursor: Option<Style>) -> Line<'static> {
-    let show_date = width >= 50;
-    let show_size = width >= 34;
-    let show_ext = width >= 24;
-    let mut fixed = 0;
-    for (show, w) in [
-        (show_ext, EXT_WIDTH),
-        (show_size, SIZE_WIDTH),
-        (show_date, DATE_WIDTH),
-    ] {
-        if show {
-            fixed += w + 1;
-        }
-    }
-    let name_width = width.saturating_sub(fixed).max(1);
+    let cols = Columns::new(width);
+    let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
+    let name_width = cols.name;
 
     let (name, ext, size, date, style) = match row {
         Row::Parent => (
@@ -354,6 +409,14 @@ fn size_text(e: &Entry) -> String {
 fn date_text(e: &Entry) -> String {
     let time: DateTime<Local> = e.mtime().into();
     time.format("%Y-%m-%d %H:%M").to_string()
+}
+
+fn status_size(bytes: u64) -> String {
+    if bytes < 1000 {
+        format!("{bytes} B")
+    } else {
+        human_size(bytes)
+    }
 }
 
 /// Format a size in bytes with at most four characters, for example `1.2K`.
@@ -468,7 +531,7 @@ mod tests {
 
     #[test]
     fn rows_for_height() {
-        assert_eq!(list_rows(24), 20);
+        assert_eq!(list_rows(24), 19);
         assert_eq!(list_rows(2), 1);
     }
 }

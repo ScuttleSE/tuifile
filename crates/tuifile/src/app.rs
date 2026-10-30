@@ -450,4 +450,37 @@ mod tests {
         assert!(matches!(t.row(1), Some(crate::panel::Row::Entry(e)) if e.name() == "f00000"));
         assert!(matches!(t.row(20_000), Some(crate::panel::Row::Entry(e)) if e.name() == "f19999"));
     }
+
+    fn line(term: &Terminal<TestBackend>, y: u16) -> String {
+        let buf = term.backend().buffer();
+        (0..buf.area.width)
+            .map(|x| buf[(x, y)].symbol().to_string())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn status_right_text_ends_at_last_column_and_header_shows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("subdir")).expect("mkdir");
+        std::fs::write(dir.path().join("hello.txt"), b"hello").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let mut term = Terminal::new(TestBackend::new(120, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let status = line(&term, 22);
+        assert!(status.ends_with("1 dirs, 1 files, 5 B"), "{status:?}");
+        let header = line(&term, 1);
+        assert!(header.contains("Name↑"), "{header:?}");
+        assert!(header.contains("Ext"), "{header:?}");
+        assert!(header.contains("Size"), "{header:?}");
+        assert!(header.contains("Date"), "{header:?}");
+        app.handle_action(Action::SortBySize);
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let header: String = line(&term, 1).chars().take(60).collect();
+        assert!(header.contains("Size↑"), "{header:?}");
+        assert!(!header.contains("Name↑"), "{header:?}");
+        // The first row follows the header.
+        assert!(line(&term, 2).contains(".."));
+    }
 }
