@@ -335,6 +335,28 @@ program shows the selected theme immediately.
 The state file keeps the name of the theme. In window mode, the
 background of the window also changes.
 
+## File associations
+
+Enter on a file opens the file with a program. The program finds the
+program in this order:
+
+1. The section `[open]` of the config. Each line gives a pattern and a
+   command line. The first pattern that matches the name wins.
+2. The default program of the system: `xdg-open`.
+
+Example:
+
+    [open]
+    "*.pdf" = "zathura"
+    "*.md;*.txt" = "hx"
+
+The patterns use the same syntax as the patterns of `+` and `-`. The
+program starts in a background task. The TUI does not stop. A command
+that is not a graphical program runs in a terminal, as F4 does.
+
+Milestone 7 adds the menu "open with". After milestone 6, a file in an
+archive goes to a temporary directory before the program opens it.
+
 ## Archives
 
 | Format | Crate or external tool | Read | Write |
@@ -398,7 +420,7 @@ On Sway, the user can use a rule for the window, for example:
 | 2 | Add marks and the file operations: copy, move, delete, make directory and rename. Add the job queue, the progress dialog, the conflict dialog and the trash. |
 | 3 | Add the mouse support, the terminal viewer (F3), the editor (F4) and the command line. |
 | 4 | Add the config, the keymap changes, all themes and a theme menu. |
-| 5 | Add tabs, the hotlist, the history and the swap of the panels. |
+| 5 | Add tabs, the hotlist, the history and the swap of the panels. Add the file associations: Enter opens a file. |
 | 6 | Add archives to the VFS. First the pure Rust formats, then the external tools. Add Alt+F5. |
 | 7 | Add the viewer, version 1: the window, IPC, follow mode, focused mode, text, images, hex and archives. Add the clipboard (`wl-clipboard-rs`) and "open with". |
 | 8 | Add the viewer, version 2: PDF, Markdown, audio, video, fonts and previewers from the config. |

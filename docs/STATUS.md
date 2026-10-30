@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 5: tabs, the hotlist, the history and the swap of the panels |
-| Latest handoff | `docs/handoff/0017-theme-menu-uat-04.md` |
+| Latest handoff | `docs/handoff/0018-milestone-4-complete.md` |
 
 ## Milestones
 
@@ -19,8 +19,13 @@
 
 ## Steps of milestone 5
 
-The steps are not planned. The first session of milestone 5 writes the
-steps in this table.
+The first session of milestone 5 writes the other steps in this table.
+Put the two steps of the file associations first or last.
+
+| Step | Content | State |
+|---|---|---|
+| 5.a | `tuifile`: Enter on a file opens it with `xdg-open` in a background task. | Not started |
+| 5.b | `tuifile-core` and `tuifile`: the section `[open]` of the config. A pattern gives a command line. | Not started |
 
 ## Steps of milestone 4
 
