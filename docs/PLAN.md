@@ -179,6 +179,18 @@ The default keymap is the keymap of Double Commander.
 
 The terminal viewer reads a maximum of 16 MiB of a file.
 
+### Command line
+
+Text keys write in the command line. When the command line is empty,
+Space, `+`, `-` and `*` keep their actions. When it has text, Enter
+runs the command, Esc clears the line, and Left, Right, Backspace and
+Delete edit the text.
+
+The command runs with `sh -c` in the directory of the active panel.
+The command `cd` changes the directory of the active panel. In
+terminal mode, the command gets the terminal. In window mode, the
+output opens in the terminal viewer after the command stops.
+
 ## Mouse
 
 The user can operate the program with the mouse, as in Midnight
