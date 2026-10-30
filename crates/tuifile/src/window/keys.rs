@@ -282,6 +282,13 @@ mod tests {
     }
 
     #[test]
+    fn shift_f2_keeps_the_shift_modifier() {
+        let e = key_event(&press(Key::F2, Modifiers::SHIFT)).unwrap();
+        assert_eq!(e.code, KeyCode::F(2));
+        assert_eq!(e.modifiers, KeyModifiers::SHIFT);
+    }
+
+    #[test]
     fn shift_tab_is_backtab() {
         let shift = Modifiers::SHIFT;
         let e = key_event(&press(Key::Tab, shift)).unwrap();

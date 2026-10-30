@@ -207,10 +207,12 @@ pub enum Action {
     MultiRename,
     /// An action in the multi-rename dialog.
     MultiRenameDialog(RenameAction),
+    /// Open the dialog that compares the directories of the two panels.
+    Compare,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 52] = [
+const NAMED: [(&str, Action); 53] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -263,6 +265,7 @@ const NAMED: [(&str, Action); 52] = [
     ("find", Action::Find),
     ("quick_filter", Action::QuickFilter),
     ("multi_rename", Action::MultiRename),
+    ("compare", Action::Compare),
 ];
 
 impl Action {
@@ -295,5 +298,6 @@ mod tests {
         assert_eq!(Action::from_name("find"), Some(Action::Find));
         assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
         assert_eq!(Action::from_name("multi_rename"), Some(Action::MultiRename));
+        assert_eq!(Action::from_name("compare"), Some(Action::Compare));
     }
 }

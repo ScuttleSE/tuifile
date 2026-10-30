@@ -201,6 +201,7 @@ impl Keymap {
             (KeyCode::F(7), KeyModifiers::ALT, Action::Find),
             (KeyCode::Char('s'), ctrl, Action::QuickFilter),
             (KeyCode::Char('m'), ctrl, Action::MultiRename),
+            (KeyCode::F(2), shift, Action::Compare),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -505,6 +506,19 @@ mod tests {
         assert_eq!(
             k.action(&key(KeyCode::F(10), KeyModifiers::NONE)),
             Some(Action::Quit)
+        );
+    }
+
+    #[test]
+    fn compare_key() {
+        let k = Keymap::double_commander();
+        assert_eq!(
+            k.action(&key(KeyCode::F(2), KeyModifiers::SHIFT)),
+            Some(Action::Compare)
+        );
+        assert_eq!(
+            k.action(&key(KeyCode::F(2), KeyModifiers::NONE)),
+            Some(Action::Rename)
         );
     }
 

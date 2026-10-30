@@ -13,6 +13,7 @@ use std::{io, pin::Pin};
 use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::clipfiles::ClipFiles;
+use tuifile_core::compare::Method;
 use tuifile_core::config::Settings;
 use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
@@ -23,9 +24,11 @@ use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsE
 use crate::{
     action::{Action, FilterAction},
     clipboard,
+    compare::{self, CompareRun},
     dialog::{
-        CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, FIND_BUTTONS, Field,
-        OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS, TextInput, Tone,
+        COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS,
+        FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS,
+        TextInput, Tone,
     },
     external::{self, External, Programs},
     find_window::{FindAction, FindWindow},
@@ -131,6 +134,14 @@ pub enum AppEvent {
     Pasted {
         /// The files, or the text of the error.
         result: Result<ClipFiles, String>,
+    },
+    /// The first phase of a directory compare is complete.
+    Compared {
+        /// The number of the compare.
+        serial: u64,
+        /// The entries to mark. For the method Content, it also has the
+        /// files that need a compare of the bytes.
+        diff: tuifile_core::compare::Diff,
     },
     /// A message from the file search.
     Find {
@@ -447,6 +458,8 @@ pub struct App {
     /// The multi-rename dialog, when it is open. It covers the panels.
     pub multi_rename: Option<MultiRename>,
     rename_keys: Keymap,
+    compare: Option<CompareRun>,
+    compare_serial: u64,
     filter_keys: Keymap,
     find_generation: u64,
     clicks: ClickTracker,
@@ -554,6 +567,8 @@ impl App {
             find_keys: Keymap::results(),
             multi_rename: None,
             rename_keys: Keymap::multi_rename(),
+            compare: None,
+            compare_serial: 0,
             filter_keys: Keymap::quick_filter(),
             find_generation: 0,
             quit_pending: false,
@@ -746,6 +761,7 @@ impl App {
             Action::Find => self.open_find(),
             Action::Results(a) => self.handle_find_action(a),
             Action::MultiRename => self.open_multi_rename(),
+            Action::Compare => self.open_compare(),
             Action::MultiRenameDialog(a) => self.handle_multi_rename_action(a),
             Action::QuickFilter => self.panels[id].tab_mut().open_filter(),
             Action::Filter(a) => self.handle_filter_action(a, page),
@@ -1691,6 +1707,144 @@ impl App {
         self.multi_rename = Some(MultiRename::new(dir, parent, inputs, others));
     }
 
+    /// Open the dialog that asks for the method of the compare.
+    fn open_compare(&mut self) {
+        if self.compare.is_some() {
+            self.status_message = Some(("A compare runs".into(), Severity::Warn));
+            return;
+        }
+        if !self.panels.iter().all(|p| p.tab().is_settled()) {
+            self.status_message = Some((
+                "Wait until both panels show their directories".into(),
+                Severity::Warn,
+            ));
+            return;
+        }
+        self.open_dialog(Dialog::confirm(
+            "Compare directories",
+            vec![
+                "Compare the active tabs of the two panels.".into(),
+                "Choose the method. The different entries get a mark.".into(),
+            ],
+            &COMPARE_BUTTONS,
+            Tone::Normal,
+            Purpose::Compare,
+        ));
+    }
+
+    /// Start the compare of the active tabs. The first phase runs in a
+    /// background task. It compares all entries. The panels mark only the
+    /// entries that show.
+    fn start_compare(&mut self, method: Method) {
+        let (lt, rt) = (self.panels[0].tab(), self.panels[1].tab());
+        if self.compare.is_some() || !(lt.is_settled() && rt.is_settled()) {
+            self.status_message = Some((
+                "Wait until both panels show their directories".into(),
+                Severity::Warn,
+            ));
+            return;
+        }
+        if lt.location() == rt.location() {
+            let marks = compare::Marks::default();
+            self.apply_compare(&marks);
+            return;
+        }
+        self.compare_serial += 1;
+        let serial = self.compare_serial;
+        let entries = [lt.entries_shared(), rt.entries_shared()];
+        let generations = [lt.generation(), rt.generation()];
+        self.compare = Some(CompareRun {
+            serial,
+            generations,
+            method,
+            entries: entries.clone(),
+            diff: None,
+        });
+        self.status_message = Some(("Comparing…".into(), Severity::Info));
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let diff = tuifile_core::compare::compare(&entries[0], &entries[1], method);
+            let _ = tx.send(AppEvent::Compared { serial, diff });
+        });
+    }
+
+    /// True when both panels still show the directories of the compare.
+    fn compare_is_current(&self, run: &CompareRun) -> bool {
+        (0..2).all(|i| {
+            let t = self.panels[i].tab();
+            t.generation() == run.generations[i] && t.is_settled()
+        })
+    }
+
+    /// Use the result of the first phase. The method Content starts the
+    /// job for the files with the same size. The other methods are complete.
+    fn compare_diff_ready(&mut self, serial: u64, diff: tuifile_core::compare::Diff) {
+        let Some(mut run) = self.compare.take().filter(|r| r.serial == serial) else {
+            return;
+        };
+        if !self.compare_is_current(&run) {
+            self.status_message = Some((
+                "Compare: a directory changed. Compare again".into(),
+                Severity::Warn,
+            ));
+            return;
+        }
+        if run.method != Method::Content || diff.pairs.is_empty() {
+            self.apply_compare(&compare::merge(diff, &[], 0));
+            return;
+        }
+        let names = diff
+            .pairs
+            .iter()
+            .map(|&(l, _)| {
+                let e = &run.entries[0][l];
+                (e.name().to_os_string(), e.size())
+            })
+            .collect();
+        let spec = JobSpec::Compare {
+            left: self.panels[0].tab().location().clone(),
+            right: self.panels[1].tab().location().clone(),
+            names,
+        };
+        run.diff = Some(diff);
+        self.compare = Some(run);
+        self.push_job(Job {
+            spec,
+            source_panel: None,
+            select: None,
+        });
+    }
+
+    /// Use the result of the job of the method Content.
+    fn compare_job_done(&mut self, report: &Report) {
+        let Some(mut run) = self.compare.take() else {
+            return;
+        };
+        if report.stopped {
+            self.status_message = Some(("Compare: stopped".into(), Severity::Warn));
+            return;
+        }
+        if !self.compare_is_current(&run) {
+            self.status_message = Some((
+                "Compare: a directory changed. Compare again".into(),
+                Severity::Warn,
+            ));
+            return;
+        }
+        if let Some(diff) = run.diff.take() {
+            self.apply_compare(&compare::merge(diff, &report.differ, report.errors));
+        }
+    }
+
+    /// Remove all old marks in the two panels. Set the new marks and show
+    /// the result in the status bar.
+    fn apply_compare(&mut self, marks: &compare::Marks) {
+        let set_left = self.panels[0].tab_mut().replace_marks(&marks.left);
+        let set_right = self.panels[1].tab_mut().replace_marks(&marks.right);
+        self.status_message = Some(compare::summary(marks, set_left, set_right));
+        self.dirty = true;
+    }
+
     /// The number of rows of the list of the multi-rename dialog.
     fn rename_rows(&self) -> usize {
         ui::rename_list_rows(self.screen)
@@ -1837,13 +1991,18 @@ impl App {
             }
             AppEvent::Job(event) => {
                 if let Some((job, report)) = self.jobs.handle(event, &self.tx) {
-                    self.job_done(job, report);
+                    if matches!(job.spec, JobSpec::Compare { .. }) {
+                        self.compare_job_done(&report);
+                    } else {
+                        self.job_done(job, report);
+                    }
                 }
                 self.show_question();
                 if self.quit_pending && self.jobs.is_idle() {
                     self.quit = true;
                 }
             }
+            AppEvent::Compared { serial, diff } => self.compare_diff_ready(serial, diff),
             AppEvent::ViewLoaded { generation, result } => {
                 if let Some(v) = &mut self.viewer
                     && v.generation == generation
@@ -2093,6 +2252,12 @@ impl App {
                     self.status_message = Some(("Stopping the jobs…".into(), Severity::Warn));
                 }
             }
+            Purpose::Compare => match button {
+                Some(0) => self.start_compare(Method::Time),
+                Some(1) => self.start_compare(Method::Size),
+                Some(2) => self.start_compare(Method::Content),
+                _ => {}
+            },
             Purpose::Progress | Purpose::Notice => {}
             other => self.finish_command_dialog(other, button, &text),
         }
@@ -4373,6 +4538,203 @@ mod tests {
         assert!(app.multi_rename.is_none());
         assert_eq!(app.dialogs.len(), 1);
         assert_eq!(app.dialogs[0].purpose, Purpose::Notice);
+    }
+
+    fn shift_f2() -> Input {
+        Input::Key(KeyEvent::new(
+            crossterm::event::KeyCode::F(2),
+            crossterm::event::KeyModifiers::SHIFT,
+        ))
+    }
+
+    /// Two directories with the files `(name, content)`, shown in the two panels.
+    async fn compare_app(
+        left: &[(&str, &str)],
+        right: &[(&str, &str)],
+    ) -> (
+        App,
+        mpsc::UnboundedReceiver<AppEvent>,
+        tempfile::TempDir,
+        tempfile::TempDir,
+    ) {
+        let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        for (d, files) in [(&l, left), (&r, right)] {
+            for (n, c) in files {
+                std::fs::write(d.path().join(n), c).unwrap();
+            }
+        }
+        let (mut app, mut rx) = App::new(l.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.panels[1] = Panel::new(Location::local(r.path()));
+        app.start();
+        settle(&mut app, &mut rx).await;
+        (app, rx, l, r)
+    }
+
+    async fn wait_compare(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while app.compare.is_some() || !app.jobs.is_idle() {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+    }
+
+    fn marked_names(app: &App, panel: usize) -> Vec<String> {
+        app.panels[panel]
+            .tab()
+            .marked_entries()
+            .iter()
+            .map(|e| e.name().to_string_lossy().into_owned())
+            .collect()
+    }
+
+    fn status(app: &App) -> String {
+        app.status_message
+            .clone()
+            .map(|(m, _)| m)
+            .unwrap_or_default()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_by_size_marks_and_removes_old_marks() {
+        let (mut app, mut rx, _l, _r) = compare_app(
+            &[("a", "1"), ("b", "xx"), ("only_l", "1")],
+            &[("a", "22"), ("b", "yy"), ("only_r", "1")],
+        )
+        .await;
+        put_cursor_on(&mut app, "b");
+        app.handle_action(Action::ToggleMark);
+        assert_eq!(marked_names(&app, 0), ["b"]);
+        app.handle_input(shift_f2());
+        assert_eq!(app.dialogs.len(), 1);
+        assert_eq!(app.dialogs[0].purpose, Purpose::Compare);
+        type_text(&mut app, "s");
+        assert!(app.dialogs.is_empty());
+        wait_compare(&mut app, &mut rx).await;
+        assert_eq!(marked_names(&app, 0), ["a", "only_l"]);
+        assert_eq!(marked_names(&app, 1), ["a", "only_r"]);
+        assert_eq!(status(&app), "Compare: 2 marked left, 2 marked right");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_by_time_marks_the_newer_side() {
+        let (mut app, mut rx, l, r) =
+            compare_app(&[("a", "1"), ("b", "1")], &[("a", "1"), ("b", "1")]).await;
+        let t = std::time::SystemTime::now();
+        let set = |p: std::path::PathBuf, d: u64| {
+            let f = std::fs::File::options().write(true).open(p).unwrap();
+            f.set_modified(t + std::time::Duration::from_secs(d))
+                .unwrap();
+        };
+        set(l.path().join("a"), 100);
+        set(r.path().join("a"), 0);
+        set(l.path().join("b"), 1);
+        set(r.path().join("b"), 0);
+        let (g0, g1) = (
+            app.panels[0].tab_mut().reload(None),
+            app.panels[1].tab_mut().reload(None),
+        );
+        app.spawn_read(0, g0);
+        app.spawn_read(1, g1);
+        settle(&mut app, &mut rx).await;
+        app.handle_input(shift_f2());
+        type_text(&mut app, "t");
+        wait_compare(&mut app, &mut rx).await;
+        assert_eq!(marked_names(&app, 0), ["a"]);
+        assert!(marked_names(&app, 1).is_empty());
+        assert_eq!(status(&app), "Compare: 1 marked left, 0 marked right");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_by_content_runs_the_job() {
+        let (mut app, mut rx, _l, _r) = compare_app(
+            &[("same", "abc"), ("diff", "abc"), ("size", "a")],
+            &[("same", "abc"), ("diff", "abd"), ("size", "aa")],
+        )
+        .await;
+        app.handle_input(shift_f2());
+        type_text(&mut app, "o");
+        assert!(app.compare.is_some());
+        wait_compare(&mut app, &mut rx).await;
+        assert_eq!(marked_names(&app, 0), ["diff", "size"]);
+        assert_eq!(marked_names(&app, 1), ["diff", "size"]);
+        assert_eq!(status(&app), "Compare: 2 marked left, 2 marked right");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_content_counts_unreadable_files() {
+        use std::os::unix::fs::PermissionsExt;
+        let (mut app, mut rx, l, _r) = compare_app(&[("f", "abc")], &[("f", "abc")]).await;
+        std::fs::set_permissions(l.path().join("f"), std::fs::Permissions::from_mode(0o0)).unwrap();
+        if std::fs::File::open(l.path().join("f")).is_ok() {
+            return; // The user can read all files, for example root.
+        }
+        app.handle_input(shift_f2());
+        type_text(&mut app, "o");
+        wait_compare(&mut app, &mut rx).await;
+        assert_eq!(marked_names(&app, 0), ["f"]);
+        assert_eq!(marked_names(&app, 1), ["f"]);
+        assert_eq!(
+            status(&app),
+            "Compare: 1 marked left, 1 marked right, 1 not readable"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_of_equal_directories_says_so() {
+        let (mut app, mut rx, _l, _r) = compare_app(&[("a", "1")], &[("a", "2")]).await;
+        app.handle_input(shift_f2());
+        type_text(&mut app, "s");
+        wait_compare(&mut app, &mut rx).await;
+        assert_eq!(status(&app), "The directories are equal");
+        assert!(marked_names(&app, 0).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_of_the_same_directory_is_equal() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "1").unwrap();
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::MarkAll);
+        app.handle_input(shift_f2());
+        type_text(&mut app, "o");
+        assert!(app.compare.is_none());
+        assert_eq!(status(&app), "The directories are equal");
+        assert!(marked_names(&app, 0).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_ignores_a_result_after_a_change() {
+        let (mut app, mut rx, _l, _r) = compare_app(&[("a", "1")], &[]).await;
+        app.start_compare(Method::Size);
+        let g = app.panels[1].tab_mut().reload(None);
+        app.spawn_read(1, g);
+        wait_compare(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert!(marked_names(&app, 0).is_empty());
+        assert!(status(&app).starts_with("Compare: a directory changed"));
+    }
+
+    #[tokio::test]
+    async fn compare_waits_for_the_read() {
+        let (mut app, _rx) = App::new(PathBuf::from("/"));
+        app.start();
+        app.handle_input(shift_f2());
+        assert!(app.dialogs.is_empty());
+        assert!(status(&app).starts_with("Wait until"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn compare_marks_only_shown_entries() {
+        let (mut app, mut rx, _l, _r) = compare_app(&[("a.txt", "1"), ("b.md", "1")], &[]).await;
+        app.panels[0].tab_mut().open_filter();
+        type_text(&mut app, "md");
+        app.handle_input(key(crossterm::event::KeyCode::Enter));
+        app.start_compare(Method::Size);
+        wait_compare(&mut app, &mut rx).await;
+        assert_eq!(marked_names(&app, 0), ["b.md"]);
+        assert_eq!(status(&app), "Compare: 1 marked left, 0 marked right");
     }
 
     #[tokio::test]

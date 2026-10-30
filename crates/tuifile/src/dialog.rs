@@ -54,6 +54,13 @@ pub const CONFLICT_BUTTONS: [Button; 5] = [
 ];
 /// The buttons of the find dialog.
 pub const FIND_BUTTONS: [Button; 2] = [Button::new("Find", 'f'), Button::new("Cancel", 'c')];
+/// The buttons of the compare dialog.
+pub const COMPARE_BUTTONS: [Button; 4] = [
+    Button::new("Time", 't'),
+    Button::new("Size", 's'),
+    Button::new("Content", 'o'),
+    Button::new("Cancel", 'c'),
+];
 /// The buttons of the progress dialog.
 pub const PROGRESS_BUTTONS: [Button; 2] =
     [Button::new("Background", 'b'), Button::new("Stop", 't')];
@@ -135,6 +142,9 @@ pub enum Purpose {
         /// The pattern from the first dialog.
         pattern: String,
     },
+    /// Compare the directories of the two panels. The buttons are the
+    /// methods.
+    Compare,
     /// The error question of a job.
     JobError(JobId),
     /// The conflict question of a job.
