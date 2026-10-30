@@ -167,9 +167,17 @@ impl SearchVfs {
         };
     }
 
-    /// A copy of the relative paths of all results.
+    /// A copy of the relative paths of all results. A path that shows
+    /// two times, for example after a rename, shows one time.
     pub fn snapshot(&self) -> Vec<Box<OsStr>> {
-        self.lock().hits.clone()
+        let inner = self.lock();
+        let mut seen = std::collections::HashSet::with_capacity(inner.hits.len());
+        inner
+            .hits
+            .iter()
+            .filter(|n| seen.insert(&***n))
+            .cloned()
+            .collect()
     }
 
     /// The panel title, for example `Search: *.rs "main" in /src`.
@@ -269,7 +277,8 @@ mod tests {
         assert!(s.is_running());
         assert_eq!(s.title(), "Search: *.txt \"needle\" in /data");
         s.add_hits([Box::<OsStr>::from(OsStr::new("a/b.txt"))]);
-        assert_eq!(s.count(), 1);
+        s.add_hits([Box::<OsStr>::from(OsStr::new("a/b.txt"))]);
+        assert_eq!(s.snapshot().len(), 1);
         s.finish(true, 2);
         assert_eq!(s.state(), SearchState::Stopped);
         assert_eq!(s.errors(), 2);

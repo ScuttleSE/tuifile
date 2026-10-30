@@ -45,7 +45,7 @@ use". The tool `doclint` finds these words.
 | **fuzzy match** | A match where the characters of the filter occur in the name in the same order, but not always next to each other. | |
 | **form dialog** | A dialog with more than one input line. Tab moves the focus through the fields and the buttons. | |
 | **find dialog** | The dialog that Alt+F7 opens. It starts a search for files. | |
-| **result window** | The window that shows the results of a search. It covers the panels. | |
+| **result tab** | A tab that shows the results of a search. The name of each entry is its path relative to the start directory. | "result window", "listbox" |
 | **quick filter** | A filter of the entries of the active panel. Ctrl+S opens it. | |
 | **name pattern** | The pattern of the new names in the multi-rename dialog, for example `[N].[E]`. | |
 | **multi-rename dialog** | The dialog that Ctrl+M opens. It gives new names to many entries. | |

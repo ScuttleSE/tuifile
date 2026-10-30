@@ -18,7 +18,6 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     app::{App, Severity},
     dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
-    find_window::{FindWindow, SearchState},
     multi_rename::{self as mr, MultiRename},
     ops::Running,
     panel::{Panel, Row},
@@ -151,9 +150,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
     draw_status(frame, areas.status, app);
     draw_command_line(frame, areas.command, app);
     draw_key_bar(frame, areas.keys, &FUNCTION_KEYS, t);
-    if let Some(w) = &app.find {
-        draw_find(frame, area, w, t);
-    }
     if let Some(m) = &app.multi_rename {
         draw_multi_rename(frame, area, m, t);
     }
@@ -177,109 +173,6 @@ pub fn draw(frame: &mut Frame, app: &App) {
         let d = progress_dialog(r, app.jobs.waiting(), app.progress_selected);
         draw_dialog(frame, area, &d, t);
     }
-}
-
-/// The areas of the result window of the search.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct FindAreas {
-    /// The window with its border. It covers both panels.
-    pub window: Rect,
-    /// The line with the filter and the state.
-    pub filter: Rect,
-    /// The rows of the results.
-    pub list: Rect,
-}
-
-impl FindAreas {
-    /// Calculate the areas for a screen. A screen that is too small gives `None`.
-    pub fn new(screen: Rect) -> Option<Self> {
-        let areas = Areas::new(screen)?;
-        let window = areas.panels[0].union(areas.panels[1]);
-        let inner = Block::default().borders(Borders::ALL).inner(window);
-        let [filter, list] =
-            Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
-        Some(Self {
-            window,
-            filter,
-            list,
-        })
-    }
-
-    /// The index of the result row at a cell, when the cell is in the list.
-    pub fn row_at(&self, col: u16, row: u16, offset: usize) -> Option<usize> {
-        self.list
-            .contains(ratatui::layout::Position::new(col, row))
-            .then(|| offset + usize::from(row - self.list.y))
-    }
-}
-
-/// The number of result rows that the result window shows.
-pub fn find_list_rows(screen: Rect) -> usize {
-    FindAreas::new(screen).map_or(1, |a| usize::from(a.list.height).max(1))
-}
-
-/// Draw the result window of the search over the panels.
-fn draw_find(frame: &mut Frame, screen: Rect, w: &FindWindow, t: &Theme) {
-    let Some(a) = FindAreas::new(screen) else {
-        return;
-    };
-    let base = base_style(t);
-    let title = format!(" Find: {} ", path_label(&w.start));
-    let block = Block::default()
-        .borders(Borders::ALL)
-        .border_style(Style::default().fg(t.accent))
-        .title(Span::styled(
-            fit_left(&title, usize::from(a.window.width.saturating_sub(4))),
-            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
-        ))
-        .style(base);
-    frame.render_widget(Clear, a.window);
-    frame.render_widget(block, a.window);
-
-    let (state, color) = match w.state {
-        SearchState::Running => ("Searching…", t.warn),
-        SearchState::Done => ("Done", t.ok),
-        SearchState::Stopped => ("Stopped", t.warn),
-    };
-    let mut right = format!("{} of {} · ", w.shown_len(), w.total());
-    if w.errors > 0 {
-        right.push_str(&format!("{} errors · ", w.errors));
-    }
-    right.push_str(state);
-    right.push(' ');
-    let width = usize::from(a.filter.width);
-    let left_width = width.saturating_sub(right.width());
-    let left = format!(" Filter: {}", w.filter());
-    let spans = vec![
-        Span::styled(
-            fit(&fit_left(&format!("{left}█"), left_width), left_width),
-            base.fg(t.fg),
-        ),
-        Span::styled(right, base.fg(color)),
-    ];
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(base), a.filter);
-
-    let width = usize::from(a.list.width);
-    let rows = usize::from(a.list.height);
-    let lines: Vec<Line> = (w.offset..w.offset + rows)
-        .map_while(|i| w.row(i).map(|r| (i, r)))
-        .map(|(i, (label, is_dir))| {
-            let mut style = if is_dir {
-                base.fg(t.dir).add_modifier(Modifier::BOLD)
-            } else {
-                base.fg(t.fg)
-            };
-            if i == w.selected {
-                style = style.bg(t.cursor);
-            }
-            let text = fit(
-                &fit_left(label, width.saturating_sub(2)),
-                width.saturating_sub(1),
-            );
-            Line::from(Span::styled(format!(" {text}"), style))
-        })
-        .collect();
-    frame.render_widget(Paragraph::new(lines).style(base), a.list);
 }
 
 /// The width of the label column of the multi-rename dialog.
@@ -1598,6 +1491,9 @@ fn tab_bar(panel: &Panel, active_panel: bool, width: usize, t: &Theme) -> Line<'
         .iter()
         .enumerate()
         .map(|(i, tab)| {
+            if tab.location().vfs.search().is_some() {
+                return format!(" {}:Search ", i + 1);
+            }
             let shown = std::path::PathBuf::from(tab.location().display());
             let name = shown
                 .file_name()
@@ -1641,11 +1537,26 @@ fn tab_bar(panel: &Panel, active_panel: bool, width: usize, t: &Theme) -> Line<'
     Line::from(spans)
 }
 
+/// The title of a panel: the path, or for a result tab the search, the
+/// number of results and the state of the search.
+fn panel_title(tab: &crate::panel::Tab) -> String {
+    let Some(s) = tab.location().vfs.search() else {
+        return tab.location().display();
+    };
+    let mut title = format!("{} · {} found", s.title(), tab.entry_count());
+    if s.errors() > 0 {
+        title.push_str(&format!(" · {} errors", s.errors()));
+    }
+    title.push_str(" · ");
+    title.push_str(s.state().label());
+    title
+}
+
 fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Theme) {
     let tab = panel.tab();
     let border = if active { t.accent } else { t.panel_inactive };
     let title_width = usize::from(rect.width.saturating_sub(4));
-    let path = tab.location().display();
+    let path = panel_title(tab);
     let title = format!(" {} ", fit_left(&path, title_width));
     let title_style = if active {
         Style::default().fg(t.accent).add_modifier(Modifier::BOLD)

@@ -3,7 +3,7 @@
 use std::{
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::{Arc, atomic::AtomicBool},
+    sync::Arc,
     time::Duration,
 };
 
@@ -20,6 +20,7 @@ use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
 use tuifile_core::theme::Theme as CoreTheme;
+use tuifile_core::vfs::{SearchVfs, hit_entry, relative_name};
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
 
 use crate::{
@@ -32,7 +33,6 @@ use crate::{
         TextInput, Tone,
     },
     external::{self, External, Programs},
-    find_window::{FindAction, FindWindow},
     keymap::{self, Keymap},
     menu::{
         AssocMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome, OpenKind, OpenMenu,
@@ -53,6 +53,23 @@ use crate::{
 
 /// The error for a write operation in an archive.
 const READ_ONLY: &str = "An archive is read-only. Use F5 to copy from it";
+
+/// A message of a running search to the event loop.
+#[derive(Debug)]
+pub enum FindUpdate {
+    /// New results. The name of each entry is its path relative to the
+    /// start directory.
+    Hits(Vec<Entry>),
+    /// The total number of errors up to now.
+    Errors(u64),
+    /// The search ends.
+    Done {
+        /// The number of errors.
+        errors: u64,
+        /// True when the stop flag ended the search.
+        stopped: bool,
+    },
+}
 
 /// A message from a background task to the event loop.
 #[derive(Debug)]
@@ -154,15 +171,15 @@ pub enum AppEvent {
     },
     /// A message from the file search.
     Find {
-        /// The number of the search. Events of an older search are stale.
-        generation: u64,
+        /// The number of the search. See [`SearchVfs::number`].
+        search: u64,
         /// The event.
-        event: FindEvent,
+        update: FindUpdate,
     },
     /// The file search did not start. An example is a bad name pattern.
     FindFailed {
         /// The number of the search.
-        generation: u64,
+        search: u64,
         /// The text of the error.
         message: String,
     },
@@ -324,6 +341,20 @@ fn tab_paths(p: &Panel) -> Vec<PathBuf> {
     p.tabs().iter().map(|t| local_dir(t.location())).collect()
 }
 
+/// The first file name that two paths have, if any.
+fn duplicate_name(paths: &[PathBuf]) -> Option<&OsStr> {
+    let mut seen = std::collections::HashSet::new();
+    paths
+        .iter()
+        .filter_map(|p| p.file_name())
+        .find(|n| !seen.insert(*n))
+}
+
+/// The number of the search that a location shows, if any.
+fn search_number(location: &Location) -> Option<u64> {
+    location.vfs.search().map(SearchVfs::number)
+}
+
 /// The local directory of a location. For a location in an archive, it
 /// is the directory of the local archive file.
 fn local_dir(location: &Location) -> PathBuf {
@@ -463,16 +494,14 @@ pub struct App {
     pub viewer: Option<Viewer>,
     viewer_keys: Keymap,
     view_generation: u64,
-    /// The result window of the file search, when it is open. It covers the panels.
-    pub find: Option<FindWindow>,
-    find_keys: Keymap,
+    /// The searches that can still send results. A result tab shows each.
+    searches: Vec<Arc<SearchVfs>>,
     /// The multi-rename dialog, when it is open. It covers the panels.
     pub multi_rename: Option<MultiRename>,
     rename_keys: Keymap,
     compare: Option<CompareRun>,
     compare_serial: u64,
     filter_keys: Keymap,
-    find_generation: u64,
     clicks: ClickTracker,
     mark_drag: Option<mouse::MarkDrag>,
     quit_pending: bool,
@@ -576,14 +605,12 @@ impl App {
             viewer: None,
             viewer_keys: Keymap::viewer(),
             view_generation: 0,
-            find: None,
-            find_keys: Keymap::results(),
+            searches: Vec::new(),
             multi_rename: None,
             rename_keys: Keymap::multi_rename(),
             compare: None,
             compare_serial: 0,
             filter_keys: Keymap::quick_filter(),
-            find_generation: 0,
             quit_pending: false,
             dialog_keys: Keymap::dialog(),
             watch: None,
@@ -697,8 +724,16 @@ impl App {
     fn spawn_read(&mut self, id: PanelId, generation: u64) {
         let location = self.panels[id].tab().load_location().clone();
         let tx = self.tx.clone();
+        // A result tab copies its list of results now. Results that arrive
+        // later go to the tab as batches. Thus no result shows twice.
+        let snapshot = location
+            .vfs
+            .search()
+            .filter(|s| s.start() == location.path)
+            .map(|s| s.read_snapshot(DEFAULT_BATCH));
         let handle = tokio::spawn(async move {
-            let mut rx = location.vfs.read_dir(&location.path, DEFAULT_BATCH);
+            let mut rx =
+                snapshot.unwrap_or_else(|| location.vfs.read_dir(&location.path, DEFAULT_BATCH));
             while let Some(result) = rx.recv().await {
                 let event = match result {
                     Ok(batch) => AppEvent::DirBatch { generation, batch },
@@ -773,7 +808,7 @@ impl App {
             Action::CursorEnd => self.panels[id].tab_mut().cursor_end(),
             Action::Open => self.open_cursor(),
             Action::Find => self.open_find(),
-            Action::Results(a) => self.handle_find_action(a),
+            Action::StopSearch => self.stop_active_search(),
             Action::MultiRename => self.open_multi_rename(),
             Action::Compare => self.open_compare(),
             Action::PreviewPanel => {
@@ -886,8 +921,6 @@ impl App {
                 let key = KeyEvent::new(crossterm::event::KeyCode::F(n), KeyModifiers::NONE);
                 let keymap = if self.viewer.is_some() {
                     &self.viewer_keys
-                } else if self.find.is_some() {
-                    &self.find_keys
                 } else if self.multi_rename.is_some() {
                     &self.rename_keys
                 } else {
@@ -1585,105 +1618,141 @@ impl App {
         ));
     }
 
-    /// Open the result window and start the search in a blocking task.
+    /// Start the search in a blocking task. The results show in a new
+    /// result tab of the inactive panel. That panel becomes the active
+    /// panel. A bad name pattern gives an error and no tab.
     fn start_find(&mut self, start: PathBuf, names: String, text: String) {
-        if let Some(old) = self.find.take() {
-            old.stop();
+        let names = if names.is_empty() {
+            "*".to_string()
+        } else {
+            names
+        };
+        if let Err(e) = tuifile_core::config::pattern_set(&names) {
+            self.status_message = Some((format!("Pattern error: {e}"), Severity::Error));
+            return;
         }
-        self.find_generation += 1;
-        let generation = self.find_generation;
-        let stop = Arc::new(AtomicBool::new(false));
-        self.find = Some(FindWindow::new(generation, start.clone(), stop.clone()));
-        let mut spec = FindSpec::new(start);
-        if !names.is_empty() {
-            spec.names = names;
-        }
+        let search = Arc::new(SearchVfs::new(start.clone(), &names, &text));
+        let number = search.number();
+        let stop = search.stop_flag();
+        let vfs: Arc<dyn Vfs> = search.clone();
+        self.searches.push(search);
+        let other = 1 - self.active;
+        let mut tab = Tab::new(Location::new(vfs, start.clone()));
+        tab.set_order(self.panels[other].tab().order());
+        self.panels[other].open_tab(tab);
+        self.active = other;
+        let generation = self.panels[other].tab_mut().begin_load(false);
+        self.spawn_read(other, generation);
+        let mut spec = FindSpec::new(start.clone());
+        spec.names = names;
         spec.text = text;
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {
             let sink_tx = tx.clone();
             let result = find::run(&spec, &stop, |event| {
-                let _ = sink_tx.send(AppEvent::Find { generation, event });
+                let update = match event {
+                    FindEvent::Hits(hits) => FindUpdate::Hits(
+                        hits.iter()
+                            .filter_map(|h| hit_entry(&start, &relative_name(&start, &h.path)?))
+                            .collect(),
+                    ),
+                    FindEvent::Errors(n) => FindUpdate::Errors(n),
+                    FindEvent::Done {
+                        errors, stopped, ..
+                    } => FindUpdate::Done { errors, stopped },
+                };
+                let _ = sink_tx.send(AppEvent::Find {
+                    search: number,
+                    update,
+                });
             });
             if let Err(message) = result {
                 let _ = tx.send(AppEvent::FindFailed {
-                    generation,
+                    search: number,
                     message,
                 });
             }
         });
     }
 
-    /// The number of result rows that the result window shows.
-    fn find_rows(&self) -> usize {
-        ui::find_list_rows(self.screen)
-    }
-
-    fn handle_find_action(&mut self, action: FindAction) {
-        let rows = self.find_rows();
-        let page = rows.saturating_sub(1).max(1) as isize;
-        let Some(w) = &mut self.find else {
+    /// Use a message of a search. New results go to each tab that shows
+    /// the search or that reads it now.
+    fn apply_find(&mut self, number: u64, update: FindUpdate) {
+        let Some(search) = self.searches.iter().find(|s| s.number() == number).cloned() else {
             return;
         };
-        match action {
-            FindAction::Close => {
-                w.stop();
-                self.find = None;
-            }
-            FindAction::Confirm => {
-                let target = w.go_target();
-                w.stop();
-                if let Some((location, name)) = target {
-                    self.find = None;
-                    self.navigate(Some((location, Some(name))));
+        match update {
+            FindUpdate::Hits(entries) => {
+                search.add_hits(entries.iter().map(|e| Box::<OsStr>::from(e.name())));
+                let show_hidden = self.show_hidden;
+                for tab in self.panels.iter_mut().flat_map(|p| p.tabs_mut().iter_mut()) {
+                    if search_number(tab.load_location()) == Some(number) {
+                        let generation = tab.generation();
+                        tab.apply_batch(generation, entries.clone(), show_hidden);
+                    }
                 }
             }
-            FindAction::View => {
-                if let Some(path) = w.view_target().map(Path::to_path_buf) {
-                    self.start_viewer(Location::local(path));
-                } else {
-                    self.status_message =
-                        Some(("Only a file opens in the viewer".into(), Severity::Info));
-                }
-            }
-            other => {
-                w.handle(other, page);
-                w.fix_scroll(rows);
+            FindUpdate::Errors(n) => search.set_errors(n),
+            FindUpdate::Done { errors, stopped } => {
+                search.finish(stopped, errors);
+                self.searches.retain(|s| s.number() != number);
             }
         }
     }
 
-    /// Change the state for a mouse input in the result window. The wheel
-    /// moves the selection, a click selects and a double click goes to the result.
-    fn handle_find_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
-        let action = match m.kind {
-            MouseKind::WheelUp => Some(FindAction::Scroll(-mouse::WHEEL_ROWS)),
-            MouseKind::WheelDown => Some(FindAction::Scroll(mouse::WHEEL_ROWS)),
-            MouseKind::Left => {
-                let double = self.clicks.click(m.col, m.row, now);
-                let offset = self.find.as_ref().map_or(0, |w| w.offset);
-                let row = ui::FindAreas::new(self.screen)
-                    .and_then(|a| a.row_at(m.col, m.row, offset))
-                    .filter(|&i| self.find.as_ref().is_some_and(|w| w.row(i).is_some()));
-                if let Some(i) = row {
-                    self.handle_find_action(FindAction::Row(i));
-                    if double {
-                        self.handle_find_action(FindAction::Confirm);
-                    }
-                }
-                None
-            }
-            _ => None,
-        };
-        if let Some(a) = action {
-            self.handle_find_action(a);
+    /// The search did not start. Show the error in the status bar.
+    fn find_failed(&mut self, number: u64, message: &str) {
+        if let Some(s) = self.searches.iter().find(|s| s.number() == number) {
+            s.finish(true, 0);
+            self.status_message = Some((message.to_string(), Severity::Error));
         }
-        self.dirty = true;
+        self.searches.retain(|s| s.number() != number);
+    }
+
+    /// Stop the search of the active result tab. The results stay.
+    fn stop_active_search(&mut self) {
+        if let Some(s) = self.panels[self.active].tab().location().vfs.search()
+            && s.is_running()
+        {
+            s.stop();
+            self.status_message = Some(("The search stops".into(), Severity::Info));
+        }
+    }
+
+    /// Stop each search that no tab shows or reads. For example, Ctrl+W
+    /// closed its tab or the tab opened a different directory.
+    fn stop_unseen_searches(&mut self) {
+        for s in &self.searches {
+            let n = Some(s.number());
+            let seen =
+                self.panels.iter().flat_map(|p| p.tabs()).any(|t| {
+                    search_number(t.location()) == n || search_number(t.load_location()) == n
+                });
+            if !seen {
+                s.stop();
+            }
+        }
+    }
+
+    /// Return true when the active tab of panel `id` is a result tab.
+    /// Then show the error `message` in the status bar.
+    fn refuse_result_tab(&mut self, id: PanelId, message: &str) -> bool {
+        let refused = self.panels[id].tab().location().vfs.search().is_some();
+        if refused {
+            self.status_message = Some((message.to_string(), Severity::Error));
+        }
+        refused
     }
 
     /// Open the multi-rename dialog for the marked entries that show, or
     /// else for the cursor entry. An archive gives an error.
     fn open_multi_rename(&mut self) {
+        if self.refuse_result_tab(
+            self.active,
+            "You cannot use multi-rename in a result tab. Use Shift+F6",
+        ) {
+            return;
+        }
         let tab = self.panels[self.active].tab();
         let location = tab.location();
         if !location.is_local() {
@@ -1728,6 +1797,11 @@ impl App {
 
     /// Open the dialog that asks for the method of the compare.
     fn open_compare(&mut self) {
+        if self.refuse_result_tab(0, "You cannot compare a result tab")
+            || self.refuse_result_tab(1, "You cannot compare a result tab")
+        {
+            return;
+        }
         if self.compare.is_some() {
             self.status_message = Some(("A compare runs".into(), Severity::Warn));
             return;
@@ -2029,28 +2103,8 @@ impl App {
                     v.loaded(result);
                 }
             }
-            AppEvent::Find { generation, event } => {
-                if let Some(w) = self.find.as_mut().filter(|w| w.generation == generation) {
-                    w.apply(event);
-                    let rows = self.find_rows();
-                    if let Some(w) = &mut self.find {
-                        w.fix_scroll(rows);
-                    }
-                }
-            }
-            AppEvent::FindFailed {
-                generation,
-                message,
-            } => {
-                if self
-                    .find
-                    .as_ref()
-                    .is_some_and(|w| w.generation == generation)
-                {
-                    self.find = None;
-                    self.status_message = Some((message, Severity::Error));
-                }
-            }
+            AppEvent::Find { search, update } => self.apply_find(search, update),
+            AppEvent::FindFailed { search, message } => self.find_failed(search, &message),
             AppEvent::CommandDone { command, result } => self.command_done(command, result),
             AppEvent::ExternalDone { message } => {
                 if message.is_some() {
@@ -2319,6 +2373,9 @@ impl App {
     }
 
     fn open_transfer(&mut self, mode: Mode) {
+        if self.refuse_result_tab(1 - self.active, "You cannot copy or move to a result tab") {
+            return;
+        }
         if mode == Mode::Move && !self.active_writable() {
             return;
         }
@@ -2376,6 +2433,16 @@ impl App {
         let Some(first) = sources.first() else {
             return;
         };
+        if let Some(name) = duplicate_name(&sources) {
+            self.status_message = Some((
+                format!(
+                    "Two entries have the name \"{}\". Pack them separately",
+                    name.to_string_lossy()
+                ),
+                Severity::Error,
+            ));
+            return;
+        }
         let stem = if sources.len() == 1 {
             first.file_name().map(OsStr::to_os_string)
         } else {
@@ -2416,7 +2483,11 @@ impl App {
             return;
         };
         let from = tab.location().path.join(e.name());
-        let name = e.name().to_string_lossy().into_owned();
+        let name = from
+            .file_name()
+            .unwrap_or_else(|| e.name())
+            .to_string_lossy()
+            .into_owned();
         let mut d = Dialog::input(
             "Rename",
             format!("New name for \"{name}\":"),
@@ -2430,6 +2501,9 @@ impl App {
     }
 
     fn open_make_dir(&mut self) {
+        if self.refuse_result_tab(self.active, "You cannot make a directory in a result tab") {
+            return;
+        }
         if !self.active_writable() {
             return;
         }
@@ -2611,7 +2685,16 @@ impl App {
                 if to == from {
                     return;
                 }
-                (JobSpec::Rename { from, to }, Some(OsString::from(text)))
+                let mut select = OsString::from(text);
+                if let Some(s) = self.panels[self.active].tab().location().vfs.search()
+                    && let Some(rel) = relative_name(s.start(), &to)
+                {
+                    // The tab reads the results again after the job. Then
+                    // only the old name or the new name exists.
+                    select = OsString::from(&*rel);
+                    s.add_hits([rel]);
+                }
+                (JobSpec::Rename { from, to }, Some(select))
             }
             _ => return,
         };
@@ -2775,10 +2858,6 @@ impl App {
                     if let Some(action) = self.viewer_keys.action(&key) {
                         self.handle_action(action);
                     }
-                } else if self.find.is_some() {
-                    if let Some(action) = self.find_keys.results_action(&key) {
-                        self.handle_action(action);
-                    }
                 } else if self.multi_rename.is_some() {
                     if let Some(action) = self.rename_keys.multi_rename_action(&key) {
                         self.handle_action(action);
@@ -2808,6 +2887,7 @@ impl App {
                 self.dirty = true;
             }
         }
+        self.stop_unseen_searches();
         self.sync_follow();
         self.sync_preview(preview::DEBOUNCE);
     }
@@ -2886,6 +2966,9 @@ impl App {
 
     /// Read the files of the clipboard in a blocking task.
     fn clip_paste(&mut self) {
+        if self.refuse_result_tab(self.active, "You cannot paste into a result tab") {
+            return;
+        }
         if !self.active_writable() {
             return;
         }
@@ -3076,9 +3159,6 @@ impl App {
                 }
             }
             return;
-        }
-        if self.viewer.is_none() && self.find.is_some() {
-            return self.handle_find_mouse(m, now);
         }
         if self.viewer.is_none() && self.multi_rename.is_some() {
             return self.handle_rename_mouse(m);
@@ -4469,15 +4549,23 @@ mod tests {
         assert_eq!(Input::from_crossterm(Event::FocusGained), None);
     }
 
+    /// Handle messages until no search runs and the panels are settled.
     async fn finish_find(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
-        while app
-            .find
-            .as_ref()
-            .is_some_and(|w| w.state == crate::find_window::SearchState::Running)
-        {
+        while !app.searches.is_empty() {
             let ev = rx.recv().await.expect("channel open");
             app.handle_app_event(ev);
         }
+        settle(app, rx).await;
+    }
+
+    /// The names of the entries that a tab shows, in the order of the rows.
+    fn names(tab: &Tab) -> Vec<String> {
+        (0..tab.row_count())
+            .filter_map(|i| match tab.row(i) {
+                Some(crate::panel::Row::Entry(e)) => Some(e.name().to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect()
     }
 
     fn alt_f7() -> Input {
@@ -4849,117 +4937,246 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn find_dialog_window_filter_and_enter() {
-        use crossterm::event::KeyCode;
+    async fn find_opens_a_result_tab_in_the_inactive_panel() {
+        use crossterm::event::{KeyCode, KeyModifiers};
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
-        std::fs::write(dir.path().join("sub/target.txt"), b"needle").expect("write");
-        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
-        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
-        app.set_screen_size(100, 30);
+        let d = dir.path();
+        std::fs::create_dir(d.join("sub")).expect("mkdir");
+        std::fs::write(d.join("sub/target.txt"), b"needle").expect("write");
+        std::fs::write(d.join("a.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.set_screen_size(200, 30);
         app.start();
         settle(&mut app, &mut rx).await;
 
         app.handle_input(alt_f7());
-        assert_eq!(app.dialogs.len(), 1);
         assert_eq!(app.dialogs[0].field_text(0), "*");
-        // Tab moves to the Text field. The text finds only target.txt.
         app.handle_input(key(KeyCode::Tab));
         type_text(&mut app, "needle");
         app.handle_input(key(KeyCode::Enter));
         assert!(app.dialogs.is_empty());
+        // The result tab opens in the other panel. That panel is active.
+        assert_eq!(app.active, 1);
+        assert_eq!(app.panels[1].tabs().len(), 2);
+        assert_eq!(app.panels[0].tabs().len(), 1);
         finish_find(&mut app, &mut rx).await;
-        let w = app.find.as_ref().expect("window");
-        assert_eq!(w.total(), 1);
-        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        let tab = app.panels[1].tab();
+        assert!(tab.location().vfs.search().is_some());
+        assert_eq!(names(tab), ["sub/target.txt"]);
+        let mut term = Terminal::new(TestBackend::new(200, 30)).expect("terminal");
         term.draw(|f| ui::draw(f, &app)).expect("draw");
         let text = format!("{}", term.backend());
-        assert!(text.contains("sub/target.txt"), "{text}");
-        assert!(text.contains("1 of 1"), "{text}");
-        assert!(text.contains("Done"), "{text}");
+        assert!(text.contains("sub/target "), "{text}");
+        assert!(text.contains("1 found · done"), "{text}");
+        assert!(text.contains("2:Search"), "{text}");
+        assert!(text.contains("Search: * \"needle\" in"), "{text}");
 
-        // A filter that matches nothing empties the list. Enter stays.
-        type_text(&mut app, "zzzz");
-        assert_eq!(app.find.as_ref().map(FindWindow::shown_len), Some(0));
-        app.handle_input(key(KeyCode::Enter));
-        assert!(app.find.is_some());
-        for _ in 0..4 {
-            app.handle_input(key(KeyCode::Backspace));
-        }
-        type_text(&mut app, "targ");
-        app.handle_input(key(KeyCode::Enter));
-        assert!(app.find.is_none());
-        settle(&mut app, &mut rx).await;
-        let tab = app.panels[0].tab();
-        assert_eq!(tab.location().path, dir.path().join("sub"));
-        assert_eq!(
-            tab.cursor_entry().map(|e| e.name().to_os_string()),
-            Some("target.txt".into())
-        );
-    }
+        // The quick filter matches the full relative path.
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::Char('s'),
+            KeyModifiers::CONTROL,
+        )));
+        type_text(&mut app, "sub/t");
+        assert_eq!(app.panels[1].tab().row_count(), 2);
+        app.handle_input(key(KeyCode::Esc));
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn find_f3_views_a_file_and_esc_stops() {
-        use crossterm::event::KeyCode;
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
-        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
-        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
-        app.set_screen_size(100, 30);
-        app.start();
-        settle(&mut app, &mut rx).await;
-        app.handle_input(alt_f7());
-        app.handle_input(key(KeyCode::Enter));
-        finish_find(&mut app, &mut rx).await;
-        type_text(&mut app, "a.txt");
+        // Enter on a file result does not leave the tab. F3 views it.
+        put_cursor_on(&mut app, "sub/target.txt");
         app.handle_input(key(KeyCode::F(3)));
         assert!(app.viewer.is_some());
-        // Keys go to the viewer. Closing it shows the window again.
         app.handle_input(key(KeyCode::Esc));
         assert!(app.viewer.is_none());
-        assert!(app.find.is_some());
-        // A directory does not open in the viewer.
-        for _ in 0..5 {
-            app.handle_input(key(KeyCode::Backspace));
-        }
-        type_text(&mut app, "sub");
-        app.handle_input(key(KeyCode::F(3)));
-        assert!(app.viewer.is_none());
-        app.handle_input(key(KeyCode::Esc));
-        assert!(app.find.is_none());
+
+        // Backspace goes to the start directory. Alt+Left goes back to
+        // the results without a new search.
+        app.handle_input(key(KeyCode::Backspace));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[1].tab().location(), &Location::local(d));
+        app.handle_input(Input::Key(KeyEvent::new(KeyCode::Left, KeyModifiers::ALT)));
+        settle(&mut app, &mut rx).await;
+        let tab = app.panels[1].tab();
+        assert!(tab.location().vfs.search().is_some());
+        assert_eq!(names(tab), ["sub/target.txt"]);
+
+        // The state file keeps the start directory for a result tab.
+        assert_eq!(app.snapshot().right_tabs[1], d.to_path_buf());
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn find_drops_events_of_an_old_search_and_reports_a_bad_pattern() {
+    async fn result_tab_opens_a_directory_result() {
         use crossterm::event::KeyCode;
         let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
-        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
-        app.set_screen_size(100, 30);
+        let d = dir.path();
+        std::fs::create_dir_all(d.join("one/two")).expect("mkdir");
+        std::fs::write(d.join("one/two/f.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
         app.start();
         settle(&mut app, &mut rx).await;
         app.handle_input(alt_f7());
+        app.dialogs[0].fields[0] = crate::dialog::Field::new("Name", "two");
         app.handle_input(key(KeyCode::Enter));
         finish_find(&mut app, &mut rx).await;
-        let generation = app.find.as_ref().map_or(0, |w| w.generation);
-        let hit = tuifile_core::find::FindHit {
-            path: dir.path().join("old"),
-            is_dir: false,
-        };
-        app.handle_app_event(AppEvent::Find {
-            generation: generation - 1,
-            event: FindEvent::Hits(vec![hit]),
-        });
-        assert_eq!(app.find.as_ref().map(FindWindow::total), Some(1));
-        app.handle_input(key(KeyCode::Esc));
-
-        // A pattern with a bad syntax closes the window with an error.
-        app.handle_input(alt_f7());
-        type_text(&mut app, "[");
+        assert_eq!(names(app.panels[1].tab()), ["one/two"]);
+        put_cursor_on(&mut app, "one/two");
         app.handle_input(key(KeyCode::Enter));
-        let ev = rx.recv().await.expect("channel open");
-        app.handle_app_event(ev);
-        assert!(app.find.is_none());
+        settle(&mut app, &mut rx).await;
+        let tab = app.panels[1].tab();
+        assert_eq!(tab.location(), &Location::local(d.join("one/two")));
+        assert_eq!(names(tab), ["f.txt"]);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn result_tab_copy_delete_and_rename_use_the_real_paths() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        let src = d.join("src");
+        let dest = d.join("dest");
+        std::fs::create_dir_all(src.join("a")).expect("mkdir");
+        std::fs::create_dir_all(src.join("b")).expect("mkdir");
+        std::fs::create_dir(&dest).expect("mkdir");
+        std::fs::write(src.join("a/x.txt"), b"one").expect("write");
+        std::fs::write(src.join("b/x.txt"), b"two").expect("write");
+        std::os::unix::fs::symlink(src.join("a"), src.join("link")).expect("link");
+        let (mut app, mut rx) = App::new(src.clone());
+        app.start();
+        settle(&mut app, &mut rx).await;
+
+        app.handle_input(alt_f7());
+        app.dialogs[0].fields[0] = crate::dialog::Field::new("Name", "x.txt;link");
+        app.handle_input(key(KeyCode::Enter));
+        finish_find(&mut app, &mut rx).await;
+        assert_eq!(app.active, 1);
+        let mut found = names(app.panels[1].tab());
+        found.sort();
+        assert_eq!(found, ["a/x.txt", "b/x.txt", "link"]);
+        app.navigate_panel(0, Some((Location::local(&dest), None)));
+        settle(&mut app, &mut rx).await;
+
+        // `+` compares the pattern with the file name, not the path.
+        app.panels[1]
+            .tab_mut()
+            .mark_matching(true, |n| n == "x.txt");
+        assert_eq!(app.panels[1].tab().marked_stats().count(), 2);
+
+        // F5 copies a/x.txt to dest/x.txt. The second x.txt gives a
+        // conflict. It does not replace the first copy.
+        app.handle_input(key(KeyCode::F(5)));
+        assert_eq!(app.dialogs[0].text(), dest.to_string_lossy());
+        app.handle_input(key(KeyCode::Enter));
+        while !app
+            .dialogs
+            .iter()
+            .any(|dl| matches!(dl.purpose, Purpose::JobConflict(_)))
+        {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        assert_eq!(std::fs::read(dest.join("x.txt")).expect("copy"), b"one");
+        assert!(!dest.join("a").exists());
+        app.handle_input(key(KeyCode::Char('s')));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert_eq!(std::fs::read(dest.join("x.txt")).expect("copy"), b"one");
+        assert_eq!(std::fs::read(src.join("b/x.txt")).expect("source"), b"two");
+
+        // F5 and F6 to a result tab are refused.
+        app.handle_input(key(KeyCode::Tab));
+        app.handle_input(key(KeyCode::F(5)));
+        assert!(app.dialogs.is_empty());
+        assert!(matches!(&app.status_message, Some((_, Severity::Error))));
+        app.handle_input(key(KeyCode::Tab));
+
+        // Shift+F8 on the link deletes the link only. The tab reads the
+        // results again and drops the link.
+        app.panels[1].tab_mut().mark_all(false);
+        put_cursor_on(&mut app, "link");
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::F(8),
+            KeyModifiers::SHIFT,
+        )));
+        app.handle_input(key(KeyCode::Char('d')));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert!(std::fs::symlink_metadata(src.join("link")).is_err());
+        assert_eq!(std::fs::read(src.join("a/x.txt")).expect("kept"), b"one");
+        let mut found = names(app.panels[1].tab());
+        found.sort();
+        assert_eq!(found, ["a/x.txt", "b/x.txt"]);
+
+        // Shift+F6 gives the file name. The rename stays in b/.
+        put_cursor_on(&mut app, "b/x.txt");
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::F(6),
+            KeyModifiers::SHIFT,
+        )));
+        assert_eq!(app.dialogs[0].text(), "x.txt");
+        type_text(&mut app, "2");
+        app.handle_input(key(KeyCode::Enter));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert_eq!(
+            std::fs::read(src.join("b/x2.txt")).expect("renamed"),
+            b"two"
+        );
+        let mut found = names(app.panels[1].tab());
+        found.sort();
+        assert_eq!(found, ["a/x.txt", "b/x2.txt"]);
+        assert_eq!(
+            app.panels[1].tab().cursor_entry().map(|e| e.name()),
+            Some("b/x2.txt".as_ref())
+        );
+
+        // F7, Ctrl+M and Shift+F2 are refused in a result tab.
+        app.handle_input(key(KeyCode::F(7)));
+        assert!(app.dialogs.is_empty());
+        app.handle_input(ctrl_m());
+        assert!(app.multi_rename.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn esc_and_close_tab_stop_the_search() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("a.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let search = |app: &App| {
+            app.panels[app.active]
+                .tab()
+                .location()
+                .vfs
+                .search()
+                .map(|s| s.stop_flag())
+        };
+
+        // The search state changes only in the event loop. Thus the
+        // search is still "searching" here.
+        app.handle_input(alt_f7());
+        app.handle_input(key(KeyCode::Enter));
+        let flag = search(&app).expect("result tab");
+        app.handle_input(key(KeyCode::Esc));
+        assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+        finish_find(&mut app, &mut rx).await;
+
+        app.handle_input(alt_f7());
+        app.handle_input(key(KeyCode::Enter));
+        let flag = search(&app).expect("result tab");
+        assert!(!flag.load(std::sync::atomic::Ordering::Relaxed));
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::Char('w'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(flag.load(std::sync::atomic::Ordering::Relaxed));
+
+        // A bad pattern gives an error and no tab.
+        let (active, tabs) = (app.active, app.panels[1 - app.active].tabs().len());
+        app.handle_input(alt_f7());
+        app.dialogs[0].fields[0] = crate::dialog::Field::new("Name", "[");
+        app.handle_input(key(KeyCode::Enter));
+        assert_eq!(app.active, active);
+        assert_eq!(app.panels[1 - active].tabs().len(), tabs);
         assert!(matches!(app.status_message, Some((_, Severity::Error))));
     }
 

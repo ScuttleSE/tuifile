@@ -8,7 +8,6 @@ pub mod clipboard;
 pub mod compare;
 pub mod dialog;
 pub mod external;
-pub mod find_window;
 pub mod keymap;
 pub mod menu;
 pub mod mouse;

@@ -45,7 +45,6 @@ Wayland window.
 | `ui` | The drawing code. It reads the state. It does not change the state. |
 | `window` | Window mode: the Wayland window, the grid backend and the conversion of keys. |
 | `viewer` | The terminal viewer (F3). |
-| `find_window` | The state of the result window of the search: the results, the fuzzy filter and the selection. |
 
 ## Rules of the design
 
@@ -159,7 +158,8 @@ The default keymap is the keymap of Double Commander.
 | Ctrl+C / Ctrl+X | Put the marked entries in the clipboard. A paste copies them or moves them. |
 | Ctrl+V | Copy or move the files of the clipboard to the active panel. |
 | Alt+C | Put the full paths of the marked entries in the clipboard as text. |
-| Alt+F7 | Find files. |
+| Alt+F7 | Find files. The results show in a result tab of the inactive panel. |
+| Esc | Stop the search of the active result tab. |
 | Ctrl+M | Open the multi-rename dialog. |
 | Ctrl+S | Open the quick filter of the active panel. |
 | Shift+F2 | Compare the directories of the two panels. |
@@ -204,7 +204,7 @@ rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
 back forward history hotlist pack follow view_focused clip_copy
 clip_cut clip_paste copy_paths open_with find multi_rename
-quick_filter compare preview_panel
+quick_filter compare preview_panel stop_search
 ```
 
 Example:
@@ -291,7 +291,6 @@ code as an action, as a key does.
 | Click on a column header | Sort by the column. A second click changes the direction. |
 | Click on the function key bar | Start the action of the key. |
 | Click on a dialog button | Push the button. |
-| Click on a result in the result window | Select the result. A double click goes to the result. The wheel moves the selection. |
 
 ## Config
 
@@ -653,21 +652,59 @@ thread. These rules apply:
 - The search sends the results in batches. A stop flag stops the
   search immediately.
 - An error on a directory or a file does not stop the search. The
-  result window shows the number of errors.
+  result tab shows the number of errors.
 - The search operates only on local directories. In an archive, the
   dialog shows an error.
 
-The result window covers the panels. It shows the results while the
-search continues. The top line shows the filter, the number of results
-and the state of the search.
+The search opens a new result tab in the inactive panel. That panel
+becomes the active panel. The result tab is a normal tab. Double
+Commander does the same with "Feed to listbox". The results show in the
+tab while the search continues.
 
-| Key | Action |
+The VFS of a result tab is `SearchVfs` in `tuifile-core`. The location
+of the tab is this VFS and the start directory. The name of each entry
+is the path relative to the start directory, for example `src/main.rs`.
+A join of the location and a name gives the real local location. Thus
+the file operations use the real paths.
+
+The panel title shows the name patterns, the text, the start directory,
+the number of results and the state: searching, done or stopped. The
+label in the tab bar is "Search". The tab shows all results. The option
+for hidden files does not apply to results.
+
+| Key | Action in a result tab |
 |---|---|
-| Text keys, Backspace | Change the filter. The filter uses a fuzzy match with `nucleo-matcher`. The best matches show first. |
-| Up / Down / Page Up / Page Down / Home / End | Select a result. |
-| Enter | Close the window. Go to the result in the active panel. |
-| F3 | Show the result in the terminal viewer. |
-| Esc / F10 | Stop the search and close the window. |
+| Esc | Stop the search. The results stay. When the command line has text, Esc clears the command line. |
+| Enter on a directory | Open the real directory in the tab. Alt+Left goes back to the results. |
+| Enter on a file, F3, F4 | Open, view or edit the real file. |
+| Backspace, `..` | Open the start directory in the tab. |
+| F5, F6 | Copy or move the entries to the other panel. The target name is the file name, not the relative path. |
+| F8, Shift+F8 | Move the entries to the trash or delete them. Delete does not follow links. |
+| Shift+F6 | Rename the entry in its real directory. The input line shows only the file name. |
+| Ctrl+S | The quick filter. It matches the full relative path. |
+| `+`, `-` | Mark with a pattern. The pattern applies to the file name. |
+| Ctrl+W | Close the tab. The search stops. |
+
+These rules apply:
+
+- The search stops when no tab shows it. Examples: Ctrl+W closes the
+  tab, or the tab opens a different directory.
+- A new read of a result tab does not walk the tree again. Ctrl+R, the
+  watcher and the end of a job read the metadata of each result again.
+  The tab drops the results that do not exist now. The read occurs in
+  a background thread.
+- The watcher sees only changes in the start directory. A change deeper
+  in the tree shows after Ctrl+R or after a job.
+- Two results with the same file name go to the same target. The copy
+  gives a conflict. It does not overwrite the first file.
+- A result tab cannot be the target of F5, F6 or Ctrl+V. The program
+  shows an error. Double Commander also refuses it.
+- F7, Ctrl+M and Shift+F2 show an error in a result tab. Alt+F5 shows
+  an error when two entries have the same file name.
+- The state file keeps the start directory for a result tab. After a
+  new start, the tab shows the start directory.
+- After a rename, the tab keeps the new name. A rename while the search
+  runs can show the entry two times.
 
 ### Quick filter
 

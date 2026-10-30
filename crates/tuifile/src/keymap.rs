@@ -7,7 +7,6 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::{
     action::{Action, FilterAction},
     dialog::DialogAction,
-    find_window::FindAction,
     menu::MenuAction,
     multi_rename::RenameAction,
     viewer::ViewerAction,
@@ -199,6 +198,7 @@ impl Keymap {
             (KeyCode::Char('v'), ctrl, Action::ClipPaste),
             (KeyCode::Char('c'), KeyModifiers::ALT, Action::CopyPaths),
             (KeyCode::F(7), KeyModifiers::ALT, Action::Find),
+            (KeyCode::Esc, KeyModifiers::NONE, Action::StopSearch),
             (KeyCode::Char('s'), ctrl, Action::QuickFilter),
             (KeyCode::Char('m'), ctrl, Action::MultiRename),
             (KeyCode::F(2), shift, Action::Compare),
@@ -243,40 +243,6 @@ impl Keymap {
             k.bind(KeyChord::new(code, modifiers), Action::Viewer(action));
         }
         k
-    }
-
-    /// Make the keymap of the result window of the search.
-    ///
-    /// [`Keymap::results_action`] adds the text keys for the filter.
-    pub fn results() -> Self {
-        let none = KeyModifiers::NONE;
-        let mut k = Self::default();
-        let table = [
-            (KeyCode::Up, FindAction::Up),
-            (KeyCode::Down, FindAction::Down),
-            (KeyCode::PageUp, FindAction::PageUp),
-            (KeyCode::PageDown, FindAction::PageDown),
-            (KeyCode::Home, FindAction::Home),
-            (KeyCode::End, FindAction::End),
-            (KeyCode::Backspace, FindAction::Backspace),
-            (KeyCode::Enter, FindAction::Confirm),
-            (KeyCode::F(3), FindAction::View),
-            (KeyCode::Esc, FindAction::Close),
-            (KeyCode::F(10), FindAction::Close),
-        ];
-        for (code, action) in table {
-            k.bind(KeyChord::new(code, none), Action::Results(action));
-        }
-        k
-    }
-
-    /// Find the action of a key in the result window. A text key gives
-    /// a character for the filter.
-    pub fn results_action(&self, event: &KeyEvent) -> Option<Action> {
-        if let Some(a) = self.action(event) {
-            return Some(a);
-        }
-        text_char(event).map(|c| Action::Results(FindAction::Char(c)))
     }
 
     /// Make the keymap of the multi-rename dialog.
@@ -576,6 +542,10 @@ mod tests {
             k.action(&key(KeyCode::F(7), KeyModifiers::ALT)),
             Some(Action::Find)
         );
+        assert_eq!(
+            k.action(&key(KeyCode::Esc, KeyModifiers::NONE)),
+            Some(Action::StopSearch)
+        );
         let none = KeyModifiers::NONE;
         let q = Keymap::quick_filter();
         assert_eq!(
@@ -596,28 +566,6 @@ mod tests {
         );
         assert_eq!(
             q.filter_action(&key(KeyCode::Char('x'), KeyModifiers::CONTROL)),
-            None
-        );
-        let r = Keymap::results();
-        let none = KeyModifiers::NONE;
-        assert_eq!(
-            r.results_action(&key(KeyCode::Enter, none)),
-            Some(Action::Results(FindAction::Confirm))
-        );
-        assert_eq!(
-            r.results_action(&key(KeyCode::F(3), none)),
-            Some(Action::Results(FindAction::View))
-        );
-        assert_eq!(
-            r.results_action(&key(KeyCode::F(10), none)),
-            Some(Action::Results(FindAction::Close))
-        );
-        assert_eq!(
-            r.results_action(&key(KeyCode::Char('q'), none)),
-            Some(Action::Results(FindAction::Char('q')))
-        );
-        assert_eq!(
-            r.results_action(&key(KeyCode::Char('x'), KeyModifiers::CONTROL)),
             None
         );
     }

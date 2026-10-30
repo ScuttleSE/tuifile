@@ -3,8 +3,8 @@
 use tuifile_core::SortKey;
 
 use crate::{
-    dialog::DialogAction, find_window::FindAction, menu::MenuAction, multi_rename::RenameAction,
-    panel::PanelId, viewer::ViewerAction,
+    dialog::DialogAction, menu::MenuAction, multi_rename::RenameAction, panel::PanelId,
+    viewer::ViewerAction,
 };
 
 /// An action of the quick filter line.
@@ -197,8 +197,8 @@ pub enum Action {
     CopyPaths,
     /// Open the find dialog.
     Find,
-    /// An action in the result window of the search.
-    Results(FindAction),
+    /// Stop the search of the active result tab.
+    StopSearch,
     /// Open the quick filter line of the active panel.
     QuickFilter,
     /// An action in the quick filter line.
@@ -216,7 +216,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 54] = [
+const NAMED: [(&str, Action); 55] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -267,6 +267,7 @@ const NAMED: [(&str, Action); 54] = [
     ("clip_paste", Action::ClipPaste),
     ("copy_paths", Action::CopyPaths),
     ("find", Action::Find),
+    ("stop_search", Action::StopSearch),
     ("quick_filter", Action::QuickFilter),
     ("multi_rename", Action::MultiRename),
     ("compare", Action::Compare),
@@ -301,6 +302,7 @@ mod tests {
         assert_eq!(Action::from_name("copy"), Some(Action::Copy));
         assert_eq!(Action::from_name("Copy"), None);
         assert_eq!(Action::from_name("find"), Some(Action::Find));
+        assert_eq!(Action::from_name("stop_search"), Some(Action::StopSearch));
         assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
         assert_eq!(Action::from_name("multi_rename"), Some(Action::MultiRename));
         assert_eq!(Action::from_name("compare"), Some(Action::Compare));

@@ -298,13 +298,17 @@ impl Tab {
     }
 
     /// Set (`on` is true) or remove the marks of the visible files with a
-    /// name that `matches` accepts. Directories do not change.
+    /// name that `matches` accepts. Directories do not change. In a result
+    /// tab, the name is the last component of the path.
     pub fn mark_matching(&mut self, on: bool, matches: impl Fn(&OsStr) -> bool) -> usize {
         let mut n = 0;
         for k in 0..self.view.len() {
             let i = self.view[k] as usize;
             let e = &self.entries[i];
-            if !e.is_dir_like() && matches(e.name()) {
+            let name = std::path::Path::new(e.name())
+                .file_name()
+                .unwrap_or(e.name());
+            if !e.is_dir_like() && matches(name) {
                 self.set_mark(i, on);
                 n += 1;
             }
@@ -557,7 +561,7 @@ impl Tab {
         if self
             .history
             .get(self.history_pos)
-            .is_some_and(|l| l.path == self.location.path)
+            .is_some_and(|l| *l == self.location)
         {
             return;
         }
@@ -605,9 +609,14 @@ impl Tab {
 
     /// Where the Parent action goes. The name to select is the current directory.
     ///
+    /// In a result tab, the target is the start directory of the search.
+    ///
     /// At the root of an archive, the target is the directory of the
     /// archive file. The name to select is the archive file.
     pub fn parent_target(&self) -> Option<(Location, Option<OsString>)> {
+        if self.location.vfs.search().is_some() {
+            return Some((self.location.parent()?, None));
+        }
         let Some(parent) = self.location.parent() else {
             let source = self.location.vfs.source()?;
             let name = source.path.file_name().map(OsStr::to_os_string);
@@ -1394,6 +1403,34 @@ mod tests {
         assert!(t.open_target().is_none());
         let root = tab_at("/", vec![]);
         assert!(root.parent_target().is_none());
+    }
+
+    #[test]
+    fn result_tab_targets_and_marks() {
+        let search: Arc<dyn tuifile_core::Vfs> =
+            Arc::new(tuifile_core::SearchVfs::new("/x", "*", ""));
+        let location = Location::new(search, "/x");
+        let mut t = Tab::new(location.clone());
+        let g = t.begin_load(false);
+        t.apply_batch(
+            g,
+            vec![file("a/k.txt", 1), dir("b/sub"), file("b/k.rs", 2)],
+            true,
+        );
+        t.finish_load(g);
+        // `..` goes to the start directory. A directory result opens the
+        // real directory.
+        assert_eq!(t.parent_target(), Some((Location::local("/x"), None)));
+        t.set_cursor(1);
+        let (loc, _) = t.open_target().expect("dir");
+        assert_eq!(loc, Location::local("/x/b/sub"));
+        // A pattern compares the file name, not the path.
+        assert_eq!(t.mark_matching(true, |n| n == "k.txt"), 1);
+        // The history keeps the result location apart from the start
+        // directory, which has the same path.
+        let g = t.begin_navigate(Location::local("/x"), None);
+        t.finish_load(g);
+        assert_eq!(t.history(), [location, Location::local("/x")]);
     }
 
     #[test]
