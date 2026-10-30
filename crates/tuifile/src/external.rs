@@ -331,10 +331,15 @@ fn in_path(name: &str, path: &OsStr) -> Option<PathBuf> {
     if name.contains('/') {
         return Some(PathBuf::from(name));
     }
-    std::env::split_paths(path).map(|d| d.join(name)).find(|p| {
-        p.metadata()
-            .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-    })
+    // An empty or relative entry of `PATH` means the current directory.
+    // The program does not run a file from there.
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .find(|p| {
+            p.metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+        })
 }
 
 fn command(argv: &[OsString], dir: Option<&Path>) -> std::io::Result<Command> {
@@ -600,5 +605,7 @@ mod tests {
         assert!(run_detached(&[], None).is_err());
         assert!(in_path("sh", &std::env::var_os("PATH").unwrap()).is_some());
         assert!(in_path("no-such-program-x", OsStr::new("/usr/bin")).is_none());
+        // A relative or empty entry of `PATH` is not used.
+        assert!(in_path("sh", OsStr::new(":usr/bin:.")).is_none());
     }
 }

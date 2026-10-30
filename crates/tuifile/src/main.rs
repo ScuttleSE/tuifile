@@ -125,6 +125,8 @@ fn run_terminal(
     app.configure(settings, plan.theme.as_deref());
     let result = runtime.block_on(app.run(&mut tui, app::terminal_input(), rx));
     drop(guard);
+    // A blocked task must not hold the exit. Wait at most one second.
+    runtime.shutdown_timeout(std::time::Duration::from_secs(1));
     if let Some(path) = state_path
         && let Err(e) = state::save(path, &app.snapshot())
     {

@@ -462,6 +462,23 @@ impl super::App {
         self.release_unused(&key);
     }
 
+    /// Close all connections when the program stops. The function waits
+    /// at most one second. A server that does not answer does not
+    /// block the exit.
+    pub(super) async fn close_connections(&mut self) {
+        let mut tasks = tokio::task::JoinSet::new();
+        for (_, session) in self.remote.pool.drain() {
+            tasks.spawn(async move { session.close().await });
+        }
+        let wait = async { while tasks.join_next().await.is_some() {} };
+        if tokio::time::timeout(std::time::Duration::from_secs(1), wait)
+            .await
+            .is_err()
+        {
+            tracing::warn!("a connection did not close in time");
+        }
+    }
+
     /// Close the connection with this key when no tab uses it.
     fn release_unused(&mut self, key: &str) {
         let used = self
@@ -840,6 +857,15 @@ mod tests {
             app.status_message.as_ref().map(|m| m.0.as_str()),
             Some("The panel does not show a remote directory")
         );
+    }
+
+    #[tokio::test]
+    async fn close_connections_empties_the_pool() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, _rx) = started(dir.path()).await;
+        app.remote.pool.insert(KEY.into(), fake_session());
+        app.close_connections().await;
+        assert!(app.remote.pool.is_empty());
     }
 
     #[tokio::test]

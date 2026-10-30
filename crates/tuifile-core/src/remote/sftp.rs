@@ -773,6 +773,10 @@ impl Vfs for SftpVfs {
         Some(self.prefix.clone())
     }
 
+    fn server(&self) -> Option<String> {
+        Some(self.inner.cfg.url.server())
+    }
+
     fn is_writable(&self) -> bool {
         true
     }
@@ -1208,6 +1212,77 @@ mod tests {
         );
         assert_eq!(p.host_calls(), 0);
         assert!(p.secret_calls.lock().unwrap().is_empty());
+    }
+
+    fn cfg_for(host: &str, port: u16, known: &Path) -> SftpConfig {
+        let url = RemoteUrl::parse(&format!("sftp://u@{host}:{port}")).unwrap();
+        let mut cfg = SftpConfig::new(url, None);
+        cfg.known_hosts = known.to_path_buf();
+        cfg
+    }
+
+    const HASHED: &str = "|1|O33ESRMWPVkMYIwJ1Uw+n877jTo=|nuuC5vEqXlEZ/8BXQR7m619W6Ak= ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAILIG2T/B0l0gaqj3puu510tu9N1OkQ4znY3LYuEm5zCF\n";
+    const ECDSA: &str = "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBJ02X22sPTcn9vmGlZZP/g9B/9C0HNPVcZ5rhKZzoh79+3QvhocuOE6BeXLQ4c2teLs+hNKEcwyQKCN9EEx4lJk=";
+
+    #[tokio::test]
+    async fn hashed_entry_matches_and_changed_key_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let known = dir.path().join("known_hosts");
+        std::fs::write(&known, HASHED).unwrap();
+        let cfg = cfg_for("example.com", 22, &known);
+        let good = PublicKey::from_openssh(
+            HASHED
+                .split(' ')
+                .skip(1)
+                .collect::<Vec<_>>()
+                .join(" ")
+                .trim(),
+        )
+        .unwrap();
+        let p: Arc<dyn Prompter> = Fake::new(true, &[]);
+        verify_host(&cfg, &good, Some(&p), None).await.unwrap();
+        let other = new_key().public_key().clone();
+        let err = verify_host(&cfg, &other, Some(&p), None).await.unwrap_err();
+        assert!(
+            matches!(&err, VfsError::Auth(m) if m.contains("different")),
+            "{err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn other_port_is_another_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let known = dir.path().join("known_hosts");
+        let other = new_key().public_key().to_openssh().unwrap();
+        std::fs::write(&known, format!("[127.0.0.1]:2222 {other}\n")).unwrap();
+        let cfg = cfg_for("127.0.0.1", 2223, &known);
+        let key = new_key().public_key().clone();
+        let fake = Fake::new(false, &[]);
+        let p: Arc<dyn Prompter> = fake.clone();
+        assert!(verify_host(&cfg, &key, Some(&p), None).await.is_err());
+        assert_eq!(fake.host_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn other_key_type_is_unknown_not_changed() {
+        let dir = tempfile::tempdir().unwrap();
+        let known = dir.path().join("known_hosts");
+        std::fs::write(&known, format!("[127.0.0.1]:2222 {ECDSA}\n")).unwrap();
+        let cfg = cfg_for("127.0.0.1", 2222, &known);
+        let key = new_key().public_key().clone();
+        let fake = Fake::new(true, &[]);
+        let p: Arc<dyn Prompter> = fake.clone();
+        verify_host(&cfg, &key, Some(&p), None).await.unwrap();
+        assert_eq!(fake.host_calls(), 1);
+    }
+
+    #[tokio::test]
+    async fn no_prompter_refuses_unknown_host() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = cfg_for("127.0.0.1", 2222, &dir.path().join("known_hosts"));
+        let key = new_key().public_key().clone();
+        assert!(verify_host(&cfg, &key, None, None).await.is_err());
+        assert!(!dir.path().join("known_hosts").exists());
     }
 
     #[tokio::test]

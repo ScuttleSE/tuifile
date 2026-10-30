@@ -420,9 +420,33 @@ impl<'a> Runner<'a> {
     }
 
     /// Refuse a copy of an entry into itself or onto itself.
-    fn check_source(src: &Location, dest: &Location, dst: &Location) -> Result<Flow, OpError> {
+    ///
+    /// Two VFS of the same server with different users can show the
+    /// same file. A move between them must not remove the new copy. The
+    /// check treats them as one file system when the path is the same.
+    ///
+    /// Limit: the check cannot find the same file under two different
+    /// paths, for example with the chroot of an FTP server, or under two
+    /// host names of one server. A move then removes the source only
+    /// when its size and time did not change after the scan. The
+    /// copy onto the same file does not change them, so this guard
+    /// protects only against a change by another program.
+    /// `dest_server` is the server of `dest`. The caller reads it
+    /// one time for the job.
+    fn check_source(
+        src: &Location,
+        dest: &Location,
+        dest_server: Option<&str>,
+        dst: &Location,
+        mode: Mode,
+    ) -> Result<Flow, OpError> {
         if src.vfs.id() != dest.vfs.id() {
-            return Ok(Flow::Done);
+            let same_server = mode == Mode::Move
+                && dest_server.is_some()
+                && src.vfs.server().as_deref() == dest_server;
+            if !same_server {
+                return Ok(Flow::Done);
+            }
         }
         if dst.path == src.path {
             return Err(OpError::SameFile(src.path.clone()));
@@ -535,6 +559,21 @@ impl<'a> Runner<'a> {
             // The removal does not follow a link in the path.
             remove_rel(base, &item.rel, dir, item.id)?;
         } else {
+            if !dir {
+                // Another program can change a source after the scan.
+                let now = self
+                    .block(location.vfs.metadata(path))
+                    .map_err(vfs_error("read", path))?;
+                if now.size() != item.entry.size() || now.mtime() != item.entry.mtime() {
+                    return Err(OpError::Io {
+                        op: "remove",
+                        path: path.clone(),
+                        source: std::io::Error::other(
+                            "the source changed after the scan. The program keeps it",
+                        ),
+                    });
+                }
+            }
             let result = if dir {
                 self.block(location.vfs.remove_dir(path))
             } else {
@@ -607,6 +646,7 @@ impl<'a> Runner<'a> {
         if !ok {
             return Err(Stop);
         }
+        let dest_server = dest.vfs.server();
         let mut rest = Vec::new();
         for src in sources {
             let Some(name) = src.path.file_name() else {
@@ -615,7 +655,9 @@ impl<'a> Runner<'a> {
             let dst = dest.join(name);
             self.progress.current = src.path.clone();
             self.h.progress(&self.progress);
-            if !self.attempt(|_| Self::check_source(src, dest, &dst))? {
+            if !self
+                .attempt(|_| Self::check_source(src, dest, dest_server.as_deref(), &dst, mode))?
+            {
                 continue;
             }
             if mode == Mode::Move && src.vfs.id() == dest.vfs.id() {
@@ -817,6 +859,59 @@ mod tests {
         env_with(true).await
     }
 
+    /// A VFS that only has an identity and a server.
+    #[derive(Debug)]
+    struct Stub(&'static str, Option<&'static str>);
+
+    #[async_trait]
+    impl Vfs for Stub {
+        fn id(&self) -> &str {
+            self.0
+        }
+        fn server(&self) -> Option<String> {
+            self.1.map(str::to_string)
+        }
+        fn read_dir(
+            &self,
+            _: &Path,
+            _: usize,
+        ) -> tokio::sync::mpsc::Receiver<VfsResult<Vec<Entry>>> {
+            tokio::sync::mpsc::channel(1).1
+        }
+        async fn metadata(&self, p: &Path) -> VfsResult<Entry> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+    }
+
+    #[test]
+    fn move_between_two_users_of_one_server_is_the_same_file() {
+        let loc = |id, server, path| Location::new(Arc::new(Stub(id, server)), path);
+        let check = |a: Location, b: Location, mode| {
+            let dst = b.join("f");
+            Runner::check_source(&a.join("f"), &b, b.vfs.server().as_deref(), &dst, mode)
+        };
+        let a = loc("ftp:a", Some("h:21"), "/d");
+        // Same server, same directory: the target is the source.
+        let same = loc("ftp:b", Some("h:21"), "/d");
+        assert!(matches!(
+            check(a.clone(), same.clone(), Mode::Move),
+            Err(OpError::SameFile(_))
+        ));
+        // A copy cannot lose data. A move to another directory is fine.
+        assert!(check(a.clone(), same, Mode::Copy).is_ok());
+        let other_dir = loc("ftp:b", Some("h:21"), "/e");
+        assert!(check(a.clone(), other_dir, Mode::Move).is_ok());
+        // Another server is another file system.
+        let other = loc("ftp:b", Some("h2:21"), "/d");
+        assert!(check(a, other, Mode::Move).is_ok());
+    }
+
     #[derive(Default)]
     struct Script {
         conflict: Option<ConflictChoice>,
@@ -828,6 +923,8 @@ mod tests {
         /// the first with a new file. The order of a read is not known.
         replace_first: Vec<PathBuf>,
         seen: Option<PathBuf>,
+        /// A file to make longer when the job has copied bytes.
+        grow: Option<PathBuf>,
     }
 
     impl Handler for Script {
@@ -842,6 +939,11 @@ mod tests {
                         self.replace_first.clear();
                     }
                 }
+            }
+            if p.bytes_done > 0
+                && let Some(f) = self.grow.take()
+            {
+                std::fs::write(f, "changed and longer").unwrap();
             }
             if p.bytes_done > 0
                 && let Some(c) = &self.stop_after_bytes
@@ -1307,5 +1409,28 @@ mod tests {
         // The skipped file stays on both sides.
         assert_eq!(read(e.l().join("u")), "old");
         assert_eq!(read(e.r().join("u")), "new");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn download_move_keeps_a_source_that_changed_after_the_scan() {
+        let e = env().await;
+        std::fs::write(e.r().join("a"), "data").unwrap();
+        let rt = Handle::current();
+        let sources = vec![e.remote("/a")];
+        let dest = e.l().to_path_buf();
+        let grow = e.r().join("a");
+        let (_, s) = tokio::task::spawn_blocking(move || {
+            let mut s = Script {
+                grow: Some(grow),
+                ..Script::default()
+            };
+            let r = run_download(&rt, &sources, &dest, Mode::Move, &Control::new(), &mut s);
+            (r, s)
+        })
+        .await
+        .unwrap();
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert_eq!(read(e.r().join("a")), "changed and longer");
+        assert!(e.l().join("a").exists());
     }
 }

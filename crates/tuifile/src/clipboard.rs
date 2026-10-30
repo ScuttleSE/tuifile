@@ -83,3 +83,49 @@ pub fn paste_files() -> Result<ClipFiles, String> {
         None => Err("The clipboard has no files".to_string()),
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    const CHILD: &str = "TUIFILE_TEST_NO_WAYLAND";
+
+    /// Run in a child process without a Wayland compositor. A test
+    /// must not change the variables of its own process.
+    #[test]
+    fn no_wayland_gives_errors_not_a_panic() {
+        if std::env::var_os(CHILD).is_some() {
+            let err = copy_text("x".into()).unwrap_err();
+            assert!(err.starts_with("Cannot use the clipboard"), "{err}");
+            let err = copy_files(&ClipFiles {
+                cut: false,
+                paths: vec![PathBuf::from("/tmp/a")],
+            })
+            .unwrap_err();
+            assert!(err.starts_with("Cannot use the clipboard"), "{err}");
+            assert!(paste_files().is_err());
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(exe)
+            .args([
+                "--exact",
+                "clipboard::tests::no_wayland_gives_errors_not_a_panic",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .env_remove("WAYLAND_DISPLAY")
+            .env_remove("WAYLAND_SOCKET")
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

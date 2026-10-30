@@ -1,7 +1,8 @@
 //! The FTP and FTPS VFS. It gives access to the files on an FTP server.
 //!
 //! FTPS uses explicit TLS (`AUTH TLS`). The VFS checks the certificate
-//! of the server with the root certificates of `webpki-roots`.
+//! and the host name with the root certificates of `webpki-roots`.
+//! Implicit TLS is not available.
 //!
 //! An FTP connection has one command stream. A transfer uses the
 //! command stream until the transfer ends. For this reason the VFS
@@ -66,6 +67,10 @@ pub struct FtpConfig {
     /// An operation on an open connection has a limit of four times
     /// this time.
     pub timeout: Duration,
+    /// Additional trusted root certificates in DER form. Use it only
+    /// for tests and for special setups, for example a private CA. The
+    /// list is empty in normal use.
+    pub extra_roots: Vec<Vec<u8>>,
 }
 
 impl FtpConfig {
@@ -75,6 +80,7 @@ impl FtpConfig {
         FtpConfig {
             url,
             timeout: Duration::from_secs(15),
+            extra_roots: Vec::new(),
         }
     }
 }
@@ -121,9 +127,16 @@ impl Transport for AsyncRustlsStream {
     }
 }
 
-fn tls_config() -> VfsResult<Arc<ClientConfig>> {
+/// Make the TLS settings. The client checks the certificate chain and
+/// the host name with the standard verifier of `rustls`.
+fn tls_config(extra_roots: &[Vec<u8>]) -> VfsResult<Arc<ClientConfig>> {
     let mut roots = RootCertStore::empty();
     roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    for der in extra_roots {
+        roots
+            .add(der.clone().into())
+            .map_err(|e| VfsError::Connection(format!("TLS: bad root certificate: {e}")))?;
+    }
     let config = ClientConfig::builder_with_provider(Arc::new(ring::default_provider()))
         .with_safe_default_protocol_versions()
         .map_err(|e| VfsError::Connection(format!("TLS: {e}")))?
@@ -184,6 +197,7 @@ pub struct FtpVfs {
     home: PathBuf,
     start: Option<PathBuf>,
     key: String,
+    server: String,
 }
 
 impl fmt::Debug for FtpVfs {
@@ -370,10 +384,11 @@ impl FtpVfs {
         );
         let prefix = cfg.url.prefix();
         let key = cfg.url.key();
+        let server = cfg.url.server();
         let start = cfg.url.path.as_ref().map(PathBuf::from);
         let mut password = None;
         let (engine, home) = if cfg.url.scheme == Scheme::Ftps {
-            let tls = Some(tls_config()?);
+            let tls = Some(tls_config(&cfg.extra_roots)?);
             let (inner, home) =
                 Inner::<AsyncRustlsStream>::open(cfg, user, &mut password, &prompter, tls).await?;
             (Engine::Tls(inner), home)
@@ -390,6 +405,7 @@ impl FtpVfs {
             home,
             start,
             key,
+            server,
         })
     }
 
@@ -1080,6 +1096,10 @@ impl Vfs for FtpVfs {
         Some(self.prefix.clone())
     }
 
+    fn server(&self) -> Option<String> {
+        Some(self.server.clone())
+    }
+
     fn is_writable(&self) -> bool {
         true
     }
@@ -1385,6 +1405,124 @@ mod tests {
             vfs.rename(Path::new("/zz"), Path::new("/yy"), false).await,
             Err(VfsError::NotFound(_))
         ));
+    }
+
+    fn tls_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("testdata/tls")
+    }
+
+    fn root_der(name: &str) -> Vec<u8> {
+        use suppaftp::tokio_rustls::rustls::pki_types::{CertificateDer, pem::PemObject};
+        let pem = std::fs::read(tls_dir().join(format!("{name}.crt"))).unwrap();
+        CertificateDer::from_pem_slice(&pem).unwrap().to_vec()
+    }
+
+    async fn ftps_env(cert: &str) -> Env {
+        let root = tempfile::tempdir().unwrap();
+        let mut opts = FtpOptions::new(root.path());
+        opts.tls = Some((
+            tls_dir().join(format!("{cert}.crt")),
+            tls_dir().join(format!("{cert}.key")),
+        ));
+        let server = FtpServer::start(opts).await.unwrap();
+        Env { root, server }
+    }
+
+    fn ftps_cfg(e: &Env, trusted: Option<&str>) -> FtpConfig {
+        let url =
+            RemoteUrl::parse(&format!("ftps://test@127.0.0.1:{}", e.server.addr.port())).unwrap();
+        let mut c = FtpConfig::new(url);
+        c.timeout = Duration::from_secs(5);
+        c.extra_roots = trusted.map(root_der).into_iter().collect();
+        c
+    }
+
+    #[tokio::test]
+    async fn ftps_trusted_certificate_works() {
+        let e = ftps_env("ip").await;
+        std::fs::write(e.root.path().join("a.txt"), "alpha").unwrap();
+        let vfs = FtpVfs::connect(ftps_cfg(&e, Some("ip")), Fake::new(&["test"]))
+            .await
+            .unwrap();
+        let names: Vec<_> = list(&vfs, "/")
+            .await
+            .into_iter()
+            .map(|x| x.name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, ["a.txt"]);
+        let mut buf = String::new();
+        vfs.open_read(Path::new("/a.txt"))
+            .await
+            .unwrap()
+            .read_to_string(&mut buf)
+            .await
+            .unwrap();
+        assert_eq!(buf, "alpha");
+    }
+
+    #[tokio::test]
+    async fn ftps_self_signed_certificate_is_refused() {
+        let e = ftps_env("ip").await;
+        let p = Fake::new(&["test"]);
+        let err = FtpVfs::connect(ftps_cfg(&e, None), p.clone())
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, VfsError::Connection(_)), "{err}");
+        assert!(p.prompts.lock().unwrap().is_empty());
+        assert!(err.to_string().contains("UnknownIssuer"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn ftps_wrong_host_name_is_refused() {
+        let e = ftps_env("name").await;
+        let p = Fake::new(&["test"]);
+        let err = FtpVfs::connect(ftps_cfg(&e, Some("name")), p.clone())
+            .await
+            .err()
+            .unwrap();
+        assert!(matches!(err, VfsError::Connection(_)), "{err}");
+        assert!(p.prompts.lock().unwrap().is_empty());
+        assert!(err.to_string().contains("not valid for name"), "{err}");
+    }
+
+    struct Over;
+
+    impl crate::ops::Handler for Over {
+        fn progress(&mut self, _: &crate::ops::Progress) {}
+        fn error(&mut self, _: &crate::ops::OpError) -> crate::ops::ErrorChoice {
+            crate::ops::ErrorChoice::Stop
+        }
+        fn conflict(&mut self, _: &Path, _: &Path) -> crate::ops::ConflictChoice {
+            crate::ops::ConflictChoice::Overwrite
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_uses_a_temporary_name_and_replaces_the_target() {
+        let e = env().await;
+        std::fs::write(e.root.path().join("f.txt"), "old").unwrap();
+        let local = tempfile::tempdir().unwrap();
+        std::fs::write(local.path().join("f.txt"), "new data").unwrap();
+        let vfs: Arc<dyn Vfs> = Arc::new(connect(&e).await);
+        let src = crate::location::Location::local(local.path().join("f.txt"));
+        let dest = crate::location::Location::new(vfs, "/");
+        let rt = tokio::runtime::Handle::current();
+        let report = tokio::task::spawn_blocking(move || {
+            crate::ops::run_upload(
+                &rt,
+                &[src],
+                &dest,
+                crate::ops::Mode::Copy,
+                &crate::ops::Control::new(),
+                &mut Over,
+            )
+        })
+        .await
+        .unwrap();
+        assert!(!report.stopped);
+        assert_eq!(rd(e.root.path(), "f.txt"), "new data");
+        assert!(leftovers(e.root.path()).is_empty());
     }
 
     #[tokio::test]

@@ -124,7 +124,7 @@ impl RemoteUrl {
         Ok(RemoteUrl {
             scheme,
             user,
-            host: host.to_string(),
+            host: host.to_ascii_lowercase(),
             port,
             path,
         })
@@ -147,6 +147,11 @@ impl RemoteUrl {
             String::new()
         };
         format!("{}://{user}{host}{port}", self.scheme.as_str())
+    }
+
+    /// The server in the form `host:port`. The host is in lower case.
+    pub fn server(&self) -> String {
+        format!("{}:{}", self.host, self.port)
     }
 
     /// The key of the connection: `scheme://user@host:port`. It always
@@ -310,6 +315,14 @@ mod tests {
         assert_eq!(r.to_string(), "ftp://h:2121");
         assert_eq!(p("sftp://[::1]").prefix(), "sftp://[::1]");
         assert_eq!(p("sftp://[::1]:23/x").key(), "sftp://[::1]:23");
+    }
+
+    #[test]
+    fn host_is_lower_case() {
+        let r = p("ftp://U@Example.ORG:2121/A");
+        assert_eq!(r.host, "example.org");
+        assert_eq!(r.server(), "example.org:2121");
+        assert_eq!(r.path.as_deref(), Some("/A"));
     }
 
     #[test]

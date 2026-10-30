@@ -30,6 +30,9 @@ pub struct FtpOptions {
     pub password: String,
     /// Accept the user `anonymous` with each password.
     pub allow_anonymous: bool,
+    /// The PEM files of the certificate chain and of the private key.
+    /// The server then accepts explicit TLS (`AUTH TLS`).
+    pub tls: Option<(PathBuf, PathBuf)>,
 }
 
 impl FtpOptions {
@@ -44,6 +47,7 @@ impl FtpOptions {
             user: "test".to_string(),
             password: "test".to_string(),
             allow_anonymous: false,
+            tls: None,
         }
     }
 }
@@ -101,6 +105,7 @@ impl FtpServer {
         let listener = TcpListener::bind(("127.0.0.1", opts.port)).await?;
         let addr = listener.local_addr()?;
         let root = opts.root.clone();
+        let tls = opts.tls.clone();
         let auth: Arc<Login> = Arc::new(Login {
             user: opts.user,
             password: opts.password,
@@ -108,7 +113,7 @@ impl FtpServer {
         });
         let build = move || {
             let root = root.clone();
-            ServerBuilder::with_authenticator(
+            let builder = ServerBuilder::with_authenticator(
                 Box::new(move || {
                     // The root exists, or the server refuses each login.
                     #[allow(clippy::expect_used)]
@@ -116,7 +121,11 @@ impl FtpServer {
                 }),
                 auth.clone(),
             )
-            .greeting("tuifile test server")
+            .greeting("tuifile test server");
+            match &tls {
+                Some((certs, key)) => builder.ftps(certs.clone(), key.clone()),
+                None => builder,
+            }
             .build()
         };
         // Check the settings before the task starts.

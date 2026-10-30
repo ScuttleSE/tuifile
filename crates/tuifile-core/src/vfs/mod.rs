@@ -118,6 +118,13 @@ pub trait Vfs: Send + Sync + fmt::Debug {
         false
     }
 
+    /// The server of a remote VFS in the form `host:port`. The host is
+    /// in lower case. Two VFS with the same server can show the same
+    /// files, for example with two user names.
+    fn server(&self) -> Option<String> {
+        None
+    }
+
     /// Read a directory in a background task.
     ///
     /// The function returns at once. The task sends batches of up to

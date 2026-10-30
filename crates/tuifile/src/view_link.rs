@@ -156,13 +156,17 @@ impl ViewLink {
                 status = child.wait() => {
                     tracing::warn!("viewer stopped before it connected: {status:?}");
                     let _ = std::fs::remove_file(&socket);
-                    let _ = events.send(AppEvent::ViewerClosed { serial });
+                    let _ = events.send(AppEvent::ViewerClosed {
+                        serial,
+                        failed: true,
+                    });
                     return;
                 }
             };
             // Only one viewer connects. Remove the path at once.
             let _ = std::fs::remove_file(&socket);
             drop(listener);
+            let failed = !matches!(accepted, Ok(Ok(_)));
             match accepted {
                 Ok(Ok((stream, _))) => {
                     let (mut reader, mut writer) = stream.into_split();
@@ -188,7 +192,7 @@ impl ViewLink {
             }
             let _ = tokio::time::timeout(Duration::from_millis(500), child.wait()).await;
             let _ = child.start_kill();
-            let _ = events.send(AppEvent::ViewerClosed { serial });
+            let _ = events.send(AppEvent::ViewerClosed { serial, failed });
         });
         Ok(tx)
     }
@@ -240,12 +244,27 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let AppEvent::ViewerClosed { serial } = event else {
+        let AppEvent::ViewerClosed { serial, .. } = event else {
             panic!("unexpected event");
         };
         assert!(link.closed(serial));
         assert!(!link.is_running());
         assert!(!socket.exists());
+    }
+
+    #[tokio::test]
+    async fn viewer_that_exits_at_once_reports_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = vec!["sh".into(), "-c".into(), "exit 1".into(), "sh".into()];
+        let mut link = ViewLink::new(program, dir.path().join("private/s"));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let colors = ViewerColors::from_theme(&tuifile_core::theme::Theme::phosphor());
+        link.send(Message::Clear, &colors, &tx).unwrap();
+        let event = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(event, AppEvent::ViewerClosed { failed: true, .. }));
     }
 
     #[tokio::test]

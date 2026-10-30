@@ -41,11 +41,11 @@ checks. The step column gives the step that does the check.
 | A13 | DC #2770, Mantis 2257 | Trash fails and the program deletes the file permanently. | `ops/trash.rs`. | Show an error. Ask the user before a permanent delete. | 11.5 | Safe |
 | A14 | DC Mantis 357 | A rename loses the file. A rename that changes only the case of the name fails. | Shift+F6, the multi-rename job. | Use `renameat2` with `NOREPLACE`. Test a rename that changes only the case. | 11.5 | Fixed |
 | A15 | DC #3174 | A batch operation uses the index of a list. The list changes and the operation uses a different file. | The marks, the directory compare, the watcher. | Keep the name of each entry in a job, not the index. | 11.5 | Safe |
-| A16 | MC CVE-2021-36370 | The SFTP client does not check the host key. | `tuifile-core/src/remote/sftp.rs`. | Refuse a changed host key. Ask the user for a new host. Test both cases. | 11.6 | Open |
-| A17 | General | The FTPS client does not check the certificate. | `tuifile-core/src/remote/ftp.rs`. | Check the certificate and the host name. Add a test for FTPS. | 11.6 | Open |
-| A18 | Handoff 0049 | An FTP upload is not atomic. Two connections show the same file. | `remote/ftp.rs`, the move. | Write to a temporary name, then rename. Find the same server in a move. | 11.6 | Open |
-| A19 | DC #1303, BSVD-2025-001 | A crate or a library has a known CVE. A program loads a library from a path that other users can write. | `Cargo.lock`, the external tools. | Add `cargo audit` or `cargo deny` to the checks. Find each external tool with `PATH` only. | 11.6 | Open |
-| A20 | MC CVE-2023-45925 | An optional part, for example the clipboard, causes a crash. | `tuifile/src/clipboard`, the viewer start. | Show an error when the part is not available. | 11.6 | Open |
+| A16 | MC CVE-2021-36370 | The SFTP client does not check the host key. | `tuifile-core/src/remote/sftp.rs`. | Refuse a changed host key. Ask the user for a new host. Test both cases. | 11.6 | Safe |
+| A17 | General | The FTPS client does not check the certificate. | `tuifile-core/src/remote/ftp.rs`. | Check the certificate and the host name. Add a test for FTPS. | 11.6 | Safe |
+| A18 | Handoff 0049 | An FTP upload is not atomic. Two connections show the same file. | `remote/ftp.rs`, the move. | Write to a temporary name, then rename. Find the same server in a move. | 11.6 | Fixed |
+| A19 | DC #1303, BSVD-2025-001 | A crate or a library has a known CVE. A program loads a library from a path that other users can write. | `Cargo.lock`, the external tools. | Add `cargo audit` or `cargo deny` to the checks. Find each external tool with `PATH` only. | 11.6 | Fixed |
+| A20 | MC CVE-2023-45925 | An optional part, for example the clipboard, causes a crash. | `tuifile/src/clipboard`, the viewer start. | Show an error when the part is not available. | 11.6 | Fixed |
 | A21 | MC CVE-1999-1337 | Other users can read the user names, the passwords and the history in a file. | The state file, the config, the hotlist, the history, the log file and `known_hosts`. | Do not write a password to a file. Write each file with mode 0600. | 11.3 | Fixed |
 | A22 | MC CVE-1999-0480, CVE-2000-1108 | Another user puts a link at a path. The program writes through the link to a different file. | The state file, the config, the log file, the temporary files and the socket. | Do not follow a link at the final path when the program makes a file. Test with a link at each path. | 11.3 | Fixed |
 | A23 | MC CVE-2001-1429 | A bad file causes a crash of the viewer or the editor. | `tuifile-view/src/load/`, the terminal viewer. | Return an error for bad input. Do not stop the program. Test with bad files of each type. | 11.4 | Fixed |
@@ -210,3 +210,109 @@ checks. The step column gives the step that does the check.
   changes the directory before the confirmation. The directory compare
   uses indices only in one read. It ignores a result after a change of
   a panel.
+
+## Notes on step 11.6
+
+- A16: Safe: the check uses `check_known_hosts_path` of `russh`. A
+  hashed entry (`|1|`) and an entry with a port (`[host]:port`) match.
+  A different key of the same type gives the error "different" with the
+  line number. The error has no choice to accept. A key of another
+  type is unknown, as in OpenSSH. The user must confirm it. The
+  program writes the new key with mode 0600 only after the user
+  accepts. A decline writes nothing and sends no secret. The tests
+  `hashed_entry_matches_and_changed_key_is_refused`,
+  `other_port_is_another_host`,
+  `other_key_type_is_unknown_not_changed`,
+  `no_prompter_refuses_unknown_host`, `changed_host_key`,
+  `rejected_host_key` and `unknown_host_accept_saves_key` show it.
+- A16: Accepted: the reader of `russh` does not know the markers
+  `@revoked` and `@cert-authority`, the wildcards and the negation of
+  OpenSSH. It ignores such a line. A host with only such lines is
+  unknown. The program asks the user. It never accepts silently.
+- A17: Safe: FTPS uses the standard verifier of `rustls` with the roots
+  of `webpki-roots`. The name for the check is the host of the URL.
+  The code has no custom verifier. The tests use the FTP test server
+  with TLS and two certificates for tests in `crates/tuifile-core/testdata/tls`.
+  A self-signed certificate gives the error `UnknownIssuer`. A
+  trusted certificate for `localhost` gives the error "not valid for
+  name" for the host `127.0.0.1`. A trusted certificate for the
+  address works. The field `extra_roots` of `FtpConfig` adds the test
+  root. It is empty in normal use. The test certificates are valid
+  until 2036.
+- A17: Accepted: FTPS has only explicit TLS (`AUTH TLS`). Implicit TLS
+  (port 990) is not available. The user gets a connection error.
+- A17: Safe: the password dialog of plain FTP shows "FTP sends the
+  password as clear text". A test checks the text.
+- A18: Safe: an upload writes a temporary file with a random name in the
+  target directory. Then it renames the file. The rename onto an
+  existing file moves the old file to a `.old` name first. It restores
+  the old file when the second rename fails. The test
+  `upload_uses_a_temporary_name_and_replaces_the_target` runs it on the
+  FTP test server.
+- A18: Fixed: two connections to one server with different users can
+  show the same file. A move between them copied the file onto itself
+  and then removed the source. A move now compares the server
+  (`Vfs::server`, host in lower case and port). The paths of one server
+  must differ. The same path gives the error "the same file". A copy
+  is not affected. The URL parser changes the host to lower case, so
+  `FTP://Host` and `ftp://host` share one connection.
+- A18: Accepted: the program cannot find the same file in some cases.
+  The cases are two host names of one server, a link on the server, and
+  the chroot of an FTP server. In a chroot, one file has two paths for
+  two users. A move between such paths is not found as the same file.
+- A18: Fixed: a move removes a remote source only after it reads the
+  metadata again. When the size or the time changed after the scan, the
+  program keeps the source and shows an error. This guard does not find
+  a copy onto the same file, because that copy keeps the size and the
+  time.
+- A18: Fixed: the program reads the server of the target one time for
+  each job.
+- A18: Fixed: the exit waits at most one second for the connections
+  (`Runtime::shutdown_timeout`). `close_session` of `russh-sftp` only
+  sends a message and does not block.
+- A18: Fixed: the program closes all connections when it stops. The
+  wait is at most one second. A server that does not answer does not
+  block the exit.
+- A19: Fixed: `deny.toml` has the checks `advisories`, `licenses`,
+  `bans` and `sources`. A GPL, AGPL or LGPL license is not in the
+  list. The crates `self_cell` (GPL-2.0-only) and `r-efi` (LGPL) have an
+  alternative license. `cargo deny check` passes. Duplicate versions
+  give warnings only. The Git hook runs the check. It skips it with a
+  warning when `cargo-deny` is not installed or when the database is
+  not available.
+- A19: Accepted: five advisories have no fixed version. `deny.toml`
+  lists them with the reason:
+  - RUSTSEC-2023-0071, `rsa` 0.10.0-rc.18, timing leak (CVSS 5.9). It
+    is used by `russh` for RSA keys. The client signs only with the
+    local key of the user. No fix exists.
+  - RUSTSEC-2025-0141, `bincode` 1.3.3, unmaintained. `syntect` of the
+    viewer uses it.
+  - RUSTSEC-2024-0436, `paste` 1.0.15, unmaintained. It is a macro crate
+    for the build.
+  - RUSTSEC-2026-0192, `ttf-parser` 0.25.1, unmaintained. The viewer
+    uses it for fonts. See A23.
+  - RUSTSEC-2024-0449, `unsafe-libyaml` 0.2.11, unmaintained. The
+    viewer uses it for YAML.
+- A19: Fixed: the search of a program in `PATH` used an empty or a
+  relative entry as the current directory. The functions `find_in` of
+  the archive reader and `in_path` of the external programs now use
+  only absolute entries. The viewer program is the sibling of the
+  executable (an absolute path) or a name in `PATH`. No code loads a
+  library by name. The crate `libloading` is a dependency of `winit`
+  and `glutin` in the viewer only.
+- A20: Safe: the clipboard functions return an error text. The test
+  `no_wayland_gives_errors_not_a_panic` runs in a child process without
+  `WAYLAND_DISPLAY`. The status bar shows the error text.
+- A20: Fixed: when the viewer stopped before it connected (for example
+  without Wayland), the program showed nothing. `ViewerClosed` now has
+  the field `failed`. The status bar shows "The viewer did not start. It
+  needs a Wayland session". A missing viewer program gave a message
+  already.
+- A20: Fixed: a failed directory watcher (limit of inotify reached)
+  only wrote a log line. The status bar now shows one warning that
+  tells the user to press Ctrl+R. The test
+  `a_failed_watch_gives_a_notice_once` shows it.
+- A20: Safe: a missing `xdg-open`, `7z`, `bsdtar`, `unrar`, `ffmpeg`,
+  `ffprobe` or `pdftoppm` gives a message with the name of the tool.
+  The test `missing_open_program_gives_a_status_message` and the tests
+  of `missing_tool_message` show it.

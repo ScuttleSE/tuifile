@@ -192,6 +192,8 @@ pub enum AppEvent {
     ViewerClosed {
         /// The number of the connection.
         serial: u64,
+        /// True when the viewer stopped before it connected.
+        failed: bool,
     },
     /// A connection task has a question for the user.
     Prompt(Prompt),
@@ -2241,10 +2243,16 @@ impl App {
             AppEvent::ViewDownloaded { key, focus, result } => {
                 self.view_downloaded(key, focus, result);
             }
-            AppEvent::ViewerClosed { serial } => {
+            AppEvent::ViewerClosed { serial, failed } => {
                 if self.view_link.closed(serial) {
                     self.followed = None;
-                    if self.follow {
+                    if failed {
+                        self.follow = false;
+                        self.status_message = Some((
+                            "The viewer did not start. It needs a Wayland session".into(),
+                            Severity::Error,
+                        ));
+                    } else if self.follow {
                         self.follow = false;
                         self.status_message = Some((
                             "The viewer stopped. Follow mode is off".into(),
@@ -3592,6 +3600,7 @@ impl App {
             }
         }
         self.view_link.quit();
+        self.close_connections().await;
         // Give the task time to send the message before the runtime stops.
         tokio::task::yield_now().await;
         Ok(())
@@ -4498,6 +4507,21 @@ mod tests {
         }
         assert!(!app.follow);
         assert!(!app.view_link.is_running());
+    }
+
+    #[test]
+    fn missing_open_program_gives_a_status_message() {
+        let argv = vec![OsString::from("tuifile-no-such-xdg-open")];
+        let message = App::start_open(
+            &Programs::default(),
+            argv,
+            false,
+            Path::new("/tmp/a.txt"),
+            "a.txt",
+        )
+        .expect("message");
+        assert_eq!(message.1, Severity::Error);
+        assert!(message.0.starts_with("Cannot start"), "{}", message.0);
     }
 
     #[tokio::test(flavor = "multi_thread")]

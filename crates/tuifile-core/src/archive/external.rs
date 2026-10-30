@@ -42,11 +42,17 @@ fn is_exec(p: &Path) -> bool {
     std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 
-fn find_in_path(name: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
+fn find_in(name: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    // An empty or relative entry of `PATH` means the current directory.
+    // The program does not run a file from there.
+    std::env::split_paths(path)
+        .filter(|d| d.is_absolute())
         .map(|d| d.join(name))
         .find(|p| is_exec(p))
+}
+
+fn find_in_path(name: &str) -> Option<PathBuf> {
+    find_in(name, &std::env::var_os("PATH")?)
 }
 
 fn tools() -> &'static Tools {
@@ -566,6 +572,19 @@ fn parse_unrar(out: &[u8]) -> Vec<Item> {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn path_search_skips_relative_and_empty_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("my-tool");
+        std::fs::write(&file, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let abs = std::env::join_paths([dir.path()]).unwrap();
+        assert_eq!(find_in("my-tool", &abs), Some(file));
+        let rel = std::ffi::OsStr::new(":.:bin");
+        assert_eq!(find_in("my-tool", rel), None);
+        assert_eq!(find_in("sh", rel), None);
+    }
     use std::collections::BTreeMap;
 
     #[test]

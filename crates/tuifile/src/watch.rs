@@ -16,7 +16,10 @@ use std::{
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
-use crate::{app::AppEvent, panel::PanelId};
+use crate::{
+    app::{AppEvent, Severity},
+    panel::PanelId,
+};
 
 /// The time without changes before the thread sends a message.
 const QUIET: Duration = Duration::from_millis(250);
@@ -59,14 +62,17 @@ impl WatchHandle {
             Ok(w) => w,
             Err(e) => {
                 tracing::warn!("cannot start the directory watcher: {e}");
+                notify_user(&app_tx, "no automatic refresh");
                 return None;
             }
         };
+        let thread_tx = app_tx.clone();
         let spawned = thread::Builder::new()
             .name("tuifile-watch".into())
-            .spawn(move || run(watcher, rx, app_tx));
+            .spawn(move || run(watcher, rx, thread_tx));
         if let Err(e) = spawned {
             tracing::warn!("cannot start the directory watcher: {e}");
+            notify_user(&app_tx, "no automatic refresh");
             return None;
         }
         Some(Self {
@@ -93,6 +99,15 @@ impl WatchHandle {
     }
 }
 
+/// Tell the user that a directory has no automatic refresh. The panel
+/// still works. The user can read the directory again by hand.
+fn notify_user(app_tx: &mpsc::UnboundedSender<AppEvent>, why: &str) {
+    let text = format!("Cannot watch the directory ({why}). Press Ctrl+R to refresh");
+    let _ = app_tx.send(AppEvent::Notice {
+        message: (text, Severity::Warn),
+    });
+}
+
 /// The directory that an event path belongs to.
 fn changed_dir(path: &Path, watched: &Path) -> bool {
     path == watched || path.parent() == Some(watched)
@@ -103,6 +118,7 @@ fn run(
     rx: std_mpsc::Receiver<Msg>,
     app_tx: mpsc::UnboundedSender<AppEvent>,
 ) {
+    let mut warned = false;
     let mut paths: [Option<PathBuf>; 2] = [None, None];
     // For each panel: the time of the first and of the last change.
     let mut pending: [Option<(Instant, Instant)>; 2] = [None, None];
@@ -134,6 +150,10 @@ fn run(
                     && let Err(e) = watcher.watch(&path, RecursiveMode::NonRecursive)
                 {
                     tracing::warn!("cannot watch {}: {e}", path.display());
+                    if !warned {
+                        warned = true;
+                        notify_user(&app_tx, &e.to_string());
+                    }
                 }
                 paths[panel] = Some(path);
                 pending[panel] = None;
@@ -173,5 +193,32 @@ fn run(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_failed_watch_gives_a_notice_once() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut handle = WatchHandle::start(tx).expect("watcher");
+        let dir = tempfile::tempdir().unwrap();
+        handle.watch(0, &dir.path().join("missing-1"));
+        handle.watch(1, &dir.path().join("missing-2"));
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let AppEvent::Notice { message } = event else {
+            panic!("unexpected event");
+        };
+        assert_eq!(message.1, Severity::Warn);
+        assert!(message.0.contains("Ctrl+R"), "{}", message.0);
+        // The warning comes once.
+        let more = tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await;
+        assert!(more.is_err());
     }
 }
