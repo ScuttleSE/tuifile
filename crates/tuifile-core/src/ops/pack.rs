@@ -22,13 +22,18 @@
 //!   write error because of a full disk stops the job.
 //! - Tar with zstd uses the external tool `zstd`. The pure Rust encoder
 //!   of `ruzstd` panics on a write error.
-//! - The archive gets the permissions `0644`.
+//! - The archive gets the permissions `0666` without the bits of the umask.
+//! - The runner opens each file with `O_NOFOLLOW` and reads the metadata
+//!   of the open file. A file that changes to a link or to a special
+//!   file after the scan is not read. A file that becomes shorter than
+//!   its header makes the job fail.
 
 use std::fs::{self, File, Metadata};
 use std::io::{self, BufWriter, Read, Write};
-use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
+use std::os::unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::thread::JoinHandle;
 
 use chrono::{Datelike, Local, TimeZone, Timelike};
 
@@ -129,10 +134,17 @@ impl FinishWrite for lzma_rust2::XzWriter<File> {
     }
 }
 
+/// The maximum size of the saved error text of `zstd`.
+const STDERR_CAP: u64 = 16 * 1024;
+
 /// The external tool `zstd`. It reads the tar data and writes to the temporary file.
+///
+/// A thread reads the error output of the tool. The thread keeps the
+/// first 16 KiB and discards the rest.
 struct ZstdPipe {
     child: Child,
     stdin: Option<ChildStdin>,
+    stderr: Option<JoinHandle<Vec<u8>>>,
 }
 
 impl ZstdPipe {
@@ -141,7 +153,7 @@ impl ZstdPipe {
             .args(["-q", "-c", "-T0", "-"])
             .stdin(Stdio::piped())
             .stdout(Stdio::from(out))
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| {
                 if e.kind() == io::ErrorKind::NotFound {
@@ -151,21 +163,63 @@ impl ZstdPipe {
                 }
             })?;
         let stdin = child.stdin.take();
-        Ok(Self { child, stdin })
+        let stderr = child.stderr.take().map(|mut err| {
+            std::thread::spawn(move || {
+                let mut text = Vec::new();
+                // A read error ends the text. The text is only for the message.
+                let _ = (&mut err).take(STDERR_CAP).read_to_end(&mut text);
+                let _ = io::copy(&mut err, &mut io::sink());
+                text
+            })
+        });
+        Ok(Self {
+            child,
+            stdin,
+            stderr,
+        })
+    }
+
+    /// Wait for the tool. Return an error with its exit status and its error text.
+    fn explain(&mut self) -> io::Error {
+        drop(self.stdin.take());
+        let status = match self.child.wait() {
+            Ok(s) => s.to_string(),
+            Err(e) => return e,
+        };
+        let text = self
+            .stderr
+            .take()
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let text = String::from_utf8_lossy(&text);
+        let text = text.trim();
+        if text.is_empty() {
+            io::Error::other(format!("zstd failed: {status}"))
+        } else {
+            io::Error::other(format!("zstd failed: {status}: {text}"))
+        }
     }
 }
 
 impl Write for ZstdPipe {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self.stdin.as_mut() {
+        let result = match self.stdin.as_mut() {
             Some(s) => s.write(buf),
             None => Err(io::Error::from(io::ErrorKind::BrokenPipe)),
+        };
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(self.explain()),
+            r => r,
         }
     }
     fn flush(&mut self) -> io::Result<()> {
-        match self.stdin.as_mut() {
+        let result = match self.stdin.as_mut() {
             Some(s) => s.flush(),
             None => Ok(()),
+        };
+        match result {
+            Err(e) if e.kind() == io::ErrorKind::BrokenPipe => Err(self.explain()),
+            r => r,
         }
     }
 }
@@ -177,7 +231,18 @@ impl FinishWrite for ZstdPipe {
         if status.success() {
             Ok(())
         } else {
-            Err(io::Error::other(format!("zstd failed: {status}")))
+            let text = self
+                .stderr
+                .take()
+                .and_then(|h| h.join().ok())
+                .unwrap_or_default();
+            let text = String::from_utf8_lossy(&text);
+            let text = text.trim();
+            Err(io::Error::other(if text.is_empty() {
+                format!("zstd failed: {status}")
+            } else {
+                format!("zstd failed: {status}: {text}")
+            }))
         }
     }
 }
@@ -409,6 +474,21 @@ impl Ctx<'_> {
     }
 }
 
+/// Read the umask of the process. The fallback is `022`.
+///
+/// The function reads `/proc/self/status`. It does not set the umask,
+/// because that is not safe in a program with many threads.
+fn read_umask() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|t| {
+            t.lines()
+                .find_map(|l| l.strip_prefix("Umask:"))
+                .and_then(|v| u32::from_str_radix(v.trim(), 8).ok())
+        })
+        .map_or(0o022, |m| m & 0o777)
+}
+
 fn parent_of(p: &Path) -> &Path {
     match p.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
@@ -494,17 +574,91 @@ fn scan(sources: &[PathBuf], format: PackFormat, cx: &mut Ctx) -> Result<Vec<Nod
     Ok(nodes)
 }
 
+/// Open a directory and list the names in it, sorted.
+///
+/// The open call refuses a link. Thus a directory that changes to a link
+/// after the scan is not followed.
 fn read_names(dir: &Path) -> io::Result<Vec<std::ffi::OsString>> {
-    let mut v = fs::read_dir(dir)?
-        .map(|e| e.map(|e| e.file_name()))
-        .collect::<io::Result<Vec<_>>>()?;
+    use std::os::unix::ffi::OsStringExt;
+    let fd = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags((rustix::fs::OFlags::DIRECTORY | rustix::fs::OFlags::NOFOLLOW).bits() as i32)
+        .open(dir)?;
+    let reader = rustix::fs::Dir::new(std::os::fd::OwnedFd::from(fd))?;
+    let mut v = Vec::new();
+    for entry in reader {
+        let entry = entry?;
+        let name = entry.file_name().to_bytes();
+        if name != b"." && name != b".." {
+            v.push(std::ffi::OsString::from_vec(name.to_vec()));
+        }
+    }
     v.sort();
     Ok(v)
 }
 
+/// Open a regular file for reading and read the metadata of the open file.
+///
+/// The open call refuses a link and does not block on a FIFO. The
+/// function returns `Unsupported` for a link and for a file that is not
+/// a regular file.
+fn open_regular(path: &Path) -> Result<(File, Metadata), OpError> {
+    let flags = (rustix::fs::OFlags::NOFOLLOW | rustix::fs::OFlags::NONBLOCK).bits() as i32;
+    let file = match fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(flags)
+        .open(path)
+    {
+        Ok(f) => f,
+        Err(e) if e.raw_os_error() == Some(rustix::io::Errno::LOOP.raw_os_error()) => {
+            return Err(OpError::Unsupported {
+                what: "a link",
+                path: path.to_path_buf(),
+            });
+        }
+        Err(e) => return Err(OpError::io("read", path)(e)),
+    };
+    let meta = file.metadata().map_err(OpError::io("read", path))?;
+    if !meta.file_type().is_file() {
+        return Err(OpError::Unsupported {
+            what: "a special file",
+            path: path.to_path_buf(),
+        });
+    }
+    let old = rustix::fs::fcntl_getfl(&file)
+        .map_err(|e| OpError::io("read", path)(io::Error::from(e)))?;
+    rustix::fs::fcntl_setfl(&file, old - rustix::fs::OFlags::NONBLOCK)
+        .map_err(|e| OpError::io("read", path)(io::Error::from(e)))?;
+    Ok((file, meta))
+}
+
+/// A reader that gives exactly `left` bytes. It fails when the data ends early.
+struct Exact<R> {
+    inner: R,
+    left: u64,
+}
+
+impl<R: Read> Read for Exact<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.left == 0 || buf.is_empty() {
+            return Ok(0);
+        }
+        let max = usize::try_from(self.left).map_or(buf.len(), |l| l.min(buf.len()));
+        let n = self.inner.read(&mut buf[..max])?;
+        if n == 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "The file is shorter than its size in the archive header",
+            ));
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
 /// A reader that counts the bytes, reports the progress and obeys the stop signal.
 struct Feed<'a> {
-    file: File,
+    file: Exact<File>,
     ctl: &'a Control,
     h: &'a mut dyn Handler,
     progress: &'a mut Progress,
@@ -657,18 +811,22 @@ fn pack(
                     .map_err(OpError::io("write", archive))?;
             }
             Kind::File => {
-                let file = loop {
-                    match File::open(&node.path) {
+                let opened = loop {
+                    match open_regular(&node.path) {
                         Ok(f) => break Some(f),
-                        Err(e) => match cx.ask(&OpError::io("read", &node.path)(e))? {
+                        Err(e) => match cx.ask(&e)? {
                             Next::Retry => {}
                             Next::Skip => break None,
                         },
                     }
                 };
-                let Some(file) = file else {
+                let Some((file, meta)) = opened else {
                     cx.report.skipped += 1;
                     continue;
+                };
+                let file = Exact {
+                    inner: file,
+                    left: meta.len(),
                 };
                 let mut feed = Feed {
                     file,
@@ -679,7 +837,7 @@ fn pack(
                     read_error: None,
                     stopped: false,
                 };
-                let result = sink.file(&node.name, &node.meta, &mut feed);
+                let result = sink.file(&node.name, &meta, &mut feed);
                 let (stopped, read_error) = (feed.stopped, feed.read_error.take());
                 if let Err(e) = result {
                     if stopped {
@@ -702,7 +860,7 @@ fn pack(
 
     cx.check()?;
     sink.finish().map_err(OpError::io("write", archive))?;
-    out.set_permissions(fs::Permissions::from_mode(0o644))
+    out.set_permissions(fs::Permissions::from_mode(0o666 & !read_umask()))
         .map_err(OpError::io("write", archive))?;
     out.sync_all().map_err(OpError::io("sync", archive))?;
     drop(out);
@@ -716,7 +874,8 @@ fn pack(
                     install(&tmp, archive, true)?;
                 }
                 ConflictChoice::Skip | ConflictChoice::SkipAll => {
-                    cx.report.skipped += 1;
+                    cx.report.done = 0;
+                    cx.report.skipped = 1;
                     return Ok(());
                 }
                 ConflictChoice::Stop => return Err(OpError::Stopped),
@@ -725,7 +884,75 @@ fn pack(
         Err(e) => return Err(e),
     }
     guard.0 = None;
-    sync_dir(dir)?;
+    // The archive exists after the rename. A failed sync does not undo it.
+    let _ = sync_dir(dir);
     cx.h.progress(&progress);
     Ok(())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn exact_fails_on_short_data() {
+        let mut r = Exact {
+            inner: &b"abc"[..],
+            left: 5,
+        };
+        let mut v = Vec::new();
+        let e = r.read_to_end(&mut v).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
+    }
+
+    #[test]
+    fn exact_stops_at_length() {
+        let mut r = Exact {
+            inner: &b"abcdef"[..],
+            left: 4,
+        };
+        let mut v = Vec::new();
+        r.read_to_end(&mut v).unwrap();
+        assert_eq!(v, b"abcd");
+    }
+
+    #[test]
+    fn open_refuses_link_and_fifo() {
+        let d = tempfile::tempdir().unwrap();
+        let f = d.path().join("f");
+        fs::write(&f, b"x").unwrap();
+        let l = d.path().join("l");
+        symlink(&f, &l).unwrap();
+        let p = d.path().join("p");
+        rustix::fs::mknodat(
+            rustix::fs::CWD,
+            &p,
+            rustix::fs::FileType::Fifo,
+            rustix::fs::Mode::from_raw_mode(0o600),
+            0,
+        )
+        .unwrap();
+        assert!(open_regular(&f).is_ok());
+        assert!(matches!(open_regular(&l), Err(OpError::Unsupported { .. })));
+        assert!(matches!(open_regular(&p), Err(OpError::Unsupported { .. })));
+    }
+
+    #[test]
+    fn list_refuses_link_to_directory() {
+        let d = tempfile::tempdir().unwrap();
+        let real = d.path().join("real");
+        fs::create_dir(&real).unwrap();
+        fs::write(real.join("a"), b"x").unwrap();
+        let l = d.path().join("l");
+        symlink(&real, &l).unwrap();
+        assert_eq!(read_names(&real).unwrap().len(), 1);
+        assert!(read_names(&l).is_err());
+    }
+
+    #[test]
+    fn umask_is_sane() {
+        assert!(read_umask() <= 0o777);
+    }
 }
