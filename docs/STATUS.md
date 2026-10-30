@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 4: config, keymap changes, themes and theme menu |
-| Latest handoff | `docs/handoff/0013-milestone-3-complete.md` |
+| Latest handoff | `docs/handoff/0014-core-themes.md` |
 
 ## Milestones
 
@@ -13,7 +13,7 @@
 | 1 | Complete |
 | 2 | Complete |
 | 3 | Complete |
-| 4 | Next |
+| 4 | In progress |
 | 5 to 11 | Not started |
 
 ## Steps of milestone 4
@@ -22,7 +22,7 @@ Read the section "Themes" in `docs/PLAN.md` before steps 4.1 and 4.4.
 
 | Step | Content | State |
 |---|---|---|
-| 4.1 | `tuifile-core`: the theme types, the eight built-in themes and the theme TOML files. `tuifile` uses the core themes. | In progress |
+| 4.1 | `tuifile-core`: the theme types, the eight built-in themes and the theme TOML files. `tuifile` uses the core themes. | Complete |
 | 4.2 | `tuifile-core` and `tuifile`: the config file `~/.config/tuifile/config.toml`. The theme, the editor lists and the terminal list. Errors in the config show in a dialog. | Not started |
 | 4.3 | `tuifile`: the keymap changes from the section `[keys]` of the config. Key names and action names. | Not started |
 | 4.4 | `tuifile`: the theme menu. A preview of each theme. The state file keeps the selected theme. The window mode uses the theme background. | Not started |
