@@ -13,7 +13,7 @@
 | 1 | Complete |
 | 2 | Complete |
 | 3 | Next |
-| 4 to 10 | Not started |
+| 4 to 11 | Not started |
 
 ## Steps of milestone 3
 
