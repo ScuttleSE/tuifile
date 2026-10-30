@@ -364,7 +364,9 @@ impl App {
     pub fn configure(&mut self, mut settings: Settings, saved_theme: Option<&str>) {
         let theme = settings.start_theme(saved_theme);
         self.set_theme(&theme);
-        self.programs = Programs::from(&settings.config);
+        let (programs, errors) = Programs::new(&settings.config);
+        self.programs = programs;
+        settings.errors.extend(errors);
         let mut keymap = Keymap::double_commander();
         settings.errors.extend(keymap.apply(&settings.config.keys));
         self.keymap = keymap;
@@ -738,15 +740,36 @@ impl App {
                     .file_name()
                     .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
                 self.status_message = Some((format!("Opening {name}"), Severity::Info));
+                let programs = self.programs.clone();
                 tokio::task::spawn_blocking(move || {
-                    let argv = external::xdg_open_argv(&path);
-                    let message = match external::run_detached(&argv, path.parent()) {
-                        Ok(s) if s.success() => None,
-                        Ok(s) => Some((
-                            format!("xdg-open cannot open {name}: {}", exit_text(s.code())),
-                            Severity::Error,
-                        )),
-                        Err(e) => Some((format!("Cannot start xdg-open: {e}"), Severity::Error)),
+                    let (argv, needs_terminal) = programs.open_argv(&path);
+                    let program = argv
+                        .first()
+                        .map_or_else(String::new, |p| p.to_string_lossy().into_owned());
+                    let message = if needs_terminal {
+                        if let Some(t) = programs.find_terminal() {
+                            let argv = external::terminal_argv(&t, argv);
+                            external::run_detached(&argv, path.parent())
+                                .err()
+                                .map(|e| (format!("Cannot start {t}: {e}"), Severity::Error))
+                        } else {
+                            Some((
+                                "No terminal emulator found. Set the variable TERMINAL."
+                                    .to_string(),
+                                Severity::Error,
+                            ))
+                        }
+                    } else {
+                        match external::run_detached(&argv, path.parent()) {
+                            Ok(s) if s.success() => None,
+                            Ok(s) => Some((
+                                format!("{program} cannot open {name}: {}", exit_text(s.code())),
+                                Severity::Error,
+                            )),
+                            Err(e) => {
+                                Some((format!("Cannot start {program}: {e}"), Severity::Error))
+                            }
+                        }
                     };
                     let _ = tx.send(AppEvent::ExternalDone { message });
                 });
@@ -809,7 +832,8 @@ impl App {
                 external::run_in_terminal(&argv, path.parent()).map(|_| None)
             }
             External::Open { path } => {
-                external::run_detached(&external::xdg_open_argv(&path), path.parent()).map(|_| None)
+                let (argv, _) = programs.open_argv(&path);
+                external::run_in_terminal(&argv, path.parent()).map(|_| None)
             }
             External::Shell { command, dir } => {
                 use std::io::Write;
@@ -1241,25 +1265,12 @@ impl App {
 
     /// Mark or unmark the files that match `pattern`. A `;` separates patterns.
     fn mark_pattern(&mut self, on: bool, pattern: &str) {
-        let mut builder = globset::GlobSetBuilder::new();
-        for part in pattern.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            match globset::GlobBuilder::new(part)
-                .case_insensitive(true)
-                .literal_separator(true)
-                .build()
-            {
-                Ok(g) => {
-                    builder.add(g);
-                }
-                Err(e) => {
-                    self.status_message = Some((format!("Pattern error: {e}"), Severity::Error));
-                    return;
-                }
+        let set = match external::pattern_set(pattern) {
+            Ok(set) => set,
+            Err(e) => {
+                self.status_message = Some((format!("Pattern error: {e}"), Severity::Error));
+                return;
             }
-        }
-        let Ok(set) = builder.build() else {
-            self.status_message = Some(("Pattern error".into(), Severity::Error));
-            return;
         };
         let n = self.panels[self.active]
             .tab_mut()
@@ -1583,8 +1594,9 @@ impl App {
                 // A graphical editor has its own window. It does not get the terminal.
                 let gui_edit = matches!(&ext, External::Edit { path }
                     if self.programs.is_gui_editor(&self.programs.editor(path)));
-                let open = matches!(&ext, External::Open { .. });
-                if self.terminal_mode && !gui_edit && !open {
+                let gui_open = matches!(&ext, External::Open { path }
+                    if !self.programs.open_argv(path).1);
+                if self.terminal_mode && !gui_edit && !gui_open {
                     // Drop the input stream first, so that it does not read
                     // the keys of the program.
                     drop(input);

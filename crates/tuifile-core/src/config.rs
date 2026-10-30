@@ -29,6 +29,35 @@ pub struct Config {
     pub terminals: Vec<String>,
     /// Changes to the keymap: a key name and an action name.
     pub keys: BTreeMap<String, String>,
+    /// The file associations: a pattern and a command line, in the
+    /// order of the file. The first pattern that matches wins.
+    #[serde(deserialize_with = "ordered_pairs")]
+    pub open: Vec<(String, String)>,
+}
+
+/// Read a table of strings. Keep the order of the file.
+fn ordered_pairs<'de, D>(d: D) -> Result<Vec<(String, String)>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    struct Pairs;
+    impl<'de> serde::de::Visitor<'de> for Pairs {
+        type Value = Vec<(String, String)>;
+        fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+            f.write_str("a table of patterns and command lines")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(
+            self,
+            mut map: A,
+        ) -> Result<Self::Value, A::Error> {
+            let mut out = Vec::new();
+            while let Some(pair) = map.next_entry()? {
+                out.push(pair);
+            }
+            Ok(out)
+        }
+    }
+    d.deserialize_map(Pairs)
 }
 
 /// The directory of the config file and of the themes.
@@ -148,6 +177,18 @@ mod tests {
         assert_eq!(c.gui_editors, ["lite-xl"]);
         assert_eq!(c.terminals, ["ghostty"]);
         assert_eq!(c.keys["ctrl+h"], "none");
+        let c =
+            Config::parse("[open]\n\"*.txt\" = \"hx\"\n\"*\" = \"zathura\"\n\"*.md\" = \"a b\"\n")
+                .unwrap();
+        assert_eq!(
+            c.open,
+            [
+                ("*.txt".to_string(), "hx".to_string()),
+                ("*".to_string(), "zathura".to_string()),
+                ("*.md".to_string(), "a b".to_string()),
+            ]
+        );
+        assert!(Config::parse("[open]\n\"*\" = 3\n").is_err());
         assert_eq!(Config::parse("").unwrap(), Config::default());
         assert!(Config::parse("colour = 1").is_err());
         let e = Config::parse("theme = \"a\"\neditor = 3\n").unwrap_err();

@@ -261,6 +261,7 @@ first frame.
 | `gui_editors` | More editors that have their own window. | The built-in list. |
 | `terminals` | Terminal emulators to try before the built-in list. | The built-in list. |
 | `[keys]` | Changes to the keymap. See "Keymap changes". | No changes. |
+| `[open]` | File associations. See "File associations". | `xdg-open` for each file. |
 
 When the config has `theme`, the theme menu does not change the theme
 at the next start. Remove `theme` from the config to keep the selection
@@ -353,6 +354,11 @@ Example:
 The patterns use the same syntax as the patterns of `+` and `-`. The
 program starts in a background task. The TUI does not stop. A command
 that is not a graphical program runs in a terminal, as F4 does.
+
+The program has a built-in list of graphical programs, for example
+`zathura`, `mpv` and `firefox`. The list `gui_editors` of the config
+adds to this list. A line with a bad pattern or an empty command shows
+in the dialog of the config errors.
 
 Milestone 7 adds the menu "open with". After milestone 6, a file in an
 archive goes to a temporary directory before the program opens it.

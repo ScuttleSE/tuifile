@@ -53,8 +53,30 @@ pub fn editor_argv(visual: Option<&OsStr>, editor: Option<&OsStr>, path: &Path) 
     argv
 }
 
+/// Make a set of patterns. A `;` separates the patterns. The case of
+/// the letters is not important.
+pub fn pattern_set(pattern: &str) -> Result<globset::GlobSet, String> {
+    let mut builder = globset::GlobSetBuilder::new();
+    for part in pattern.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let glob = globset::GlobBuilder::new(part)
+            .case_insensitive(true)
+            .literal_separator(true)
+            .build()
+            .map_err(|e| e.to_string())?;
+        builder.add(glob);
+    }
+    builder.build().map_err(|e| e.to_string())
+}
+
+/// A file association: a set of patterns and a command line.
+#[derive(Debug, Clone)]
+pub struct Association {
+    patterns: globset::GlobSet,
+    command: String,
+}
+
 /// The settings of the config file for external programs.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default)]
 pub struct Programs {
     /// The editor command line. It has priority over `VISUAL` and `EDITOR`.
     pub editor: Option<String>,
@@ -62,19 +84,62 @@ pub struct Programs {
     pub gui_editors: Vec<String>,
     /// Terminal emulators to try before [`TERMINALS`].
     pub terminals: Vec<String>,
-}
-
-impl From<&tuifile_core::config::Config> for Programs {
-    fn from(c: &tuifile_core::config::Config) -> Self {
-        Self {
-            editor: c.editor.clone(),
-            gui_editors: c.gui_editors.clone(),
-            terminals: c.terminals.clone(),
-        }
-    }
+    /// The file associations, in the order of the config.
+    pub open: Vec<Association>,
 }
 
 impl Programs {
+    /// Make the settings from the config. Return the errors of the
+    /// section `[open]`. A bad line has no effect.
+    pub fn new(c: &tuifile_core::config::Config) -> (Self, Vec<String>) {
+        let mut errors = Vec::new();
+        let mut open = Vec::new();
+        for (pattern, command) in &c.open {
+            if command.trim().is_empty() {
+                errors.push(format!("[open] \"{pattern}\": the command is empty"));
+                continue;
+            }
+            match pattern_set(pattern) {
+                Ok(patterns) => open.push(Association {
+                    patterns,
+                    command: command.clone(),
+                }),
+                Err(e) => errors.push(format!("[open] \"{pattern}\": {e}")),
+            }
+        }
+        let programs = Self {
+            editor: c.editor.clone(),
+            gui_editors: c.gui_editors.clone(),
+            terminals: c.terminals.clone(),
+            open,
+        };
+        (programs, errors)
+    }
+
+    /// The command line that opens a file, and true when the command
+    /// needs a terminal. The first association that matches the name
+    /// wins. Without a match, the command is `xdg-open`.
+    pub fn open_argv(&self, path: &Path) -> (Vec<OsString>, bool) {
+        let name = path.file_name().unwrap_or_default();
+        match self.open.iter().find(|a| a.patterns.is_match(name)) {
+            Some(a) => {
+                let mut argv: Vec<OsString> =
+                    a.command.split_whitespace().map(OsString::from).collect();
+                argv.push(path.as_os_str().to_os_string());
+                let terminal = !self.is_gui_program(&argv);
+                (argv, terminal)
+            }
+            None => (xdg_open_argv(path), false),
+        }
+    }
+
+    /// True when a command line starts a program with its own window.
+    /// The built-in lists and the list `gui_editors` of the config apply.
+    pub fn is_gui_program(&self, argv: &[OsString]) -> bool {
+        self.is_gui_editor(argv)
+            || program_name(argv).is_some_and(|name| GUI_PROGRAMS.contains(&name))
+    }
+
     /// The editor command line for a file. The config comes first,
     /// then `VISUAL`, then `EDITOR`.
     pub fn editor(&self, path: &Path) -> Vec<OsString> {
@@ -133,6 +198,41 @@ const GUI_EDITORS: [&str; 14] = [
     "mousepad",
     "xed",
     "gvim",
+];
+
+/// Programs other than editors with their own window. They do not
+/// need a terminal.
+const GUI_PROGRAMS: [&str; 30] = [
+    "xdg-open",
+    "gio",
+    "zathura",
+    "evince",
+    "okular",
+    "sioyek",
+    "papers",
+    "mupdf",
+    "qpdfview",
+    "imv",
+    "feh",
+    "eog",
+    "loupe",
+    "gwenview",
+    "nsxiv",
+    "sxiv",
+    "gimp",
+    "krita",
+    "inkscape",
+    "mpv",
+    "vlc",
+    "celluloid",
+    "totem",
+    "firefox",
+    "chromium",
+    "google-chrome",
+    "libreoffice",
+    "soffice",
+    "nautilus",
+    "dolphin",
 ];
 
 /// Editors of the VS Code family. They accept `-r` (reuse the window).
@@ -315,6 +415,30 @@ mod tests {
         assert_eq!(strs(&gui_editor_argv(argv("code"))), ["code", "-r", "f"]);
         assert_eq!(strs(&gui_editor_argv(argv("code -n"))), ["code", "-n", "f"]);
         assert_eq!(strs(&gui_editor_argv(argv("gedit"))), ["gedit", "f"]);
+    }
+
+    #[test]
+    fn open_associations() {
+        let config = tuifile_core::config::Config {
+            open: vec![
+                ("*.pdf".into(), "zathura --fork".into()),
+                ("*.md;*.TXT".into(), "hx".into()),
+                ("[".into(), "bad".into()),
+                ("*.x".into(), " ".into()),
+            ],
+            ..Default::default()
+        };
+        let (p, errors) = Programs::new(&config);
+        assert_eq!(errors.len(), 2);
+        let (argv, terminal) = p.open_argv(Path::new("/d/A.PDF"));
+        assert_eq!(strs(&argv), ["zathura", "--fork", "/d/A.PDF"]);
+        assert!(!terminal);
+        let (argv, terminal) = p.open_argv(Path::new("/d/notes.txt"));
+        assert_eq!(strs(&argv), ["hx", "/d/notes.txt"]);
+        assert!(terminal);
+        let (argv, terminal) = p.open_argv(Path::new("/d/a.png"));
+        assert_eq!(strs(&argv), ["xdg-open", "/d/a.png"]);
+        assert!(!terminal);
     }
 
     #[test]
