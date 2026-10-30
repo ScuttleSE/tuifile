@@ -1,0 +1,13 @@
+[package]
+name = "tuifile-view"
+description = "A Wayland window that shows files for tuifile"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tuifile-core.workspace = true
+
+[lints]
+workspace = true

@@ -1,0 +1,12 @@
+[package]
+name = "tuifile-core"
+description = "Shared code for tuifile and tuifile-view"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+
+[lints]
+workspace = true

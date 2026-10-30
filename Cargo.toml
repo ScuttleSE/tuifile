@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/tuifile", "crates/tuifile-core", "crates/tuifile-view", "xtask"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://git.hemmalab.se/scuttle/tuifile"
+
+[workspace.dependencies]
+tuifile-core = { path = "crates/tuifile-core" }
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+lto = "thin"
+strip = true

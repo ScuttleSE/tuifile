@@ -1,0 +1,13 @@
+[package]
+name = "tuifile"
+description = "A terminal file manager with two panels"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tuifile-core.workspace = true
+
+[lints]
+workspace = true
