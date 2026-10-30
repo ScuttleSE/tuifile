@@ -57,6 +57,32 @@ pub fn editor_from_env(path: &Path) -> Vec<OsString> {
     )
 }
 
+/// Editors with their own window. They do not need a terminal.
+const GUI_EDITORS: [&str; 14] = [
+    "code",
+    "codium",
+    "code-insiders",
+    "subl",
+    "sublime_text",
+    "zed",
+    "zeditor",
+    "gedit",
+    "gnome-text-editor",
+    "kate",
+    "kwrite",
+    "mousepad",
+    "xed",
+    "gvim",
+];
+
+/// True when the editor command line starts a program with its own window.
+pub fn is_gui_editor(argv: &[OsString]) -> bool {
+    argv.first()
+        .and_then(|p| Path::new(p).file_name())
+        .and_then(OsStr::to_str)
+        .is_some_and(|name| GUI_EDITORS.contains(&name))
+}
+
 /// The terminal emulators that window mode tries, in this order.
 const TERMINALS: [&str; 8] = [
     "xdg-terminal-exec",
@@ -188,6 +214,27 @@ mod tests {
         assert_eq!(strs(&v), ["hx", "/a b/f.txt"]);
         let v = editor_argv(None, None, p);
         assert_eq!(strs(&v), ["vi", "/a b/f.txt"]);
+    }
+
+    #[test]
+    fn gui_editors() {
+        let p = Path::new("f");
+        assert!(is_gui_editor(&editor_argv(
+            None,
+            Some(OsStr::new("code -w")),
+            p
+        )));
+        assert!(is_gui_editor(&editor_argv(
+            None,
+            Some(OsStr::new("/usr/bin/zed")),
+            p
+        )));
+        assert!(!is_gui_editor(&editor_argv(
+            None,
+            Some(OsStr::new("vim")),
+            p
+        )));
+        assert!(!is_gui_editor(&[]));
     }
 
     #[test]

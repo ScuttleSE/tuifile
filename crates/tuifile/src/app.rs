@@ -613,19 +613,21 @@ impl App {
         match ext {
             External::Edit { path } => {
                 tokio::task::spawn_blocking(move || {
-                    let message = match external::find_terminal() {
-                        None => Some((
+                    let editor = external::editor_from_env(&path);
+                    let message = if external::is_gui_editor(&editor) {
+                        external::run_detached(&editor, path.parent())
+                            .err()
+                            .map(|e| (format!("Cannot start the editor: {e}"), Severity::Error))
+                    } else if let Some(t) = external::find_terminal() {
+                        let argv = external::terminal_argv(&t, editor);
+                        external::run_detached(&argv, path.parent())
+                            .err()
+                            .map(|e| (format!("Cannot start {t}: {e}"), Severity::Error))
+                    } else {
+                        Some((
                             "No terminal emulator found. Set the variable TERMINAL.".to_string(),
                             Severity::Error,
-                        )),
-                        Some(t) => {
-                            let argv =
-                                external::terminal_argv(&t, external::editor_from_env(&path));
-                            match external::run_detached(&argv, path.parent()) {
-                                Ok(_) => None,
-                                Err(e) => Some((format!("Cannot start {t}: {e}"), Severity::Error)),
-                            }
-                        }
+                        ))
                     };
                     let _ = tx.send(AppEvent::ExternalDone { message });
                 });
@@ -1377,7 +1379,10 @@ impl App {
                     if self.jobs.running().is_some() => self.dirty = true,
             }
             if let Some(ext) = self.external.take() {
-                if self.terminal_mode {
+                // A graphical editor has its own window. It does not get the terminal.
+                let gui_edit = matches!(&ext, External::Edit { path }
+                    if external::is_gui_editor(&external::editor_from_env(path)));
+                if self.terminal_mode && !gui_edit {
                     // Drop the input stream first, so that it does not read
                     // the keys of the program.
                     drop(input);
