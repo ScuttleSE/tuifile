@@ -415,6 +415,13 @@ impl App {
             Action::MakeDir => self.open_make_dir(),
             Action::Trash => self.open_remove(false),
             Action::Delete => self.open_remove(true),
+            Action::ShowJobs => {
+                if self.jobs.running().is_some() {
+                    self.progress_hidden = false;
+                } else {
+                    self.status_message = Some(("No job runs".into(), Severity::Info));
+                }
+            }
             Action::Dialog(_) => {}
         }
         self.dispatch_sorts();
@@ -1183,6 +1190,10 @@ mod tests {
             source_panel: Some(0),
             select: None,
         });
+        // Esc in the progress dialog hides it. F12 shows it again.
+        app.progress_hidden = true;
+        app.handle_input(key(KeyCode::F(12)));
+        assert!(!app.progress_hidden);
         app.handle_action(Action::Quit);
         assert!(!app.quit);
         assert!(matches!(app.dialogs[0].purpose, Purpose::Quit));
@@ -1190,6 +1201,8 @@ mod tests {
         assert!(app.dialogs.is_empty());
         run_jobs(&mut app, &mut rx).await;
         assert!(!app.quit);
+        app.handle_action(Action::ShowJobs);
+        assert!(matches!(&app.status_message, Some((m, _)) if m == "No job runs"));
         app.handle_action(Action::Quit);
         assert!(app.quit);
     }

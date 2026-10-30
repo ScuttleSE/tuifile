@@ -153,6 +153,7 @@ The default keymap is the keymap of Double Commander.
 | Delete / Shift+Delete | Move to the trash. Delete permanently. |
 | F9 | Start or stop follow mode of the viewer. |
 | F10 / Ctrl+Q | Quit. |
+| F12 | Show the progress dialog of the running job again. |
 | Alt+F5 | Pack the marked entries into an archive. |
 | Alt+F7 | Find files. |
 | Ctrl+M | Open the multi-rename dialog. |

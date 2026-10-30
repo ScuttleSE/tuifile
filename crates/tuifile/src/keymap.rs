@@ -92,6 +92,7 @@ impl Keymap {
             (KeyCode::Delete, none, Action::Trash),
             (KeyCode::F(8), shift, Action::Delete),
             (KeyCode::Delete, shift, Action::Delete),
+            (KeyCode::F(12), none, Action::ShowJobs),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);
@@ -245,6 +246,7 @@ mod tests {
         assert_eq!(k.action(&key(KeyCode::F(7), none)), Some(Action::MakeDir));
         assert_eq!(k.action(&key(KeyCode::F(8), none)), Some(Action::Trash));
         assert_eq!(k.action(&key(KeyCode::F(8), shift)), Some(Action::Delete));
+        assert_eq!(k.action(&key(KeyCode::F(12), none)), Some(Action::ShowJobs));
     }
 
     #[test]

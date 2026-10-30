@@ -59,6 +59,8 @@ pub enum Action {
     Trash,
     /// Delete the marked entries or the cursor entry permanently.
     Delete,
+    /// Show the progress dialog of the running job again.
+    ShowJobs,
     /// An action in the open dialog.
     Dialog(DialogAction),
 }

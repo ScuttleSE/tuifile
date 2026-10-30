@@ -167,6 +167,9 @@ fn job_status(app: &App) -> Option<String> {
     if waiting > 0 {
         s.push_str(&format!(" +{waiting}"));
     }
+    if !app.progress_visible() {
+        s.push_str(" · F12 shows");
+    }
     Some(s)
 }
 
