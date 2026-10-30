@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 9: search, multi-rename, compare, preview panel |
-| Latest handoff | `docs/handoff/0036-step-9-3-quick-filter.md` |
+| Latest handoff | `docs/handoff/0037-step-9-4-multi-rename-core.md` |
 
 ## Milestones
 
@@ -31,8 +31,8 @@ Read the sections "Search", "Multi-rename", "Directory compare" and
 | 9.1 | `tuifile-core`: the module `find`. The walk, the name patterns, the text search, the stop flag and the batches. The fuzzy match with `nucleo-matcher`. Tests. | Complete |
 | 9.2 | `tuifile`: Alt+F7. The find dialog and the result window with the fuzzy filter. Enter goes to the result. F3 shows it. | Complete |
 | 9.3 | `tuifile`: Ctrl+S. The quick filter of the panel. | Complete |
-| 9.4 | `tuifile-core`: the multi-rename name patterns, the check of the new names and the rename job with the order and the temporary names. Integrity tests. Review by Opus. | Next |
-| 9.5 | `tuifile`: Ctrl+M. The multi-rename dialog with the list of the new names. | Not started |
+| 9.4 | `tuifile-core`: the multi-rename name patterns, the check of the new names and the rename job with the order and the temporary names. Integrity tests. Review by Opus. | Complete |
+| 9.5 | `tuifile`: Ctrl+M. The multi-rename dialog with the list of the new names. | Next |
 | 9.6 | `tuifile-core` and `tuifile`: Shift+F2. The directory compare with time, size and content. | Not started |
 | 9.7 | `tuifile`: Alt+Q. The preview panel. The state file keeps its state. | Not started |
 | UAT 09 | The user tests the look and feel of milestone 9. `docs/uat/09-search-rename-compare.md`. | Not started |
