@@ -322,6 +322,13 @@ fn paint_grid(
             job.wrap.max_width = f32::INFINITY;
             let galley = painter.layout_job(job);
             painter.galley(Pos2::new(x0, top), galley, run.fg);
+            if run.underline {
+                let y = snap(top + m.height - 1.5, ppp);
+                painter.line_segment(
+                    [Pos2::new(x0, y), Pos2::new(x1, y)],
+                    egui::Stroke::new(1.0, run.fg),
+                );
+            }
         }
     }
 }

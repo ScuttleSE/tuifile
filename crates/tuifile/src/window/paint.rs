@@ -31,6 +31,8 @@ pub struct Run {
     pub bg: Option<Color32>,
     /// True for a run of one wide character.
     pub wide: bool,
+    /// True when the text has a line under it.
+    pub underline: bool,
 }
 
 /// The standard colors of a terminal for the 16 named colors.
@@ -132,6 +134,7 @@ pub fn row_runs(buffer: &Buffer, y: u16, palette: Palette) -> Vec<Run> {
         let symbol = cell.symbol();
         let w = symbol.width().max(1) as u16;
         let (fg, bg) = cell_colors(cell.fg, cell.bg, cell.modifier, palette);
+        let underline = cell.modifier.contains(Modifier::UNDERLINED);
         if w >= 2 {
             runs.push(Run {
                 col: x,
@@ -140,10 +143,17 @@ pub fn row_runs(buffer: &Buffer, y: u16, palette: Palette) -> Vec<Run> {
                 fg,
                 bg,
                 wide: true,
+                underline,
             });
         } else {
             match runs.last_mut() {
-                Some(r) if !r.wide && r.fg == fg && r.bg == bg && r.col + r.cols == x => {
+                Some(r)
+                    if !r.wide
+                        && r.fg == fg
+                        && r.bg == bg
+                        && r.underline == underline
+                        && r.col + r.cols == x =>
+                {
                     r.text.push_str(symbol);
                     r.cols += 1;
                 }
@@ -154,6 +164,7 @@ pub fn row_runs(buffer: &Buffer, y: u16, palette: Palette) -> Vec<Run> {
                     fg,
                     bg,
                     wide: false,
+                    underline,
                 }),
             }
         }
@@ -168,6 +179,22 @@ mod tests {
     use ratatui::{layout::Rect, style::Style};
 
     use super::*;
+
+    #[test]
+    fn underline_splits_runs() {
+        let mut b = Buffer::empty(Rect::new(0, 0, 3, 1));
+        b.set_string(0, 0, "a", Style::default());
+        b.set_string(
+            1,
+            0,
+            "b",
+            Style::default().add_modifier(Modifier::UNDERLINED),
+        );
+        b.set_string(2, 0, "c", Style::default());
+        let runs = row_runs(&b, 0, PALETTE);
+        assert_eq!(runs.len(), 3);
+        assert!(!runs[0].underline && runs[1].underline && !runs[2].underline);
+    }
 
     const PALETTE: Palette = Palette {
         fg: Color32::from_rgb(0xc4, 0xf5, 0xd2),
