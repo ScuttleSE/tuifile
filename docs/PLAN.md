@@ -554,6 +554,10 @@ program `tuifile-view` in the directory of `tuifile` first, then in
 On Sway, the user can use a rule for the window, for example:
 
     for_window [app_id="tuifile-view"] floating enable
+    no_focus [app_id="tuifile-view"]
+
+The rule `no_focus` is necessary for follow mode. Without it, Sway gives
+the keyboard focus to the new viewer window.
 
 ## Milestones
 
