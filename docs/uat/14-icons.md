@@ -3,8 +3,8 @@
 | Subject | Value |
 |---|---|
 | Milestone | 14, icons |
-| Commit | `8ba7c78` |
-| Result | Open |
+| Commit | `26a4ba4` |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -45,8 +45,9 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-<The user writes other notes here.>
+The user approved the icons in the conversation.
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+- Use the Nerd Font of tuistatus. The window has a built-in Symbols
+  Nerd Font Mono. Commit `26a4ba4`.

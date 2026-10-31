@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 14 |
-| Latest handoff | `docs/handoff/0060-icons.md` |
+| Current milestone | None. All milestones of the plan are complete. |
+| Latest handoff | `docs/handoff/0061-milestone-14-complete.md` |
 
 ## Milestones
 
@@ -23,7 +23,7 @@
 | 11 | Complete |
 | 12 | Complete |
 | 13 | Complete |
-| 14 | UAT open |
+| 14 | Complete |
 
 ## Steps of milestone 14
 
@@ -36,7 +36,7 @@ Icons from a Nerd Font. The user selected these rules:
 | Step | Content | State |
 |---|---|---|
 | 14.1 | `tuifile-core`: the module `icon` and the key `icons`. `tuifile`: the icons in the panels and the preview panel. The Nerd Font in the window. Tests. | Complete |
-| UAT 14 | The user tests the icons. `docs/uat/14-icons.md`. | Open |
+| UAT 14 | The user tests the icons. `docs/uat/14-icons.md`. | Approved |
 
 ## Steps of milestone 13
 
@@ -245,4 +245,4 @@ to 2.6.
 | 11 | 11 | Approved |
 | 12 | 12 | Approved |
 | 13 | 13 | Approved |
-| 14 | 14 | Open |
+| 14 | 14 | Approved |
