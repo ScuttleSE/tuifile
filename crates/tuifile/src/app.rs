@@ -482,6 +482,10 @@ fn is_image_name(name: &OsStr) -> bool {
 /// A function that gets each new theme.
 pub type ThemeListener = Box<dyn Fn(&Theme) + Send>;
 
+/// A function that starts a drag of paths to a different program. The
+/// window gives it. The terminal mode has none.
+pub type DragOut = Box<dyn Fn(Vec<PathBuf>) + Send>;
+
 /// The state of the application.
 pub struct App {
     /// The two panels. The left panel is first.
@@ -523,6 +527,8 @@ pub struct App {
     /// A function that the app calls after each change of the theme.
     /// Window mode uses it to change the background of the window.
     pub theme_listener: Option<ThemeListener>,
+    /// Starts a drag to a different program. See [`DragOut`].
+    pub drag_out: Option<DragOut>,
     /// True when the program must leave the loop.
     pub quit: bool,
     /// True when the screen must be drawn again.
@@ -562,6 +568,8 @@ pub struct App {
     filter_keys: Keymap,
     clicks: ClickTracker,
     mark_drag: Option<mouse::MarkDrag>,
+    /// The drag of entries with the left button.
+    entry_drag: Option<mouse::EntryDrag>,
     quit_pending: bool,
     dialog_keys: Keymap,
     watch: Option<WatchHandle>,
@@ -641,6 +649,7 @@ impl App {
             theme_name: tuifile_core::theme::DEFAULT_THEME.to_string(),
             themes: Settings::default().themes,
             theme_listener: None,
+            drag_out: None,
             theme_menu: None,
             dir_menu: None,
             hotlist: plan.hotlist.clone(),
@@ -661,6 +670,7 @@ impl App {
             screen: Rect::new(0, 0, 80, 24),
             clicks: ClickTracker::default(),
             mark_drag: None,
+            entry_drag: None,
             terminal_mode: false,
             command: TextInput::default(),
             command_keys: Keymap::command_line(),
@@ -3486,6 +3496,10 @@ impl App {
 
     /// Change the state for a mouse input. `now` is the time of the input.
     fn handle_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
+        if m.kind == MouseKind::Left {
+            // A new push of the button ends an old drag.
+            self.entry_drag = None;
+        }
         if !self.dialogs.is_empty() || self.progress_visible() {
             if m.kind != MouseKind::Left {
                 return;
@@ -3580,6 +3594,9 @@ impl App {
             return;
         }
         let double = m.kind == MouseKind::Left && self.clicks.click(m.col, m.row, now);
+        if self.handle_entry_drag(m) {
+            return;
+        }
         let tabs = [self.panels[0].tab(), self.panels[1].tab()];
         let target = mouse::row_target(&areas, tabs, m);
         match m.kind {
@@ -3606,6 +3623,9 @@ impl App {
         }
         if let Some(action) = mouse::action(&areas, tabs, m, double) {
             self.handle_action(action);
+        }
+        if m.kind == MouseKind::Left {
+            self.begin_entry_drag(target.filter(|_| !double), m);
         }
         if m.kind == MouseKind::Right {
             self.mark_drag = target.map(|(panel, row)| mouse::MarkDrag {

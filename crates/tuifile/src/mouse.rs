@@ -32,6 +32,10 @@ pub enum MouseKind {
     RightDrag,
     /// The user released the right button.
     RightUp,
+    /// The user moved the mouse with the left button down.
+    LeftDrag,
+    /// The user released the left button.
+    LeftUp,
     /// The user turned the wheel one step up.
     WheelUp,
     /// The user turned the wheel one step down.
@@ -57,6 +61,8 @@ impl MouseInput {
             MouseEventKind::Down(MouseButton::Right) => MouseKind::Right,
             MouseEventKind::Drag(MouseButton::Right) => MouseKind::RightDrag,
             MouseEventKind::Up(MouseButton::Right) => MouseKind::RightUp,
+            MouseEventKind::Drag(MouseButton::Left) => MouseKind::LeftDrag,
+            MouseEventKind::Up(MouseButton::Left) => MouseKind::LeftUp,
             MouseEventKind::ScrollUp => MouseKind::WheelUp,
             MouseEventKind::ScrollDown => MouseKind::WheelDown,
             _ => return None,
@@ -118,6 +124,16 @@ pub struct MarkDrag {
     pub row: usize,
 }
 
+/// The state of a drag of entries with the left button.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryDrag {
+    /// The cell where the user pushed the button.
+    pub origin: (u16, u16),
+    /// The paths of the dragged entries. The list is empty until the
+    /// pointer moves to a different cell.
+    pub paths: Vec<std::path::PathBuf>,
+}
+
 /// Find the action of a mouse input on the panels.
 ///
 /// `double` is true when the input is the second click of a double click.
@@ -157,8 +173,11 @@ pub fn action(areas: &Areas, tabs: [&Tab; 2], input: MouseInput, double: bool) -
         (MouseKind::Left, Some(row)) => Some(Action::ClickRow { panel, row }),
         (MouseKind::Right, Some(row)) => Some(Action::MarkRow { panel, row }),
         (MouseKind::Left | MouseKind::Right, None) => Some(Action::ActivatePanel(panel)),
-        // The app keeps the state of a drag. See `MarkDrag`.
-        (MouseKind::RightDrag | MouseKind::RightUp, _) => None,
+        // The app keeps the state of a drag. See `MarkDrag` and `EntryDrag`.
+        (
+            MouseKind::RightDrag | MouseKind::RightUp | MouseKind::LeftDrag | MouseKind::LeftUp,
+            _,
+        ) => None,
     }
 }
 

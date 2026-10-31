@@ -31,6 +31,73 @@ pub enum DropTarget {
 }
 
 impl App {
+    /// Remember a push of the left button on an entry row. A later move
+    /// to a different cell starts a drag. The row `..` and a tab that is
+    /// not local cannot start a drag.
+    pub(super) fn begin_entry_drag(&mut self, target: Option<(usize, usize)>, m: MouseInput) {
+        self.entry_drag = target
+            .filter(|&(panel, row)| {
+                let tab = self.panels[panel].tab();
+                tab.location().is_local()
+                    && tab.location().vfs.search().is_none()
+                    && matches!(tab.row(row), Some(Row::Entry(_)))
+            })
+            .map(|_| mouse::EntryDrag {
+                origin: (m.col, m.row),
+                paths: Vec::new(),
+            });
+    }
+
+    /// Handle a move or a release of the left button during a drag of
+    /// entries. Return true when the input belongs to the drag.
+    ///
+    /// The first move to a different cell starts the drag. In window
+    /// mode, [`App::drag_out`] gets the paths. Then the compositor does
+    /// the drag. In terminal mode, the release of the button on a panel
+    /// is the drop.
+    pub(super) fn handle_entry_drag(&mut self, m: MouseInput) -> bool {
+        match m.kind {
+            MouseKind::LeftDrag => {
+                let Some(drag) = &mut self.entry_drag else {
+                    return false;
+                };
+                if !drag.paths.is_empty() || drag.origin == (m.col, m.row) {
+                    return true;
+                }
+                // The push of the button moved the cursor to the entry.
+                let tab = self.panels[self.active].tab();
+                let paths = if tab.is_marked(tab.cursor()) {
+                    self.target_paths()
+                } else {
+                    tab.cursor_entry()
+                        .map(|e| vec![tab.location().path.join(e.name())])
+                        .unwrap_or_default()
+                };
+                if paths.is_empty() {
+                    self.entry_drag = None;
+                } else if let Some(out) = &self.drag_out {
+                    out(paths);
+                    self.entry_drag = None;
+                } else if let Some(drag) = &mut self.entry_drag {
+                    drag.paths = paths;
+                }
+                true
+            }
+            MouseKind::LeftUp => {
+                let Some(drag) = self.entry_drag.take() else {
+                    return false;
+                };
+                if !drag.paths.is_empty()
+                    && let Some((panel, row)) = self.drop_cell(m.col, m.row)
+                {
+                    self.drop_on(panel, row, drag.paths, Mode::Copy);
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Open the copy or the move dialog for files that the user dropped.
     pub(super) fn handle_drop(&mut self, target: DropTarget, paths: Vec<PathBuf>, mode: Mode) {
         if paths.is_empty() {
@@ -151,14 +218,15 @@ impl App {
 }
 
 /// Remove the sources that a drop on `dest` cannot use: a file that is
-/// in `dest` already, and `dest` itself.
+/// in `dest` already, `dest` itself and each directory that contains
+/// `dest`.
 fn drop_sources(paths: Vec<PathBuf>, dest: &Location) -> Vec<PathBuf> {
     if !dest.is_local() {
         return paths;
     }
     paths
         .into_iter()
-        .filter(|p| p.parent() != Some(dest.path.as_path()) && *p != dest.path)
+        .filter(|p| p.parent() != Some(dest.path.as_path()) && !dest.path.starts_with(p))
         .collect()
 }
 
@@ -166,6 +234,8 @@ fn drop_sources(paths: Vec<PathBuf>, dest: &Location) -> Vec<PathBuf> {
 #[allow(clippy::expect_used)]
 mod tests {
     use super::*;
+    use crate::dialog::Purpose;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn sources_of_a_drop() {
@@ -176,6 +246,8 @@ mod tests {
             (&["/d/x"], &[]),
             (&["/d/x", "/a/y"], &["/a/y"]),
             (&["/d"], &[]),
+            (&["/"], &[]),
+            (&["/d2"], &["/d2"]),
             (&["/d/sub/x"], &["/d/sub/x"]),
         ];
         for (input, want) in cases {
@@ -276,6 +348,96 @@ mod tests {
         let below = list.y + list.height - 1;
         assert_eq!(app.drop_cell(list.x + 1, below), Some((1, None)));
         assert_eq!(app.drop_cell(areas.keys.x, areas.keys.y), None);
+    }
+
+    fn mouse(kind: MouseKind, col: u16, row: u16) -> MouseInput {
+        MouseInput { kind, col, row }
+    }
+
+    /// The cell of a row of a panel.
+    fn cell_of(app: &App, panel: usize, row: usize) -> (u16, u16) {
+        let list = ui::Areas::new(app.screen).expect("areas").lists[panel];
+        let y = list.y + u16::try_from(row - app.panels[panel].tab().scroll()).expect("small");
+        (list.x + 1, y)
+    }
+
+    #[tokio::test]
+    async fn terminal_drag_to_the_other_panel_opens_the_copy_dialog() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        std::fs::write(dir.path().join("f"), b"x").expect("write");
+        let mut app = app_in(dir.path()).await;
+        let now = std::time::Instant::now();
+        let (c, r) = cell_of(&app, 0, row_of(&app, 0, "f"));
+        app.handle_mouse(mouse(MouseKind::Left, c, r), now);
+        app.handle_mouse(mouse(MouseKind::LeftDrag, c, r), now);
+        assert!(app.dialogs.is_empty());
+        let (c2, r2) = cell_of(&app, 1, row_of(&app, 1, "sub"));
+        app.handle_mouse(mouse(MouseKind::LeftDrag, c2, r2), now);
+        app.handle_mouse(mouse(MouseKind::LeftUp, c2, r2), now);
+        assert_eq!(app.active, 1);
+        let (text, purpose) = dialog(&app);
+        assert_eq!(PathBuf::from(text), dir.path().join("sub"));
+        assert_eq!(
+            purpose,
+            Purpose::Transfer {
+                mode: Mode::Copy,
+                sources: vec![dir.path().join("f")]
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn release_without_a_move_is_not_a_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("sub")).expect("mkdir");
+        let mut app = app_in(dir.path()).await;
+        let now = std::time::Instant::now();
+        let (c, r) = cell_of(&app, 0, row_of(&app, 0, "sub"));
+        app.handle_mouse(mouse(MouseKind::Left, c, r), now);
+        app.handle_mouse(mouse(MouseKind::LeftUp, c, r), now);
+        assert!(app.dialogs.is_empty());
+        assert!(app.entry_drag.is_none());
+    }
+
+    #[tokio::test]
+    async fn parent_row_does_not_start_a_drag() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(dir.path()).await;
+        let now = std::time::Instant::now();
+        let (c, r) = cell_of(&app, 0, 0);
+        app.handle_mouse(mouse(MouseKind::Left, c, r), now);
+        assert!(app.entry_drag.is_none());
+    }
+
+    #[tokio::test]
+    async fn window_drag_gives_the_marked_entries_to_drag_out() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in ["a", "b", "c"] {
+            std::fs::write(dir.path().join(n), n).expect("write");
+        }
+        let mut app = app_in(dir.path()).await;
+        let got = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&got);
+        let sink2 = Arc::clone(&got);
+        app.drag_out = Some(Box::new(move |p| sink.lock().expect("lock").push(p)));
+        let now = std::time::Instant::now();
+        let (ra, rc) = (row_of(&app, 0, "a"), row_of(&app, 0, "c"));
+        app.panels[0].tab_mut().toggle_mark_at(ra);
+        app.panels[0].tab_mut().toggle_mark_at(rc);
+        let (c, r) = cell_of(&app, 0, ra);
+        app.handle_mouse(mouse(MouseKind::Left, c, r), now);
+        app.handle_mouse(mouse(MouseKind::LeftDrag, c + 1, r), now);
+        app.handle_mouse(mouse(MouseKind::LeftDrag, c + 2, r), now);
+        let got = got.lock().expect("lock").clone();
+        assert_eq!(got, vec![vec![dir.path().join("a"), dir.path().join("c")]]);
+        assert!(app.entry_drag.is_none());
+        // An entry without a mark gives only the entry.
+        let (c, r) = cell_of(&app, 0, row_of(&app, 0, "b"));
+        app.handle_mouse(mouse(MouseKind::Left, c, r), now);
+        app.handle_mouse(mouse(MouseKind::LeftDrag, c + 1, r), now);
+        let last = sink2.lock().expect("lock").last().cloned();
+        assert_eq!(last, Some(vec![dir.path().join("b")]));
     }
 
     #[tokio::test]

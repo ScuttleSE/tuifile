@@ -128,6 +128,7 @@ struct Launch {
     settings: Settings,
     state_path: Option<PathBuf>,
     input: mpsc::UnboundedReceiver<Input>,
+    drag: Option<dnd::DragHandle>,
 }
 
 struct WindowApp {
@@ -218,6 +219,7 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
                     settings,
                     state_path,
                     input: input_rx,
+                    drag: dnd.as_ref().map(dnd::Dnd::handle),
                 }),
                 done: Arc::new(AtomicBool::new(false)),
                 thread: thread_slot,
@@ -240,6 +242,7 @@ fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc
         settings,
         state_path,
         input,
+        drag,
     } = launch;
     let result = (|| -> anyhow::Result<()> {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -254,6 +257,8 @@ fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc
                 palette_ctx.request_repaint();
             }));
             app.configure(settings, plan.theme.as_deref());
+            app.drag_out =
+                drag.map(|d| -> crate::app::DragOut { Box::new(move |paths| d.start_drag(paths)) });
             let notify_ctx = ctx.clone();
             let backend = GridBackend::new(shared, move || notify_ctx.request_repaint());
             let mut terminal = Terminal::new(backend)?;
@@ -357,7 +362,7 @@ impl WindowApp {
                     mode,
                 });
             }
-            dnd::DndEvent::DragEnded => {}
+            dnd::DndEvent::DragEnded => self.mouse.left = None,
         }
     }
 
@@ -369,6 +374,11 @@ impl WindowApp {
 }
 
 impl eframe::App for WindowApp {
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Stop the thread while the surface of the window exists.
+        self.dnd = None;
+    }
+
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
         self.palette().bg.to_normalized_gamma_f32()
     }

@@ -25,13 +25,15 @@ pub struct MouseState {
     pub wheel: f32,
     /// The cell of the last right button input while the button is down.
     pub right: Option<(u16, u16)>,
+    /// The cell of the last left button input while the button is down.
+    pub left: Option<(u16, u16)>,
 }
 
 /// Convert the mouse events of one frame to mouse inputs.
 ///
 /// `hover` is the position of the pointer. The wheel inputs use it.
 /// Each wheel step of [`WHEEL_ROWS`] lines gives one input. A move to a
-/// new cell with the right button down gives a drag input.
+/// new cell with the left or the right button down gives a drag input.
 pub fn mouse_inputs(
     events: &[Event],
     origin: Pos2,
@@ -49,11 +51,19 @@ pub fn mouse_inputs(
                 pressed,
                 ..
             } => {
-                let Some((col, row)) = cell_at(*pos, origin, cell) else {
+                let at = cell_at(*pos, origin, cell);
+                if *button == PointerButton::Primary && !*pressed && state.left.take().is_none() {
+                    continue;
+                }
+                let Some((col, row)) = at else {
                     continue;
                 };
                 let kind = match (button, pressed) {
-                    (PointerButton::Primary, true) => MouseKind::Left,
+                    (PointerButton::Primary, true) => {
+                        state.left = Some((col, row));
+                        MouseKind::Left
+                    }
+                    (PointerButton::Primary, false) => MouseKind::LeftUp,
                     (PointerButton::Secondary, true) => {
                         state.right = Some((col, row));
                         MouseKind::Right
@@ -67,18 +77,23 @@ pub fn mouse_inputs(
                 out.push(MouseInput { kind, col, row });
             }
             Event::PointerMoved(pos) => {
-                let Some(last) = state.right else {
+                let Some(at) = cell_at(*pos, origin, cell) else {
                     continue;
                 };
-                if let Some((col, row)) = cell_at(*pos, origin, cell)
-                    && (col, row) != last
-                {
-                    state.right = Some((col, row));
-                    out.push(MouseInput {
-                        kind: MouseKind::RightDrag,
-                        col,
-                        row,
-                    });
+                for (last, kind) in [
+                    (&mut state.left, MouseKind::LeftDrag),
+                    (&mut state.right, MouseKind::RightDrag),
+                ] {
+                    if let Some(l) = last
+                        && *l != at
+                    {
+                        *l = at;
+                        out.push(MouseInput {
+                            kind,
+                            col: at.0,
+                            row: at.1,
+                        });
+                    }
                 }
             }
             Event::MouseWheel { unit, delta, .. } => {
@@ -398,6 +413,41 @@ mod tests {
                 (MouseKind::RightUp, 1)
             ]
         );
+
+        // A drag with the left button. A release outside the grid gives
+        // no input, but it ends the drag.
+        let mut s = MouseState::default();
+        let release = |x, y| Event::PointerButton {
+            pos: Pos2::new(x, y),
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: NONE,
+        };
+        let events = [
+            click(PointerButton::Primary, 5.0, 5.0),
+            Event::PointerMoved(Pos2::new(6.0, 6.0)),
+            Event::PointerMoved(Pos2::new(16.0, 26.0)),
+            release(16.0, 26.0),
+            Event::PointerMoved(Pos2::new(6.0, 46.0)),
+            click(PointerButton::Primary, 5.0, 5.0),
+            release(-50.0, 5.0),
+            Event::PointerMoved(Pos2::new(6.0, 46.0)),
+            release(6.0, 46.0),
+        ];
+        let kinds: Vec<_> = mouse_inputs(&events, origin, cell, None, &mut s)
+            .iter()
+            .map(|m| (m.kind, m.col, m.row))
+            .collect();
+        assert_eq!(
+            kinds,
+            [
+                (MouseKind::Left, 0, 0),
+                (MouseKind::LeftDrag, 1, 1),
+                (MouseKind::LeftUp, 1, 1),
+                (MouseKind::Left, 0, 0),
+            ]
+        );
+        assert_eq!(s.left, None);
     }
 
     #[test]

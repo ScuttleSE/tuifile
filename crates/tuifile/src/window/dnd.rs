@@ -68,9 +68,29 @@ enum Command {
 
 /// The drag and drop thread of the window.
 pub struct Dnd {
-    commands: mpsc::Sender<Command>,
-    wake: OwnedFd,
+    handle: DragHandle,
     thread: Option<JoinHandle<()>>,
+}
+
+/// Sends commands to the drag and drop thread from a different thread.
+#[derive(Clone)]
+pub struct DragHandle {
+    commands: mpsc::Sender<Command>,
+    wake: Arc<OwnedFd>,
+}
+
+impl DragHandle {
+    /// Start a drag of `paths`. The user must push the left button on
+    /// the window. Otherwise the compositor ignores the drag.
+    pub fn start_drag(&self, paths: Vec<PathBuf>) {
+        self.send(Command::StartDrag(paths));
+    }
+
+    fn send(&self, command: Command) {
+        if self.commands.send(command).is_ok() {
+            let _ = rustix::io::write(&*self.wake, &[1]);
+        }
+    }
 }
 
 impl Dnd {
@@ -111,9 +131,9 @@ impl Dnd {
             device,
             surface,
             pointer: None,
-            pointer_in: false,
             press: None,
             offers: HashMap::new(),
+            action: None,
             current: None,
             source: None,
             notify: Arc::new(notify),
@@ -127,28 +147,23 @@ impl Dnd {
             })?;
         tracing::info!("drag and drop is available");
         Ok(Self {
-            commands,
-            wake,
+            handle: DragHandle {
+                commands,
+                wake: Arc::new(wake),
+            },
             thread: Some(thread),
         })
     }
 
-    /// Start a drag of `paths`. The user must push the left button on
-    /// the window. Otherwise the compositor ignores the drag.
-    pub fn start_drag(&self, paths: Vec<PathBuf>) {
-        self.send(Command::StartDrag(paths));
-    }
-
-    fn send(&self, command: Command) {
-        if self.commands.send(command).is_ok() {
-            let _ = rustix::io::write(&self.wake, &[1]);
-        }
+    /// A handle for a different thread.
+    pub fn handle(&self) -> DragHandle {
+        self.handle.clone()
     }
 }
 
 impl Drop for Dnd {
     fn drop(&mut self) {
-        self.send(Command::Stop);
+        self.handle.send(Command::Stop);
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -194,7 +209,11 @@ fn run(
         while let Ok(command) = commands.try_recv() {
             match command {
                 Command::StartDrag(paths) => state.start_drag(&qh, paths),
-                Command::Stop => return Ok(()),
+                Command::Stop => {
+                    state.release();
+                    let _ = conn.flush();
+                    return Ok(());
+                }
             }
         }
     }
@@ -206,13 +225,14 @@ struct State {
     device: WlDataDevice,
     surface: WlSurface,
     pointer: Option<WlPointer>,
-    /// True when the pointer is on the surface of the window.
-    pointer_in: bool,
     /// The serial of the last push of a button on the window, while the
-    /// button is down.
+    /// button is down. The compositor sends the buttons only to the
+    /// client under the pointer. The window is the only surface.
     press: Option<u32>,
     /// The MIME types of each data offer.
     offers: HashMap<ObjectId, Vec<String>>,
+    /// The action of the current offer that the compositor selected.
+    action: Option<DndAction>,
     /// The offer of a drag on the window, and the last position.
     current: Option<(WlDataOffer, f64, f64)>,
     source: Option<WlDataSource>,
@@ -222,12 +242,11 @@ struct State {
 impl State {
     fn start_drag(&mut self, qh: &QueueHandle<Self>, paths: Vec<PathBuf>) {
         let Some(serial) = self.press else {
+            // The window gets the release of the button. It needs no event.
             tracing::debug!("no drag: the button is not down");
-            (self.notify)(DndEvent::DragEnded);
             return;
         };
         if paths.is_empty() {
-            (self.notify)(DndEvent::DragEnded);
             return;
         }
         if let Some(old) = self.source.take() {
@@ -245,6 +264,24 @@ impl State {
         tracing::info!("drag started");
     }
 
+    /// Destroy the Wayland objects of the thread.
+    fn release(&mut self) {
+        if let Some((offer, _, _)) = self.current.take() {
+            offer.destroy();
+        }
+        if let Some(s) = self.source.take() {
+            s.destroy();
+        }
+        if let Some(p) = self.pointer.take()
+            && p.version() >= 3
+        {
+            p.release();
+        }
+        if self.device.version() >= 2 {
+            self.device.release();
+        }
+    }
+
     fn end_drag(&mut self) {
         if let Some(s) = self.source.take() {
             s.destroy();
@@ -259,7 +296,7 @@ impl State {
 
     /// Read the data of a dropped offer on a new thread. A drag from this
     /// window writes the data on this thread. Thus a read here can block.
-    fn receive(&mut self, offer: WlDataOffer, x: f64, y: f64) {
+    fn receive(&mut self, offer: WlDataOffer, x: f64, y: f64, conn: Connection) {
         let notify = Arc::clone(&self.notify);
         self.offers.remove(&offer.id());
         let (read, write) = match rustix::pipe::pipe_with(rustix::pipe::PipeFlags::CLOEXEC) {
@@ -281,6 +318,9 @@ impl State {
                     offer.finish();
                 }
                 offer.destroy();
+                // The thread of the queue can wait in `poll`. Send the
+                // requests now, so that the source knows the result.
+                let _ = conn.flush();
                 match result {
                     Ok(_) => {
                         let paths = parse_uri_list(&text);
@@ -359,22 +399,13 @@ impl Dispatch<WlPointer, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        match event {
-            wl_pointer::Event::Enter { surface, .. } => {
-                state.pointer_in = surface == state.surface;
-            }
-            wl_pointer::Event::Leave { .. } => state.pointer_in = false,
-            wl_pointer::Event::Button {
-                serial,
-                state: WEnum::Value(b),
-                ..
-            } => {
-                state.press = match b {
-                    ButtonState::Pressed if state.pointer_in => Some(serial),
-                    _ => None,
-                };
-            }
-            _ => {}
+        if let wl_pointer::Event::Button {
+            serial,
+            state: WEnum::Value(b),
+            ..
+        } = event
+        {
+            state.press = (b == ButtonState::Pressed).then_some(serial);
         }
     }
 }
@@ -385,7 +416,7 @@ impl Dispatch<WlDataDevice, ()> for State {
         _: &WlDataDevice,
         event: wl_data_device::Event,
         _: &(),
-        _: &Connection,
+        conn: &Connection,
         _: &QueueHandle<Self>,
     ) {
         match event {
@@ -415,6 +446,7 @@ impl Dispatch<WlDataDevice, ()> for State {
                     // before the copy job is complete.
                     offer.set_actions(DndAction::Copy, DndAction::Copy);
                 }
+                state.action = None;
                 if let Some((old, _, _)) = state.current.replace((offer, x, y)) {
                     state.forget_offer(&old);
                 }
@@ -431,8 +463,17 @@ impl Dispatch<WlDataDevice, ()> for State {
                 }
             }
             wl_data_device::Event::Drop => {
-                if let Some((offer, x, y)) = state.current.take() {
-                    state.receive(offer, x, y);
+                let Some((offer, x, y)) = state.current.take() else {
+                    return;
+                };
+                // Version 3 needs the action copy for `finish`. Another
+                // action is a protocol error that closes the connection.
+                let copy = offer.version() < 3 || state.action == Some(DndAction::Copy);
+                if copy {
+                    state.receive(offer, x, y, conn.clone());
+                } else {
+                    tracing::info!("drop ignored: the action is not copy");
+                    state.forget_offer(&offer);
                 }
             }
             wl_data_device::Event::Selection { id: Some(offer) } => {
@@ -456,10 +497,18 @@ impl Dispatch<WlDataOffer, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_data_offer::Event::Offer { mime_type } = event
-            && let Some(types) = state.offers.get_mut(&offer.id())
-        {
-            types.push(mime_type);
+        match event {
+            wl_data_offer::Event::Offer { mime_type } => {
+                if let Some(types) = state.offers.get_mut(&offer.id()) {
+                    types.push(mime_type);
+                }
+            }
+            wl_data_offer::Event::Action {
+                dnd_action: WEnum::Value(a),
+            } if state.current.as_ref().is_some_and(|c| c.0 == *offer) => {
+                state.action = Some(a);
+            }
+            _ => {}
         }
     }
 }
