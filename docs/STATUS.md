@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. All milestones of the plan are complete. |
-| Latest handoff | `docs/handoff/0061-milestone-14-complete.md` |
+| Current milestone | None. Issue 2: UAT 15 is the next step. |
+| Latest handoff | `docs/handoff/0062-issue-2-menu-bar.md` |
 
 ## Milestones
 
@@ -246,3 +246,4 @@ to 2.6.
 | 12 | 12 | Approved |
 | 13 | 13 | Approved |
 | 14 | 14 | Approved |
+| 15 | Issue 2 | Open |
