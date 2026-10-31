@@ -5,8 +5,8 @@ use std::io::{self, Stdout, stdout};
 use crossterm::{
     cursor::{Hide, Show},
     event::{
-        DisableMouseCapture, EnableMouseCapture, KeyboardEnhancementFlags,
-        PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+        KeyboardEnhancementFlags, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute,
     terminal::{
@@ -25,11 +25,18 @@ pub struct TerminalGuard {
 }
 
 impl TerminalGuard {
-    /// Enable raw mode, the alternate screen and the mouse. Hide the cursor.
+    /// Enable raw mode, the alternate screen, the mouse and the bracketed
+    /// paste. Hide the cursor.
     pub fn new() -> io::Result<Self> {
         enable_raw_mode()?;
         let mut out = stdout();
-        execute!(out, EnterAlternateScreen, EnableMouseCapture, Hide)?;
+        execute!(
+            out,
+            EnterAlternateScreen,
+            EnableMouseCapture,
+            EnableBracketedPaste,
+            Hide
+        )?;
         let enhanced = supports_keyboard_enhancement().unwrap_or(false);
         if enhanced {
             execute!(
@@ -57,7 +64,13 @@ fn restore(enhanced: bool) {
     if enhanced {
         let _ = execute!(out, PopKeyboardEnhancementFlags);
     }
-    let _ = execute!(out, DisableMouseCapture, Show, LeaveAlternateScreen);
+    let _ = execute!(
+        out,
+        DisableBracketedPaste,
+        DisableMouseCapture,
+        Show,
+        LeaveAlternateScreen
+    );
     let _ = disable_raw_mode();
 }
 
@@ -71,7 +84,13 @@ pub fn suspend() {
 pub fn resume() -> io::Result<()> {
     enable_raw_mode()?;
     let mut out = stdout();
-    execute!(out, EnterAlternateScreen, EnableMouseCapture, Hide)?;
+    execute!(
+        out,
+        EnterAlternateScreen,
+        EnableMouseCapture,
+        EnableBracketedPaste,
+        Hide
+    )?;
     if supports_keyboard_enhancement().unwrap_or(false) {
         execute!(
             out,

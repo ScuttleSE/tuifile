@@ -341,6 +341,14 @@ impl Input {
             Event::Key(key) => Some(Self::Key(key)),
             Event::Resize(cols, rows) => Some(Self::Resize { cols, rows }),
             Event::Mouse(m) => MouseInput::from_crossterm(m).map(Self::Mouse),
+            // A terminal pastes the paths of files that the user drops on it.
+            Event::Paste(text) => {
+                tuifile_core::clipfiles::parse_dropped_text(&text).map(|paths| Self::Drop {
+                    target: DropTarget::ActivePanel,
+                    paths,
+                    mode: Mode::Copy,
+                })
+            }
             _ => None,
         }
     }
@@ -3723,6 +3731,20 @@ mod tests {
             let ev = rx.recv().await.expect("channel open");
             app.handle_app_event(ev);
         }
+    }
+
+    #[test]
+    fn paste_of_paths_is_a_drop() {
+        let input = Input::from_crossterm(Event::Paste("'/a b' /c".into()));
+        assert_eq!(
+            input,
+            Some(Input::Drop {
+                target: DropTarget::ActivePanel,
+                paths: vec![PathBuf::from("/a b"), PathBuf::from("/c")],
+                mode: Mode::Copy,
+            })
+        );
+        assert_eq!(Input::from_crossterm(Event::Paste("ls -l".into())), None);
     }
 
     #[test]
