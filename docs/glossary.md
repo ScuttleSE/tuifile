@@ -71,6 +71,10 @@ use". The tool `doclint` finds these words.
 | **release** | A version of tuifile that the user can download from Gitea. A release has a tag, release notes and two assets. | |
 | **base tag** | The tag `vMAJOR.MINOR.0`. The commits after it give the patch number of the version. | |
 | **asset** | A file that belongs to a release on Gitea, for example the archive. | "attachment" |
+| **drag** | An operation where the user pushes the left button on entries and moves the pointer. | |
+| **drop** | The end of a drag. The user releases the button on a drop target. | |
+| **drop target** | The directory that gets the files of a drop. | |
+| **bracketed paste** | A terminal mode that marks the start and the end of pasted text. | |
 
 ## Words with a special use
 

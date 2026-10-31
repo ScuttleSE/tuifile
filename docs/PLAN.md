@@ -295,6 +295,65 @@ code as an action, as a key does.
 | Click on a column header | Sort by the column. A second click changes the direction. |
 | Click on the function key bar | Start the action of the key. |
 | Click on a dialog button | Push the button. |
+| Drag with the left button | Drag the entries. See "Drag and drop". |
+
+## Drag and drop
+
+The user can drag entries to a different program, drop files from a
+different program on a panel and drag entries between the panels.
+
+### Drag from a panel
+
+The user pushes the left button on an entry and moves the pointer to a
+different cell. Then the drag starts. The drag contains the marked
+entries when the entry has a mark. Otherwise it contains only the entry.
+The row `..` cannot start a drag. Only a local tab can start a drag.
+
+In window mode, the drag is a Wayland drag. It offers `text/uri-list`
+and `text/plain;charset=utf-8`. It offers only the action copy. Thus a
+different program cannot delete the source files.
+
+In terminal mode, the drag stays in the program. The user releases the
+button on a panel. Then the drop occurs.
+
+### Drop on a panel
+
+The drop target is the directory entry under the pointer. When the
+pointer is not on a directory entry, the drop target is the directory
+of the panel. The row `..` is not a drop target.
+
+| Condition | Result |
+|---|---|
+| No modifier | The copy dialog opens. It shows the drop target. |
+| Shift (window mode only) | The move dialog opens. It shows the drop target. |
+| All files are in the drop target | Nothing occurs. |
+| The tab is an archive or a result tab | An error shows in the status bar. |
+| The tab is on a server | The upload dialog opens. |
+
+The panel becomes the active panel. The dialog starts a job in the job
+queue, as F5 and F6 do. The integrity rules of the copy apply.
+
+A drop from a different program accepts only the action copy. When the
+user selects a move, tuifile moves the files itself. The source
+program does not delete them.
+
+### Wayland
+
+winit 0.30 has no drag and drop on Wayland. The module
+`window::dnd` makes a second event queue on the Wayland connection of
+the window. A thread reads the events. The module binds
+`wl_data_device` and its own `wl_pointer`. The pointer gives the
+serial of the push of the button. A drag needs this serial.
+
+The compositor does not send the release of the button to the window
+after a drag. Thus the module tells the window when the drag stops.
+
+### Terminal mode
+
+A terminal pastes text when the user drops files on it. tuifile enables
+the bracketed paste. A paste of absolute paths or `file://` URIs is
+a drop on the directory of the active panel. Other pastes have no
+effect.
 
 ## Config
 
