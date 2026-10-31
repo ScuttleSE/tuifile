@@ -62,6 +62,8 @@ use". The tool `doclint` finds these words.
 | **hotlist** | The list of directories that the user saved for fast access. | "bookmarks", "favorites" |
 | **remote VFS** | A VFS that gives access to the files on a server through SFTP or FTP. The user can read and write. | |
 | **connection** | The data that tuifile needs to open a remote VFS: the protocol, the user, the host, the port and the start path. | "site", "bookmark" |
+| **menu bar** | The line at the top of the screen. It shows the titles of the menus. A menu opens as a list under its title. | "menubar", "menu line" |
+| **menu choice** | One line in a menu of the menu bar. It has a label and an action. | "item" |
 | **connection menu** | The list of connections that Ctrl+F opens. | "site manager" |
 | **host key** | The public key of an SSH server. tuifile compares it with `~/.ssh/known_hosts`. | |
 | **upload** | A copy to a remote VFS. | |

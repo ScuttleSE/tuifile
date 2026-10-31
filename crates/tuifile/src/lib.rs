@@ -11,6 +11,7 @@ pub mod dialog;
 pub mod external;
 pub mod keymap;
 pub mod menu;
+pub mod menubar;
 pub mod mouse;
 pub mod multi_rename;
 pub mod ops;

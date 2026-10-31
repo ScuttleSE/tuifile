@@ -21,6 +21,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     app::{App, Severity},
     dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
+    menubar::MENUS,
     multi_rename::{self as mr, MultiRename},
     ops::Running,
     panel::{Panel, Row},
@@ -29,9 +30,9 @@ use crate::{
     viewer::{Content, HEX_WIDTH, ViewMode, Viewer, wrap_cells},
 };
 
-/// The number of lines under the panels: the status bar, the command
-/// line and the function key bar.
-const RESERVED_LINES: u16 = 3;
+/// The number of lines outside the panels: the menu bar, the status
+/// bar, the command line and the function key bar.
+const RESERVED_LINES: u16 = 4;
 /// The lines of the border of a panel.
 const BORDER_LINES: u16 = 2;
 /// The column header line at the top of a panel.
@@ -73,6 +74,8 @@ pub fn list_rows(height: u16) -> usize {
 /// The areas of the screen. The drawing code and the mouse code use them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Areas {
+    /// The menu bar.
+    pub menu: Rect,
     /// The two panels, with their borders. The left panel is first.
     pub panels: [Rect; 2],
     /// The column headers of the two panels.
@@ -93,7 +96,8 @@ impl Areas {
         if area.width < MIN_WIDTH || area.height < MIN_HEIGHT {
             return None;
         }
-        let [panels, status, command, keys] = Layout::vertical([
+        let [menu, panels, status, command, keys] = Layout::vertical([
+            Constraint::Length(1),
             Constraint::Min(0),
             Constraint::Length(1),
             Constraint::Length(1),
@@ -112,6 +116,7 @@ impl Areas {
         let (lh, ll) = split(left);
         let (rh, rl) = split(right);
         Some(Self {
+            menu,
             panels: [left, right],
             headers: [lh, rh],
             lists: [ll, rl],
@@ -172,9 +177,11 @@ fn draw_screen(frame: &mut Frame, app: &App) {
     draw_status(frame, areas.status, app);
     draw_command_line(frame, areas.command, app);
     draw_key_bar(frame, areas.keys, &FUNCTION_KEYS, t);
+    draw_menu_bar(frame, areas.menu, app);
     if let Some(m) = &app.multi_rename {
         draw_multi_rename(frame, area, m, t);
     }
+    draw_menu_bar_drop(frame, app);
     if let Some(m) = &app.theme_menu {
         draw_theme_menu(frame, area, m, &app.themes, t);
     }
@@ -198,6 +205,77 @@ fn draw_screen(frame: &mut Frame, app: &App) {
         let d = progress_dialog(r, app.jobs.waiting(), app.progress_selected);
         draw_dialog(frame, area, &d, t);
     }
+}
+
+/// Draw the menu bar: the titles of the menus. The first letter of a
+/// title has the accent color. The open menu has the cursor background.
+fn draw_menu_bar(frame: &mut Frame, rect: Rect, app: &App) {
+    let t = &app.theme;
+    let base = base_style(t);
+    let mut spans = Vec::new();
+    for (i, m) in MENUS.iter().enumerate() {
+        let open = app.menu_bar.is_some_and(|b| b.menu == i);
+        let style = if open { base.bg(t.cursor) } else { base };
+        let (first, rest) = m
+            .title
+            .split_at(m.title.chars().next().map_or(0, char::len_utf8));
+        spans.push(Span::styled(" ", style));
+        spans.push(Span::styled(
+            first.to_string(),
+            style.fg(t.accent).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(format!("{rest} "), style));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(base), rect);
+}
+
+/// Draw the open menu of the menu bar. Each item shows the key of its action.
+fn draw_menu_bar_drop(frame: &mut Frame, app: &App) {
+    let (Some(bar), Some(layout)) = (&app.menu_bar, app.menu_bar_layout()) else {
+        return;
+    };
+    let t = &app.theme;
+    let base = base_style(t);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .style(base);
+    frame.render_widget(Clear, layout.area);
+    frame.render_widget(block, layout.area);
+    let width = usize::from(layout.list.width);
+    let lines: Vec<Line> = bar
+        .current()
+        .items
+        .iter()
+        .enumerate()
+        .skip(layout.offset)
+        .take(usize::from(layout.list.height))
+        .map(|(i, item)| {
+            let key = app.key_label(item.action);
+            let selected = i == bar.item;
+            let row = if selected {
+                base.bg(t.cursor).add_modifier(Modifier::BOLD)
+            } else {
+                base
+            };
+            let key_style = if selected {
+                row.fg(t.muted).remove_modifier(Modifier::BOLD)
+            } else {
+                base.fg(t.muted)
+            };
+            let room = width.saturating_sub(2);
+            let label = truncate(item.label, room.saturating_sub(key.width()));
+            let pad = room.saturating_sub(label.width() + key.width());
+            Line::from(vec![
+                Span::styled(" ", row),
+                Span::styled(label, row),
+                Span::styled(" ".repeat(pad), row),
+                Span::styled(key, key_style),
+                Span::styled(" ", row),
+            ])
+        })
+        .collect();
+    frame.render_widget(Paragraph::new(lines).style(base), layout.list);
 }
 
 /// The width of the label column of the multi-rename dialog.
@@ -2193,7 +2271,7 @@ mod tests {
 
     #[test]
     fn rows_for_height() {
-        assert_eq!(list_rows(24), 18);
+        assert_eq!(list_rows(24), 17);
         assert_eq!(list_rows(2), 1);
     }
 

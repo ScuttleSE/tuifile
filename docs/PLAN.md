@@ -209,12 +209,12 @@ new_tab close_tab next_tab prev_tab swap_panels open_in_other
 back forward history hotlist pack follow view_focused clip_copy
 clip_cut clip_paste copy_paths open_with find multi_rename
 quick_filter compare preview_panel stop_search connect disconnect
-edit_config
+edit_config menu_bar about
 ```
 
 The action `edit_config` opens the config file in the editor. When the
 file does not exist, the program makes it with examples in comments.
-The action has no default key.
+The action has no default key. The menu Configuration shows it.
 
 Example:
 
@@ -283,6 +283,54 @@ The command `cd` changes the directory of the active panel. In
 terminal mode, the command gets the terminal. In window mode, the
 output opens in the terminal viewer after the command stops.
 
+## Menu bar
+
+The menu bar is the first line of the screen. It is always visible
+in the panel screen, in the terminal mode and in the window mode. The
+panels, the status bar, the command line and the function key bar use
+the other lines. The viewer screen has no menu bar.
+
+The bar shows six menus from left to right: File, Mark, Commands,
+Show, Configuration and Help. The first letter of each title has the
+accent color. The open menu has the color of the cursor line.
+
+Each menu choice has a label and an action. A menu is a drop-down list
+under its title. Each choice shows the key of its action at the right
+side. The text comes from the keymap. When the user binds a different
+key in the section `[keys]`, the menu shows the new key. A missing key
+gives an empty text.
+
+| Input | Result |
+|---|---|
+| Esc in the panels | Open the menu File. When a search runs in the active tab, stop the search instead. |
+| Click on a title | Open the menu. |
+| Left, Right | Open the previous or the next menu. The first and the last menu are neighbors. |
+| Up, Down, Home, End | Select a choice. The selection stops at the first and the last choice. |
+| Enter, click on a choice | Close the menu bar. Start the action of the choice. |
+| A letter | Start the first choice with a label that begins with the letter. The case is not important. |
+| Esc, F10, click outside | Close the menu bar. |
+
+F10 quits the program only when the menu bar is closed. A dialog has
+priority over the menu bar. The menu bar has priority over the keys of
+the panels. The action `menu_bar` is the default action of Esc.
+The action `stop_search` stays available for a key in the config.
+
+The menus have these choices:
+
+| Menu | Choices |
+|---|---|
+| File | View, Edit, Open with, Copy, Move, Rename, New directory, Move to trash, Delete, Pack, Multi-rename, Quit |
+| Mark | Mark/unmark, Mark all, Invert marks, Mark by pattern, Unmark by pattern, Copy paths |
+| Commands | Find, Compare directories, Quick filter, Hotlist, History, Connect, Disconnect, Jobs |
+| Show | Hidden files, Sort by name, Sort by extension, Sort by size, Sort by time, Preview panel, Refresh, Swap panels, New tab, Close tab |
+| Configuration | Edit config file, Theme |
+| Help | About tuifile |
+
+The choice "About tuifile" shows the version and the path of the config
+file. The menu Configuration has no choice for the file associations,
+because they have no action. The user opens them from the menu "Open
+with".
+
 ## Mouse
 
 The user can operate the program with the mouse, as in Midnight
@@ -299,6 +347,7 @@ code as an action, as a key does.
 | Wheel | Scroll the list. |
 | Click on a column header | Sort by the column. A second click changes the direction. |
 | Click on the function key bar | Start the action of the key. |
+| Click on a title of the menu bar | Open the menu. See "Menu bar". |
 | Click on a dialog button | Push the button. |
 | Drag with the left button | Drag the entries. See "Drag and drop". |
 

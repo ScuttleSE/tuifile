@@ -47,6 +47,7 @@ use crate::{
         AssocMenu, ConnectMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome,
         OpenKind, OpenMenu, ThemeMenu, open_items,
     },
+    menubar::{self, DropLayout, MenuBar, MenuBarAction},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     multi_rename::{FOCUS_CANCEL, MultiRename, RenameAction},
     ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
@@ -542,6 +543,9 @@ pub struct App {
     /// The config file. The association editor writes to it.
     pub config_path: Option<PathBuf>,
     menu_keys: Keymap,
+    menu_bar_keys: Keymap,
+    /// The open menu bar, if any.
+    pub menu_bar: Option<MenuBar>,
     /// A function that the app calls after each change of the theme.
     /// Window mode uses it to change the background of the window.
     pub theme_listener: Option<ThemeListener>,
@@ -681,6 +685,8 @@ impl App {
             open_pairs: Vec::new(),
             config_path: None,
             menu_keys: Keymap::menu(),
+            menu_bar_keys: Keymap::menu_bar(),
+            menu_bar: None,
             quit: false,
             dirty: true,
             jobs: JobQueue::default(),
@@ -997,6 +1003,15 @@ impl App {
             Action::Open => self.open_cursor(),
             Action::Find => self.open_find(),
             Action::StopSearch => self.stop_active_search(),
+            Action::MenuBar => {
+                if self.active_search_running() {
+                    self.stop_active_search();
+                } else {
+                    self.menu_bar = Some(MenuBar::new());
+                }
+            }
+            Action::MenuBarNav(a) => self.handle_menu_bar_action(a),
+            Action::About => self.open_about(),
             Action::MultiRename => self.open_multi_rename(),
             Action::Compare => self.open_compare(),
             Action::PreviewPanel => {
@@ -1954,6 +1969,16 @@ impl App {
             self.status_message = Some((message.to_string(), Severity::Error));
         }
         self.searches.retain(|s| s.number() != number);
+    }
+
+    /// Whether the active tab shows the results of a search that runs.
+    fn active_search_running(&self) -> bool {
+        self.panels[self.active]
+            .tab()
+            .location()
+            .vfs
+            .search()
+            .is_some_and(|s| s.is_running())
     }
 
     /// Stop the search of the active result tab. The results stay.
@@ -3277,6 +3302,90 @@ impl App {
         }
     }
 
+    /// The text of the key that runs an action in the panels. It is empty
+    /// when no key runs the action.
+    pub fn key_label(&self, action: Action) -> String {
+        self.keymap.key_label(action)
+    }
+
+    /// The area of the open menu of the menu bar.
+    pub fn menu_bar_layout(&self) -> Option<DropLayout> {
+        let bar = self.menu_bar.as_ref()?;
+        let keys = bar
+            .current()
+            .items
+            .iter()
+            .map(|i| self.key_label(i.action).chars().count())
+            .max()
+            .unwrap_or(0);
+        Some(DropLayout::new(self.screen, bar, keys))
+    }
+
+    /// Do an action in the menu bar. An item closes the bar and then
+    /// runs its action.
+    fn handle_menu_bar_action(&mut self, action: MenuBarAction) {
+        if let MenuBarAction::Open(i) = action {
+            self.menu_bar.get_or_insert_with(MenuBar::new).open(i);
+            return;
+        }
+        let Some(bar) = &mut self.menu_bar else {
+            return;
+        };
+        let mut run = false;
+        match action {
+            MenuBarAction::Left => bar.left(),
+            MenuBarAction::Right => bar.right(),
+            MenuBarAction::Up => bar.up(),
+            MenuBarAction::Down => bar.down(),
+            MenuBarAction::Home => bar.home(),
+            MenuBarAction::End => bar.end(),
+            MenuBarAction::Confirm => run = true,
+            MenuBarAction::Close => self.menu_bar = None,
+            MenuBarAction::Click(i) => {
+                bar.item = i;
+                run = true;
+            }
+            MenuBarAction::Letter(c) => {
+                if let Some(i) = bar.item_for_letter(c) {
+                    bar.item = i;
+                    run = true;
+                }
+            }
+            MenuBarAction::Open(_) => {}
+        }
+        if run {
+            self.run_menu_bar_item();
+        }
+    }
+
+    /// Close the menu bar. Run the action of the selected item.
+    fn run_menu_bar_item(&mut self) {
+        let Some(bar) = self.menu_bar.take() else {
+            return;
+        };
+        if let Some(action) = bar.action() {
+            self.handle_action(action);
+        }
+    }
+
+    /// Show the version of the program and the path of the config file.
+    fn open_about(&mut self) {
+        let config = self
+            .config_path
+            .as_ref()
+            .map_or_else(|| "none".to_string(), |p| p.display().to_string());
+        self.open_dialog(Dialog::confirm(
+            "About tuifile",
+            vec![
+                format!("tuifile {}", env!("CARGO_PKG_VERSION")),
+                format!("Config file: {config}"),
+            ],
+            &OK_BUTTON,
+            Tone::Normal,
+            Purpose::Notice,
+        ));
+    }
+
     /// Change the state for an input of the frontend.
     pub fn handle_input(&mut self, input: Input) {
         match input {
@@ -3286,6 +3395,10 @@ impl App {
                         self.status_message = None;
                         self.handle_dialog_action(a);
                         self.dirty = true;
+                    }
+                } else if self.menu_bar.is_some() {
+                    if let Some(action) = self.menu_bar_keys.menu_bar_action(&key) {
+                        self.handle_action(action);
                     }
                 } else if self.theme_menu.is_some()
                     || self.dir_menu.is_some()
@@ -3573,6 +3686,26 @@ impl App {
             }
             return;
         }
+        if self.menu_bar.is_some() {
+            if m.kind == MouseKind::Left {
+                let bar_row = ui::Areas::new(self.screen).map_or(0, |a| a.menu.y);
+                let title = (m.row == bar_row)
+                    .then(|| menubar::title_at(m.col))
+                    .flatten();
+                let item = self.menu_bar_layout().and_then(|l| {
+                    let len = self.menu_bar.map_or(0, |b| b.current().items.len());
+                    l.item_at(m.col, m.row, len)
+                });
+                if let Some(i) = title {
+                    self.handle_action(Action::MenuBarNav(MenuBarAction::Open(i)));
+                } else if let Some(i) = item {
+                    self.handle_action(Action::MenuBarNav(MenuBarAction::Click(i)));
+                } else {
+                    self.menu_bar = None;
+                }
+            }
+            return;
+        }
         let wide = |list: &ThemeMenu| {
             (
                 MenuLayout::with_width(self.screen, list, crate::menu::DIR_MENU_WIDTH),
@@ -3636,6 +3769,12 @@ impl App {
         let Some(areas) = ui::Areas::new(self.screen) else {
             return;
         };
+        if m.kind == MouseKind::Left && m.row == areas.menu.y {
+            if let Some(i) = menubar::title_at(m.col) {
+                self.handle_action(Action::MenuBarNav(MenuBarAction::Open(i)));
+            }
+            return;
+        }
         if self.preview.on && areas.panels[1 - self.active].contains((m.col, m.row).into()) {
             match m.kind {
                 MouseKind::WheelUp => self.handle_action(Action::PreviewScroll(-mouse::WHEEL_ROWS)),
@@ -4162,36 +4301,36 @@ mod tests {
         settle(&mut app, &mut rx).await;
         let at = |kind, col, row| MouseInput { kind, col, row };
         let t = Instant::now();
-        // Rows: line 2 is "..", line 3 is "sub", line 4 is "z.txt".
-        app.handle_mouse(at(MouseKind::Left, 60, 4), t);
+        // Rows: line 3 is "..", line 4 is "sub", line 5 is "z.txt".
+        app.handle_mouse(at(MouseKind::Left, 60, 5), t);
         assert_eq!(app.active, 1);
         assert_eq!(app.panels[1].tab().cursor(), 2);
-        app.handle_mouse(at(MouseKind::Right, 3, 4), t);
+        app.handle_mouse(at(MouseKind::Right, 3, 5), t);
         assert_eq!(app.active, 0);
         assert!(app.panels[0].tab().is_marked(2));
         assert_eq!(app.panels[0].tab().cursor(), 0);
         // A drag with the right button gives the mark of the first row to
         // each row that it passes. Here it removes the mark.
-        app.handle_mouse(at(MouseKind::Right, 3, 3), t);
+        app.handle_mouse(at(MouseKind::Right, 3, 4), t);
         assert!(app.panels[0].tab().is_marked(1));
-        app.handle_mouse(at(MouseKind::Right, 3, 3), t);
-        app.handle_mouse(at(MouseKind::RightDrag, 3, 4), t);
+        app.handle_mouse(at(MouseKind::Right, 3, 4), t);
+        app.handle_mouse(at(MouseKind::RightDrag, 3, 5), t);
         assert!(!app.panels[0].tab().is_marked(1));
         assert!(!app.panels[0].tab().is_marked(2));
-        app.handle_mouse(at(MouseKind::RightUp, 3, 4), t);
-        app.handle_mouse(at(MouseKind::RightDrag, 3, 3), t);
-        assert!(!app.panels[0].tab().is_marked(1));
-        app.handle_mouse(at(MouseKind::Right, 3, 3), t);
+        app.handle_mouse(at(MouseKind::RightUp, 3, 5), t);
         app.handle_mouse(at(MouseKind::RightDrag, 3, 4), t);
+        assert!(!app.panels[0].tab().is_marked(1));
+        app.handle_mouse(at(MouseKind::Right, 3, 4), t);
+        app.handle_mouse(at(MouseKind::RightDrag, 3, 5), t);
         assert!(app.panels[0].tab().is_marked(1) && app.panels[0].tab().is_marked(2));
         app.panels[0].tab_mut().mark_all(false);
-        app.handle_mouse(at(MouseKind::Left, 3, 3), t);
-        app.handle_mouse(at(MouseKind::Left, 3, 3), t + Duration::from_millis(100));
+        app.handle_mouse(at(MouseKind::Left, 3, 4), t);
+        app.handle_mouse(at(MouseKind::Left, 3, 4), t + Duration::from_millis(100));
         settle(&mut app, &mut rx).await;
         assert!(app.panels[0].tab().location().path.ends_with("sub"));
         // An open dialog takes the mouse away from the panels.
         app.handle_action(Action::MakeDir);
-        app.handle_mouse(at(MouseKind::Left, 60, 2), t);
+        app.handle_mouse(at(MouseKind::Left, 60, 3), t);
         assert_eq!(app.active, 0);
         // A click on "Cancel" closes the dialog.
         let layout = ui::DialogLayout::new(app.screen, &app.dialogs[0]);
@@ -4203,7 +4342,7 @@ mod tests {
         assert!(matches!(app.dialogs[0].purpose, Purpose::MakeDir { .. }));
         // A click on the header sorts. A second click changes the direction.
         app.dialogs.clear();
-        app.handle_mouse(at(MouseKind::Left, 3, 1), t);
+        app.handle_mouse(at(MouseKind::Left, 3, 2), t);
         assert!(app.panels[0].tab().order().descending);
     }
 
@@ -4920,18 +5059,18 @@ mod tests {
         term.draw(|f| ui::draw(f, &app)).expect("draw");
         let status = line(&term, 21);
         assert!(status.ends_with("1 dirs, 1 files, 5 B"), "{status:?}");
-        let header = line(&term, 1);
+        let header = line(&term, 2);
         assert!(header.contains("Name↑"), "{header:?}");
         assert!(header.contains("Ext"), "{header:?}");
         assert!(header.contains("Size"), "{header:?}");
         assert!(header.contains("Date"), "{header:?}");
         app.handle_action(Action::SortBySize);
         term.draw(|f| ui::draw(f, &app)).expect("draw");
-        let header: String = line(&term, 1).chars().take(60).collect();
+        let header: String = line(&term, 2).chars().take(60).collect();
         assert!(header.contains("Size↑"), "{header:?}");
         assert!(!header.contains("Name↑"), "{header:?}");
         // The first row follows the header.
-        assert!(line(&term, 2).contains(".."));
+        assert!(line(&term, 3).contains(".."));
     }
 
     #[tokio::test]
@@ -5877,5 +6016,116 @@ mod tests {
         wait_preview(&mut app, &mut rx).await;
         let text = screen_text(&app);
         assert!(text.contains("second") && !text.contains("first"), "{text}");
+    }
+
+    #[test]
+    fn esc_opens_the_menu_bar_and_esc_closes_it() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let (mut app, _rx) = App::new("/tmp".into());
+        let k = |c| Input::Key(KeyEvent::new(c, KeyModifiers::NONE));
+        app.handle_input(k(KeyCode::Esc));
+        assert_eq!(app.menu_bar, Some(MenuBar::new()));
+        app.handle_input(k(KeyCode::Right));
+        assert_eq!(app.menu_bar.map(|b| b.menu), Some(1));
+        app.handle_input(k(KeyCode::Left));
+        app.handle_input(k(KeyCode::Left));
+        assert_eq!(app.menu_bar.map(|b| b.menu), Some(5));
+        app.handle_input(k(KeyCode::Down));
+        app.handle_input(k(KeyCode::Esc));
+        assert!(app.menu_bar.is_none());
+    }
+
+    #[test]
+    fn f10_closes_the_menu_bar_and_quits_when_closed() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let (mut app, _rx) = App::new("/tmp".into());
+        let k = |c| Input::Key(KeyEvent::new(c, KeyModifiers::NONE));
+        app.handle_input(k(KeyCode::Esc));
+        app.handle_input(k(KeyCode::F(10)));
+        assert!(app.menu_bar.is_none());
+        assert!(app.dialogs.is_empty() && !app.quit);
+        app.handle_input(k(KeyCode::F(10)));
+        assert!(app.quit || !app.dialogs.is_empty());
+    }
+
+    #[test]
+    fn enter_runs_the_item_after_closing_the_bar() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let (mut app, _rx) = App::new("/tmp".into());
+        let k = |c| Input::Key(KeyEvent::new(c, KeyModifiers::NONE));
+        let before = app.show_hidden;
+        app.handle_input(k(KeyCode::Esc));
+        for _ in 0..3 {
+            app.handle_input(k(KeyCode::Right));
+        }
+        app.handle_input(k(KeyCode::Enter));
+        assert!(app.menu_bar.is_none());
+        assert_eq!(app.show_hidden, !before);
+    }
+
+    #[test]
+    fn a_letter_runs_the_first_matching_item() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let (mut app, _rx) = App::new("/tmp".into());
+        let k = |c| Input::Key(KeyEvent::new(c, KeyModifiers::NONE));
+        app.handle_input(k(KeyCode::Esc));
+        app.handle_input(k(KeyCode::Char('z')));
+        assert!(app.menu_bar.is_some());
+        app.handle_input(k(KeyCode::Left));
+        app.handle_input(k(KeyCode::Char('A')));
+        assert!(app.menu_bar.is_none());
+        assert_eq!(app.dialogs.len(), 1);
+        assert_eq!(app.dialogs[0].title, "About tuifile");
+    }
+
+    #[test]
+    fn the_menu_bar_shows_the_bound_keys() {
+        use crossterm::event::KeyCode;
+        let (mut app, _rx) = App::new("/tmp".into());
+        let mut config = tuifile_core::config::Config::default();
+        config.keys.insert("ctrl+g".into(), "toggle_hidden".into());
+        let mut keymap = Keymap::double_commander();
+        keymap.unbind(keymap::parse_chord("ctrl+h").expect("key"));
+        assert!(keymap.apply(&config.keys).is_empty());
+        app.keymap = keymap;
+        app.set_screen_size(100, 30);
+        app.handle_input(key(KeyCode::Esc));
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        assert!(
+            line(&term, 0).starts_with(" File  Mark  Commands"),
+            "{}",
+            line(&term, 0)
+        );
+        assert!(line(&term, 2).contains("View") && line(&term, 2).contains("F3"));
+        app.handle_input(key(KeyCode::Right));
+        app.handle_input(key(KeyCode::Right));
+        app.handle_input(key(KeyCode::Right));
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        assert!(line(&term, 2).contains("Hidden files") && line(&term, 2).contains("Ctrl+G"));
+    }
+
+    #[test]
+    fn the_mouse_opens_the_menu_bar_and_clicks_items() {
+        use crate::mouse::{MouseInput, MouseKind};
+        let (mut app, _rx) = App::new("/tmp".into());
+        app.set_screen_size(100, 30);
+        let at = |col, row| MouseInput {
+            kind: MouseKind::Left,
+            col,
+            row,
+        };
+        let t = std::time::Instant::now();
+        // The title "Show" starts at column 22: " File  Mark  Commands ".
+        app.handle_mouse(at(23, 0), t);
+        assert_eq!(app.menu_bar.map(|b| b.menu), Some(3));
+        let before = app.show_hidden;
+        app.handle_mouse(at(24, 2), t);
+        assert!(app.menu_bar.is_none());
+        assert_eq!(app.show_hidden, !before);
+        app.handle_mouse(at(2, 0), t);
+        assert!(app.menu_bar.is_some());
+        app.handle_mouse(at(90, 20), t);
+        assert!(app.menu_bar.is_none());
     }
 }

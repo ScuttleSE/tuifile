@@ -3,8 +3,8 @@
 use tuifile_core::SortKey;
 
 use crate::{
-    dialog::DialogAction, menu::MenuAction, multi_rename::RenameAction, panel::PanelId,
-    viewer::ViewerAction,
+    dialog::DialogAction, menu::MenuAction, menubar::MenuBarAction, multi_rename::RenameAction,
+    panel::PanelId, viewer::ViewerAction,
 };
 
 /// An action of the quick filter line.
@@ -220,10 +220,17 @@ pub enum Action {
     /// Edit the config file with the editor. Make the file when it does
     /// not exist.
     EditConfig,
+    /// Stop the search of the active result tab. When no search runs,
+    /// open the menu bar.
+    MenuBar,
+    /// An action in the open menu bar.
+    MenuBarNav(MenuBarAction),
+    /// Show the version of the program.
+    About,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 58] = [
+const NAMED: [(&str, Action); 60] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -282,6 +289,8 @@ const NAMED: [(&str, Action); 58] = [
     ("compare", Action::Compare),
     ("preview_panel", Action::PreviewPanel),
     ("edit_config", Action::EditConfig),
+    ("menu_bar", Action::MenuBar),
+    ("about", Action::About),
 ];
 
 impl Action {
@@ -313,6 +322,7 @@ mod tests {
         assert_eq!(Action::from_name("Copy"), None);
         assert_eq!(Action::from_name("find"), Some(Action::Find));
         assert_eq!(Action::from_name("stop_search"), Some(Action::StopSearch));
+        assert_eq!(Action::from_name("menu_bar"), Some(Action::MenuBar));
         assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
         assert_eq!(Action::from_name("multi_rename"), Some(Action::MultiRename));
         assert_eq!(Action::from_name("compare"), Some(Action::Compare));

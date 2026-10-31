@@ -8,6 +8,7 @@ use crate::{
     action::{Action, FilterAction},
     dialog::DialogAction,
     menu::MenuAction,
+    menubar::MenuBarAction,
     multi_rename::RenameAction,
     viewer::ViewerAction,
 };
@@ -116,6 +117,43 @@ pub fn parse_chord(text: &str) -> Result<KeyChord, String> {
     Ok(KeyChord::new(code, modifiers))
 }
 
+/// The name of a chord in the form that the config uses, for example
+/// `Ctrl+H` or `F5`.
+pub fn format_chord(chord: KeyChord) -> String {
+    let mut out = String::new();
+    for (flag, name) in [
+        (KeyModifiers::CONTROL, "Ctrl+"),
+        (KeyModifiers::ALT, "Alt+"),
+        (KeyModifiers::SHIFT, "Shift+"),
+    ] {
+        if chord.modifiers.contains(flag) {
+            out.push_str(name);
+        }
+    }
+    let key = match chord.code {
+        KeyCode::F(n) => format!("F{n}"),
+        KeyCode::Char(' ') => "Space".to_string(),
+        KeyCode::Char(c) => c.to_uppercase().collect(),
+        KeyCode::Up => "Up".into(),
+        KeyCode::Down => "Down".into(),
+        KeyCode::Left => "Left".into(),
+        KeyCode::Right => "Right".into(),
+        KeyCode::PageUp => "PageUp".into(),
+        KeyCode::PageDown => "PageDown".into(),
+        KeyCode::Home => "Home".into(),
+        KeyCode::End => "End".into(),
+        KeyCode::Enter => "Enter".into(),
+        KeyCode::Esc => "Esc".into(),
+        KeyCode::Tab => "Tab".into(),
+        KeyCode::Backspace => "Backspace".into(),
+        KeyCode::Insert => "Insert".into(),
+        KeyCode::Delete => "Delete".into(),
+        other => format!("{other:?}"),
+    };
+    out.push_str(&key);
+    out
+}
+
 /// The character of a text key: a key press of a character without
 /// Control and Alt. Other keys give `None`.
 pub fn text_char(event: &KeyEvent) -> Option<char> {
@@ -203,7 +241,7 @@ impl Keymap {
             (KeyCode::Char('v'), ctrl, Action::ClipPaste),
             (KeyCode::Char('c'), KeyModifiers::ALT, Action::CopyPaths),
             (KeyCode::F(7), KeyModifiers::ALT, Action::Find),
-            (KeyCode::Esc, KeyModifiers::NONE, Action::StopSearch),
+            (KeyCode::Esc, KeyModifiers::NONE, Action::MenuBar),
             (KeyCode::Char('s'), ctrl, Action::QuickFilter),
             (KeyCode::Char('m'), ctrl, Action::MultiRename),
             (KeyCode::F(2), shift, Action::Compare),
@@ -350,6 +388,38 @@ impl Keymap {
         k
     }
 
+    /// Make the keymap of the open menu bar.
+    ///
+    /// [`Keymap::menu_bar_action`] adds the letter keys.
+    pub fn menu_bar() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Left, MenuBarAction::Left),
+            (KeyCode::Right, MenuBarAction::Right),
+            (KeyCode::Up, MenuBarAction::Up),
+            (KeyCode::Down, MenuBarAction::Down),
+            (KeyCode::Home, MenuBarAction::Home),
+            (KeyCode::End, MenuBarAction::End),
+            (KeyCode::Enter, MenuBarAction::Confirm),
+            (KeyCode::Esc, MenuBarAction::Close),
+            (KeyCode::F(10), MenuBarAction::Close),
+        ];
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::MenuBarNav(action));
+        }
+        k
+    }
+
+    /// Find the action of a key in the open menu bar. A text key selects
+    /// the item with this first letter.
+    pub fn menu_bar_action(&self, event: &KeyEvent) -> Option<Action> {
+        if let Some(a) = self.action(event) {
+            return Some(a);
+        }
+        text_char(event).map(|c| Action::MenuBarNav(MenuBarAction::Letter(c)))
+    }
+
     /// Make the keymap of the dialogs.
     ///
     /// [`Keymap::dialog_action`] adds the text keys.
@@ -443,6 +513,27 @@ impl Keymap {
         errors
     }
 
+    /// The text of the first key that runs an action, for example `F5`,
+    /// `Alt+T` or `Ctrl+H`. The text is empty when no key runs it.
+    ///
+    /// A key without a modifier comes first. A function key comes before
+    /// other keys. The order of the names decides after that.
+    pub fn key_label(&self, action: Action) -> String {
+        self.map
+            .iter()
+            .filter(|(_, a)| **a == action)
+            .map(|(c, _)| {
+                let rank = (
+                    c.modifiers.bits().count_ones(),
+                    !matches!(c.code, KeyCode::F(_)),
+                );
+                (rank, format_chord(*c))
+            })
+            .min()
+            .map(|(_, text)| text)
+            .unwrap_or_default()
+    }
+
     /// Find the action for a key event. Release events give `None`.
     pub fn action(&self, event: &KeyEvent) -> Option<Action> {
         if event.kind == KeyEventKind::Release {
@@ -458,6 +549,41 @@ mod tests {
 
     fn key(code: KeyCode, m: KeyModifiers) -> KeyEvent {
         KeyEvent::new(code, m)
+    }
+
+    #[test]
+    fn key_labels() {
+        let mut k = Keymap::double_commander();
+        assert_eq!(k.key_label(Action::Copy), "F5");
+        assert_eq!(k.key_label(Action::Trash), "F8");
+        assert_eq!(k.key_label(Action::ThemeMenu), "Alt+T");
+        assert_eq!(k.key_label(Action::ToggleHidden), "Ctrl+H");
+        assert_eq!(k.key_label(Action::Quit), "F10");
+        assert_eq!(k.key_label(Action::About), "");
+        assert_eq!(k.key_label(Action::MenuBar), "Esc");
+        k.bind(
+            KeyChord::new(KeyCode::F(9), KeyModifiers::CONTROL | KeyModifiers::SHIFT),
+            Action::EditConfig,
+        );
+        assert_eq!(k.key_label(Action::EditConfig), "Ctrl+Shift+F9");
+    }
+
+    #[test]
+    fn menu_bar_keys() {
+        let k = Keymap::menu_bar();
+        let none = KeyModifiers::NONE;
+        assert_eq!(
+            k.menu_bar_action(&key(KeyCode::Esc, none)),
+            Some(Action::MenuBarNav(MenuBarAction::Close))
+        );
+        assert_eq!(
+            k.menu_bar_action(&key(KeyCode::Char('Q'), KeyModifiers::SHIFT)),
+            Some(Action::MenuBarNav(MenuBarAction::Letter('Q')))
+        );
+        assert_eq!(
+            k.menu_bar_action(&key(KeyCode::Char('x'), KeyModifiers::CONTROL)),
+            None
+        );
     }
 
     #[test]
@@ -549,7 +675,7 @@ mod tests {
         );
         assert_eq!(
             k.action(&key(KeyCode::Esc, KeyModifiers::NONE)),
-            Some(Action::StopSearch)
+            Some(Action::MenuBar)
         );
         let none = KeyModifiers::NONE;
         let q = Keymap::quick_filter();

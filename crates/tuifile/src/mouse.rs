@@ -218,18 +218,18 @@ mod tests {
         let areas = Areas::new(Rect::new(0, 0, 100, 30)).unwrap();
         let (left, right) = (tab(5), tab(50));
         let tabs = [&left, &right];
-        // Line 2 is the first row of the list: the row "..".
-        let a = action(&areas, tabs, at(MouseKind::Left, 3, 2), false);
+        // Line 3 is the first row of the list: the row "..".
+        let a = action(&areas, tabs, at(MouseKind::Left, 3, 3), false);
         assert_eq!(a, Some(Action::ClickRow { panel: 0, row: 0 }));
-        let a = action(&areas, tabs, at(MouseKind::Left, 60, 4), true);
+        let a = action(&areas, tabs, at(MouseKind::Left, 60, 5), true);
         assert_eq!(a, Some(Action::OpenRow { panel: 1, row: 2 }));
-        let a = action(&areas, tabs, at(MouseKind::Right, 60, 5), false);
+        let a = action(&areas, tabs, at(MouseKind::Right, 60, 6), false);
         assert_eq!(a, Some(Action::MarkRow { panel: 1, row: 3 }));
         // Below the last row of the left panel: only activate the panel.
         let a = action(&areas, tabs, at(MouseKind::Left, 3, 20), false);
         assert_eq!(a, Some(Action::ActivatePanel(0)));
         // The header sorts. The space between two columns only activates the panel.
-        let a = action(&areas, tabs, at(MouseKind::Left, 3, 1), false);
+        let a = action(&areas, tabs, at(MouseKind::Left, 3, 2), false);
         assert_eq!(
             a,
             Some(Action::SortColumn {
@@ -237,7 +237,7 @@ mod tests {
                 key: tuifile_core::SortKey::Name
             })
         );
-        let a = action(&areas, tabs, at(MouseKind::Left, 98, 1), false);
+        let a = action(&areas, tabs, at(MouseKind::Left, 98, 2), false);
         assert_eq!(
             a,
             Some(Action::SortColumn {
