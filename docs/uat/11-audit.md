@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 11: known bugs and CVEs |
 | Commit | `2ca099a` |
-| Result | Open |
+| Result | Changes necessary |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -40,9 +40,9 @@ Do each test. Write OK or a note in the column "Result".
 | 12 | Open `case`. Push Shift+F6 on `readme.txt`. Write `README.txt`. Push Enter. | The name changes to `README.txt`. The text stays. No temporary file shows. (A14) | |
 | 13 | Make a directory `d` with F7. Push F5 on `d`. Write the target `d/sub`. | The program shows an error: a directory into itself. (A8) | |
 | 14 | Push Shift+F6 on a file. Write the name of a different file in the same directory. Push Enter. | The program asks or shows an error. It does not replace the other file without a question. (A14) | |
-| 15 | Stop tuifile. Run `env -u XDG_RUNTIME_DIR target/release/tuifile /tmp/tuifile-uat`. Push F3 on a text file. Then run `ls -ld ${TMPDIR:-/tmp}/tuifile-$(id -u)`. | The viewer opens. The directory has the mode `drwx------`. (A4) | |
-| 16 | Run `ls -l ~/.local/state/tuifile` and `ls -ld ~/.local/state/tuifile`. Use the directory of the state file and the log file on your system. | The files have the mode `-rw-------`. The directory has the mode `drwx------`. (A21) | |
-| 17 | Stop tuifile. Run `env -u WAYLAND_DISPLAY target/release/tuifile /tmp/tuifile-uat`. Push F3 on a text file. Then push Ctrl+C on a file. | The status bar tells that the viewer did not start. It tells that the clipboard is not available. The program does not stop. (A20) | |
+| 15 | Stop tuifile. Run `WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY env -u XDG_RUNTIME_DIR target/release/tuifile /tmp/tuifile-uat`. Push F3 on a text file. Then run `ls -ld ${TMPDIR:-/tmp}/tuifile-$(id -u)`. Then run `env -u XDG_RUNTIME_DIR target/release/tuifile /tmp/tuifile-uat`. | The first command opens the window and the viewer. The directory has the mode `drwx------`. The last command runs tuifile in the terminal. It does not show a winit error. (A4) | First run: winit error. Change 2. |
+| 16 | Run `ls -l ~/.local/state/tuifile` and `ls -ld ~/.local/state/tuifile`. Use the directory of the state file and the log file on your system. | The files have the mode `-rw-------`. The directory has the mode `drwx------`. (A21) | First run: directory `drwxr-xr-x`. Change 1. |
+| 17 | Stop tuifile. Run `env -u WAYLAND_DISPLAY -u DISPLAY target/release/tuifile /tmp/tuifile-uat`. Push F3 on a text file. Then push Ctrl+C on a file. | The status bar tells that the viewer did not start. It tells that the clipboard is not available. The program does not stop. (A20) | First run: the viewer opened through XWayland. The test did not remove `DISPLAY`. Change 3. |
 | 18 | Run `cargo xtask demo-server /tmp/tuifile-uat`. Push Ctrl+F and connect to the SFTP server. Then change the host key of the server in `known_hosts` and connect again. | The first connection asks for the host key. The second connection shows an error about a changed key. It does not give an "Accept" button. (A16) | |
 | 19 | Open the same SFTP server in both panels. Push F6 on a file and move it to the same directory in the other panel. | The program shows an error: the same file. The file stays on the server. (A18) | |
 | 20 | Stop tuifile with an open SFTP connection. | The program stops in less than 1 second. (A18) | |
@@ -61,8 +61,14 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-<The user writes other notes here.>
+The user wrote OK for all other tests and for the look and feel.
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+| No. | Problem | Change | Commit | State |
+|---|---|---|---|---|
+| 1 | Test 16: the old state directory had the mode 0755. | The program sets mode 0700 on an old state directory and mode 0600 on an old log file. | `b06b534` | Done |
+| 2 | Test 15: without `XDG_RUNTIME_DIR`, the start stopped with a winit error. | The automatic mode finds the Wayland socket. Without the socket, tuifile runs in the terminal. Test 15 gives an absolute `WAYLAND_DISPLAY`. | `f6b3105` | Done |
+| 3 | Test 17: the viewer opened through XWayland. | Test 17 also removes `DISPLAY`. The behavior is correct. | This commit | Done |
+
+Do the tests 15, 16 and 17 again.
