@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 13 |
-| Latest handoff | `docs/handoff/0056-milestone-13-start.md` |
+| Latest handoff | `docs/handoff/0057-dnd-spike.md` |
 
 ## Milestones
 
@@ -40,7 +40,7 @@ Wayland data device on the connection of winit.
 | Step | Content | State |
 |---|---|---|
 | 13.0 | Docs: window mode is the default. Record milestone 13. | Complete |
-| 13.1 | Spike: bind `wl_data_device` on the connection of winit in Sway. Log the drop events. Start one test drag. Record the result. | Open |
+| 13.1 | Spike: bind `wl_data_device` on the connection of winit in Sway. Log the drop events. Start one test drag. Record the result. | Complete |
 | 13.2 | `docs/PLAN.md`: the section "Drag and drop", the actions and the glossary terms. | Open |
 | 13.3 | `tuifile`: drop on a panel. The target from the pointer, the modifiers, the job queue. Tests. | Open |
 | 13.4 | `tuifile`: drag from a panel to a different program with `text/uri-list`. Copy only. Review by Opus. | Open |
