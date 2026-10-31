@@ -22,11 +22,14 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 unicode-width = "0.2"
 serde = { version = "1.0.229", features = ["derive"] }
 toml = "1.1.8"
-rustix = { version = "1", features = ["fs", "process"] }
+rustix = { version = "1", features = ["fs", "process", "pipe", "event"] }
 notify = { version = "8", default-features = false }
 globset = { version = "0.4", default-features = false }
 tempfile.workspace = true
 wl-clipboard-rs = "0.9"
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+raw-window-handle = "0.6"
 
 [lints]
 workspace = true

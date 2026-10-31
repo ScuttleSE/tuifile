@@ -5,6 +5,7 @@
 //! application. The application sends snapshots of the screen back. See
 //! [`grid`] for the snapshots.
 
+pub mod dnd;
 pub mod fonts;
 pub mod grid;
 pub mod keys;
@@ -138,6 +139,41 @@ struct WindowApp {
     launch: Option<Launch>,
     done: Arc<AtomicBool>,
     thread: Arc<Mutex<Option<JoinHandle<()>>>>,
+    /// Drag and drop. `None` when the Wayland data device is not available.
+    dnd: Option<dnd::Dnd>,
+    dnd_events: Arc<Mutex<Vec<dnd::DndEvent>>>,
+}
+
+/// Start drag and drop for the window of `cc`. Errors go to the log.
+fn start_dnd(
+    cc: &eframe::CreationContext<'_>,
+    events: &Arc<Mutex<Vec<dnd::DndEvent>>>,
+) -> Option<dnd::Dnd> {
+    use raw_window_handle::{HasDisplayHandle, HasWindowHandle, RawDisplayHandle, RawWindowHandle};
+    let display = match cc.display_handle().map(|h| h.as_raw()) {
+        Ok(RawDisplayHandle::Wayland(h)) => h.display,
+        _ => return None,
+    };
+    let surface = match cc.window_handle().map(|h| h.as_raw()) {
+        Ok(RawWindowHandle::Wayland(h)) => h.surface,
+        _ => return None,
+    };
+    let events = Arc::clone(events);
+    let ctx = cc.egui_ctx.clone();
+    let notify = move |e| {
+        events
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(e);
+        ctx.request_repaint();
+    };
+    match dnd::Dnd::start(display, surface, notify) {
+        Ok(d) => Some(d),
+        Err(e) => {
+            tracing::warn!("drag and drop is not available: {e:#}");
+            None
+        }
+    }
 }
 
 /// Show the TUI in a window. The function returns when the window closes.
@@ -167,6 +203,8 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
             let t = Instant::now();
             cc.egui_ctx.set_fonts(fonts::definitions());
             tracing::info!("fonts loaded in {} ms", t.elapsed().as_millis());
+            let dnd_events = Arc::new(Mutex::new(Vec::new()));
+            let dnd = start_dnd(cc, &dnd_events);
             Ok(Box::new(WindowApp {
                 font: FontId::monospace(font_size),
                 id: Id::unique("tuifile-grid"),
@@ -182,6 +220,8 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
                 }),
                 done: Arc::new(AtomicBool::new(false)),
                 thread: thread_slot,
+                dnd,
+                dnd_events,
             }))
         }),
     );
@@ -339,6 +379,15 @@ impl eframe::App for WindowApp {
         for m in keys::mouse_inputs(&events, rect.min, cell, hover, &mut self.mouse) {
             let _ = self.input.send(Input::Mouse(m));
         }
+        let dnd_events = std::mem::take(
+            &mut *self
+                .dnd_events
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
+        for e in dnd_events {
+            tracing::info!("drag and drop event: {e:?}");
+        }
         if close && !self.done.load(Ordering::Relaxed) {
             // The application saves its state and then closes the window.
             let _ = self.input.send(Input::Close);
@@ -357,6 +406,7 @@ impl eframe::App for WindowApp {
 
 impl Drop for WindowApp {
     fn drop(&mut self) {
+        self.dnd = None;
         let _ = self.input.send(Input::Close);
     }
 }
