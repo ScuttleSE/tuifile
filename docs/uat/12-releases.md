@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 12: releases |
 | Commit | `fa6410e` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -39,8 +39,8 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-<The user writes other notes here.>
+The user wrote OK for all tests and for the look and feel. The user has no notes.
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+None.
