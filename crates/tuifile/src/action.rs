@@ -217,10 +217,13 @@ pub enum Action {
     PreviewPanel,
     /// Scroll the preview panel by a number of rows. A negative number scrolls up.
     PreviewScroll(isize),
+    /// Edit the config file with the editor. Make the file when it does
+    /// not exist.
+    EditConfig,
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 57] = [
+const NAMED: [(&str, Action); 58] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -278,6 +281,7 @@ const NAMED: [(&str, Action); 57] = [
     ("multi_rename", Action::MultiRename),
     ("compare", Action::Compare),
     ("preview_panel", Action::PreviewPanel),
+    ("edit_config", Action::EditConfig),
 ];
 
 impl Action {

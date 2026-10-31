@@ -209,7 +209,12 @@ new_tab close_tab next_tab prev_tab swap_panels open_in_other
 back forward history hotlist pack follow view_focused clip_copy
 clip_cut clip_paste copy_paths open_with find multi_rename
 quick_filter compare preview_panel stop_search connect disconnect
+edit_config
 ```
+
+The action `edit_config` opens the config file in the editor. When the
+file does not exist, the program makes it with examples in comments.
+The action has no default key.
 
 Example:
 

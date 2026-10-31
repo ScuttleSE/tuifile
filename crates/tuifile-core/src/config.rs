@@ -504,11 +504,86 @@ pub fn write_connections(path: &Path, connections: &[Connection]) -> Result<(), 
     write().map_err(|e| error(&e))
 }
 
+/// The text of a new config file. All lines are comments.
+pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "#" in front of a line to use it.
+# The program reads this file again when you save it.
+
+# The theme at the start, for example "phosphor", "amber" or "mocha".
+# theme = "mocha"
+
+# The editor command line. It has priority over VISUAL and EDITOR.
+# editor = "hx"
+
+# Show an icon in front of each name. The icons need a Nerd Font.
+# icons = true
+
+# Changes to the keymap: a key name and an action name.
+# [keys]
+# "ctrl+h" = "toggle_hidden"
+
+# File associations: a pattern and a command line.
+# [open]
+# "*.pdf" = "zathura"
+
+# More icons: an extension and an icon kind, or an extension with an icon.
+# [file_icons]
+# "m4b" = "audio"
+# "nfo" = "txt"
+"##;
+
+/// Make the config file with [`CONFIG_TEMPLATE`] when it does not exist.
+/// This function blocks.
+///
+/// The function writes a temporary file in the same directory, calls
+/// `fsync` and then renames it. The rename does not replace a file
+/// that exists.
+pub fn create_config(path: &Path) -> Result<(), String> {
+    let error = |e: &dyn std::fmt::Display| format!("{}: {e}", path.display());
+    if fs::symlink_metadata(path).is_ok() {
+        return Ok(());
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| error(&"the path has no directory"))?;
+    fs::create_dir_all(dir).map_err(|e| error(&e))?;
+    let write = || -> io::Result<()> {
+        let mut tmp = tempfile::Builder::new()
+            .prefix(".config.toml.")
+            .tempfile_in(dir)?;
+        io::Write::write_all(&mut tmp, CONFIG_TEMPLATE.as_bytes())?;
+        tmp.as_file().sync_all()?;
+        match tmp.persist_noclobber(path) {
+            Ok(_) => {}
+            Err(e) if e.error.kind() == io::ErrorKind::AlreadyExists => return Ok(()),
+            Err(e) => return Err(e.error),
+        }
+        fs::File::open(dir)?.sync_all()
+    };
+    write().map_err(|e| error(&e))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn template_is_an_empty_config() {
+        assert_eq!(Config::parse(CONFIG_TEMPLATE).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn create_config_makes_the_file_and_keeps_a_file_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("sub/config.toml");
+        create_config(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), CONFIG_TEMPLATE);
+        fs::write(&path, "theme = \"amber\"\n").unwrap();
+        create_config(&path).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "theme = \"amber\"\n");
+        let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().collect();
+        assert_eq!(names.len(), 1);
+    }
     #[test]
     fn parse_all_keys() {
         let c = Config::parse(

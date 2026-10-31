@@ -154,6 +154,11 @@ pub enum AppEvent {
         /// The panel.
         panel: PanelId,
     },
+    /// The config file exists. Edit it, or show the error.
+    ConfigReady {
+        /// The path of the config file or the error.
+        result: Result<PathBuf, String>,
+    },
     /// A file from an archive is in a temporary directory. Open it.
     Extracted {
         /// The temporary file.
@@ -1098,6 +1103,7 @@ impl App {
             }
             Action::View => self.open_viewer(),
             Action::Edit => self.open_editor(),
+            Action::EditConfig => self.edit_config(),
             Action::CommandLine(a) => self.handle_command_line(a),
             Action::Viewer(a) => self.handle_viewer_action(a),
             Action::FunctionKey(n) => {
@@ -1563,6 +1569,19 @@ impl App {
             }
             None => {}
         }
+    }
+
+    /// Make the config file when it does not exist. Then edit it.
+    fn edit_config(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            self.status_message = Some(("No config directory".into(), Severity::Error));
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = tuifile_core::config::create_config(&path).map(|()| path);
+            let _ = tx.send(AppEvent::ConfigReady { result });
+        });
     }
 
     /// The tab with the read or the sort with number `generation`.
@@ -2362,6 +2381,13 @@ impl App {
                     self.spawn_read(panel, generation);
                 }
             }
+            AppEvent::ConfigReady { result } => match result {
+                Ok(path) => self.external = Some(External::Edit { path }),
+                Err(e) => {
+                    self.status_message =
+                        Some((format!("Cannot make the config file: {e}"), Severity::Error));
+                }
+            },
             AppEvent::Extracted { path, command } => {
                 self.status_message = None;
                 self.external = Some(match command {
