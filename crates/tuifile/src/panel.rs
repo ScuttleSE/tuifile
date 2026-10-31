@@ -168,6 +168,8 @@ pub struct Tab {
     generation: u64,
     abort: Option<AbortHandle>,
     select_name: Option<OsString>,
+    /// The cursor row to use when `select_name` does not exist any more.
+    select_row: Option<usize>,
     clear_pending: bool,
     incoming: Option<Incoming>,
     pending: Vec<Entry>,
@@ -206,6 +208,7 @@ impl Tab {
             generation: 0,
             abort: None,
             select_name: None,
+            select_row: None,
             clear_pending: false,
             incoming: None,
             pending: Vec::new(),
@@ -596,7 +599,9 @@ impl Tab {
             .iter()
             .map(|e| e.name().to_os_string())
             .collect();
+        let row = self.cursor;
         let generation = self.begin_load(true);
+        self.select_row = select.as_ref().map(|_| row);
         self.select_name = select;
         self.restore_marks = (!marked.is_empty()).then_some(marked);
         generation
@@ -681,6 +686,7 @@ impl Tab {
         self.loading = false;
         self.abort = None;
         self.select_name = None;
+        self.select_row = None;
         self.restore_marks = None;
         if let Some(t) = self.load_started.take() {
             tracing::info!(
@@ -712,6 +718,7 @@ impl Tab {
         }
         self.flush_clear();
         self.select_name = None;
+        self.select_row = None;
         self.error = Some(message);
         LoadFail::Shown
     }
@@ -979,13 +986,19 @@ impl Tab {
             Some(pos) => {
                 self.cursor = pos + offset;
                 self.select_name = None;
+                self.select_row = None;
                 true
             }
             None if on_parent => {
                 self.cursor = 0;
                 true
             }
-            None => false,
+            None => {
+                if let (Some(_), Some(row)) = (&self.select_name, self.select_row) {
+                    self.cursor = row;
+                }
+                false
+            }
         };
         self.clamp_cursor();
         placed
@@ -1026,6 +1039,7 @@ impl Tab {
             self.filter_open = false;
             self.location = i.location;
             self.select_name = i.select;
+            self.select_row = None;
             self.cursor = 0;
             self.scroll = 0;
             self.record_history(i.history_pos);
@@ -1692,6 +1706,22 @@ mod tests {
         assert_eq!(t.filter(), "");
         assert!(!t.filter_open());
         assert_eq!(names(&t), ["..", "q.md", "r.txt"]);
+    }
+
+    #[test]
+    fn reload_without_the_cursor_entry_keeps_the_row() {
+        let mut t = tab_at("/x", vec![file("a", 1), file("b", 1), file("c", 1)]);
+        t.set_cursor(2);
+        assert_eq!(cursor_name(&t), "b");
+        let g = t.reload(Some("b".into()));
+        t.apply_batch(g, vec![file("a", 1), file("c", 1)], false);
+        t.finish_load(g);
+        assert_eq!(cursor_name(&t), "c");
+
+        let g = t.reload(Some("c".into()));
+        t.apply_batch(g, vec![file("a", 1)], false);
+        t.finish_load(g);
+        assert_eq!(cursor_name(&t), "a");
     }
 
     #[test]
