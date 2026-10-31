@@ -40,8 +40,29 @@ const DEFAULT_FONT_SIZE: f32 = 15.0;
 const FALLBACK_BG: Color32 = Color32::from_rgb(0x05, 0x0a, 0x07);
 
 /// True when a Wayland compositor is available.
+///
+/// The socket of the compositor must exist. Without this check, the
+/// window mode stops with an error when `XDG_RUNTIME_DIR` is not set.
 pub fn is_available() -> bool {
-    std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty())
+    let display = std::env::var_os("WAYLAND_DISPLAY");
+    let runtime = std::env::var_os("XDG_RUNTIME_DIR");
+    wayland_socket(display.as_deref(), runtime.as_deref()).is_some_and(|p| p.exists())
+}
+
+/// The path of the Wayland socket, as the Wayland client library finds it.
+///
+/// An absolute `WAYLAND_DISPLAY` is the path. A relative name is in
+/// `XDG_RUNTIME_DIR`.
+fn wayland_socket(
+    display: Option<&std::ffi::OsStr>,
+    runtime: Option<&std::ffi::OsStr>,
+) -> Option<std::path::PathBuf> {
+    let display = std::path::Path::new(display.filter(|v| !v.is_empty())?);
+    if display.is_absolute() {
+        return Some(display.to_path_buf());
+    }
+    let runtime = std::path::Path::new(runtime.filter(|v| !v.is_empty())?);
+    Some(runtime.join(display))
 }
 
 /// True when the program runs in an SSH session.
@@ -61,7 +82,27 @@ pub fn auto_window(wayland: bool, ssh: bool) -> bool {
 
 #[cfg(test)]
 mod mode_tests {
-    use super::auto_window;
+    use super::{auto_window, wayland_socket};
+    use std::ffi::OsStr;
+    use std::path::PathBuf;
+
+    #[test]
+    fn wayland_socket_paths() {
+        let s =
+            |d: Option<&str>, r: Option<&str>| wayland_socket(d.map(OsStr::new), r.map(OsStr::new));
+        assert_eq!(
+            s(Some("wayland-1"), Some("/run/user/1")),
+            Some(PathBuf::from("/run/user/1/wayland-1"))
+        );
+        assert_eq!(
+            s(Some("/run/w/sock"), None),
+            Some(PathBuf::from("/run/w/sock"))
+        );
+        assert_eq!(s(Some("wayland-1"), None), None);
+        assert_eq!(s(Some("wayland-1"), Some("")), None);
+        assert_eq!(s(None, Some("/run/user/1")), None);
+        assert_eq!(s(Some(""), Some("/run/user/1")), None);
+    }
 
     #[test]
     fn ssh_selects_terminal() {
