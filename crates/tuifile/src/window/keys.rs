@@ -10,7 +10,7 @@ const PAGE_LINES: f32 = 20.0;
 
 /// The cell of the grid at a position. `origin` is the top left corner of
 /// the grid. `cell` is the size of one cell.
-fn cell_at(pos: Pos2, origin: Pos2, cell: Vec2) -> Option<(u16, u16)> {
+pub fn cell_at(pos: Pos2, origin: Pos2, cell: Vec2) -> Option<(u16, u16)> {
     let x = (pos.x - origin.x) / cell.x;
     let y = (pos.y - origin.y) / cell.y;
     let ok = |v: f32| v.is_finite() && (0.0..f32::from(u16::MAX)).contains(&v);

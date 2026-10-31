@@ -24,9 +24,11 @@ use tuifile_core::vfs::{SearchVfs, hit_entry, relative_name};
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
 
 mod connect;
+mod dnd;
 
 pub use connect::{AppPrompter, Prompt, Session, connect_session};
 use connect::{RemoteState, ViewKey, remote_key, tab_local_dir};
+pub use dnd::DropTarget;
 
 use crate::config_watch::ConfigWatch;
 use crate::{
@@ -306,7 +308,7 @@ async fn extract_temp(location: &Location, mode: u32) -> std::io::Result<PathBuf
 }
 
 /// An input from the frontend. The frontend is the terminal or the window.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Input {
     /// The user pressed a key.
     Key(KeyEvent),
@@ -321,6 +323,15 @@ pub enum Input {
     },
     /// The user asked to close the program, for example with the close button.
     Close,
+    /// The user dropped files on the program.
+    Drop {
+        /// The place of the drop.
+        target: DropTarget,
+        /// The paths of the files.
+        paths: Vec<PathBuf>,
+        /// The transfer that the user selected with the modifiers.
+        mode: Mode,
+    },
 }
 
 impl Input {
@@ -3253,6 +3264,11 @@ impl App {
                 self.request_quit();
                 self.dirty = true;
             }
+            Input::Drop {
+                target,
+                paths,
+                mode,
+            } => self.handle_drop(target, paths, mode),
         }
         self.stop_unseen_searches();
         self.sync_follow();
@@ -3359,44 +3375,9 @@ impl App {
         if !self.active_writable() {
             return;
         }
-        let (mode, title) = if files.cut {
-            (Mode::Move, "Move")
-        } else {
-            (Mode::Copy, "Copy")
-        };
+        let mode = if files.cut { Mode::Move } else { Mode::Copy };
         let location = self.panels[self.active].tab().location().clone();
-        if !location.is_local() {
-            let d = Dialog::input(
-                title,
-                format!(
-                    "{title} {} from the clipboard to this directory on the server:",
-                    Self::describe(&files.paths)
-                ),
-                location.path.to_string_lossy().into_owned(),
-                Purpose::Upload {
-                    mode,
-                    sources: files.paths.into_iter().map(Location::local).collect(),
-                    dest: location,
-                },
-            );
-            self.open_dialog(d);
-            return;
-        }
-        let dest = location.path;
-        let mut d = Dialog::input(
-            title,
-            format!(
-                "{title} {} from the clipboard to:",
-                Self::describe(&files.paths)
-            ),
-            dest.to_string_lossy(),
-            Purpose::Transfer {
-                mode,
-                sources: files.paths,
-            },
-        );
-        d.buttons = TRANSFER_BUTTONS.to_vec();
-        self.open_dialog(d);
+        self.open_import(location, files.paths, mode, " from the clipboard");
     }
 
     /// Start or stop follow mode.
@@ -3866,11 +3847,11 @@ mod tests {
         // Shift+F8: Enter selects "Cancel". The letter d deletes.
         put_cursor_on(&mut app, "a2.txt");
         let shift_f8 = Input::Key(KeyEvent::new(KeyCode::F(8), KeyModifiers::SHIFT));
-        app.handle_input(shift_f8);
+        app.handle_input(shift_f8.clone());
         app.handle_input(key(KeyCode::Enter));
         assert!(app.jobs.is_idle());
         assert!(d.join("a2.txt").exists());
-        app.handle_input(shift_f8);
+        app.handle_input(shift_f8.clone());
         app.handle_input(key(KeyCode::Char('d')));
         run_jobs(&mut app, &mut rx).await;
         assert!(!d.join("a2.txt").exists());
@@ -4330,11 +4311,11 @@ mod tests {
         app.start();
         settle(&mut app, &mut rx).await;
         let ctrl_d = Input::Key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::CONTROL));
-        app.handle_input(ctrl_d);
+        app.handle_input(ctrl_d.clone());
         assert!(app.dir_menu.as_ref().is_some_and(|m| m.items.is_empty()));
         app.handle_input(key(KeyCode::Enter));
         assert!(app.dir_menu.is_none());
-        app.handle_input(ctrl_d);
+        app.handle_input(ctrl_d.clone());
         app.handle_input(key(KeyCode::Insert));
         app.handle_input(key(KeyCode::Insert));
         assert_eq!(app.hotlist, [dir.path()]);
@@ -4342,12 +4323,12 @@ mod tests {
         put_cursor_on(&mut app, "sub");
         app.handle_input(key(KeyCode::Enter));
         settle(&mut app, &mut rx).await;
-        app.handle_input(ctrl_d);
+        app.handle_input(ctrl_d.clone());
         app.handle_input(key(KeyCode::Enter));
         settle(&mut app, &mut rx).await;
         assert_eq!(app.panels[0].tab().location().path, dir.path());
         assert_eq!(app.snapshot().hotlist, [dir.path()]);
-        app.handle_input(ctrl_d);
+        app.handle_input(ctrl_d.clone());
         app.handle_input(key(KeyCode::Delete));
         assert!(app.hotlist.is_empty());
         assert!(app.dir_menu.is_some());
@@ -4368,10 +4349,10 @@ mod tests {
         ];
         let alt_o = Input::Key(KeyEvent::new(KeyCode::Char('o'), KeyModifiers::ALT));
         put_cursor_on(&mut app, "sub");
-        app.handle_input(alt_o);
+        app.handle_input(alt_o.clone());
         assert!(app.open_menu.is_none());
         put_cursor_on(&mut app, "a.txt");
-        app.handle_input(alt_o);
+        app.handle_input(alt_o.clone());
         let menu = app.open_menu.as_ref().expect("menu");
         assert_eq!(menu.items[0].label, "hx");
         assert!(menu.items[0].default);
@@ -4379,7 +4360,7 @@ mod tests {
         assert_eq!(menu.items.len(), 5);
         app.handle_input(key(KeyCode::Esc));
         assert!(app.open_menu.is_none());
-        app.handle_input(alt_o);
+        app.handle_input(alt_o.clone());
         app.handle_input(key(KeyCode::Enter));
         assert_eq!(
             app.external.take(),
@@ -4388,7 +4369,7 @@ mod tests {
                 command: "hx".into()
             })
         );
-        app.handle_input(alt_o);
+        app.handle_input(alt_o.clone());
         app.handle_input(key(KeyCode::Down));
         app.handle_input(key(KeyCode::Down));
         app.handle_input(key(KeyCode::Enter));
@@ -4399,7 +4380,7 @@ mod tests {
                 command: "xdg-open".into()
             })
         );
-        app.handle_input(alt_o);
+        app.handle_input(alt_o.clone());
         app.handle_input(key(KeyCode::Down));
         app.handle_input(key(KeyCode::Down));
         app.handle_input(key(KeyCode::Down));

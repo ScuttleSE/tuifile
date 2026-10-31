@@ -28,9 +28,10 @@ use eframe::egui::{
 use ratatui::Terminal;
 use tokio::sync::mpsc;
 use tuifile_core::config::Settings;
+use tuifile_core::ops::Mode;
 
 use crate::{
-    app::{App, Input, InputStream},
+    app::{App, DropTarget, Input, InputStream},
     state::{self, StartPlan},
     theme::Theme,
 };
@@ -327,6 +328,39 @@ fn palette_of(theme: &Theme) -> Palette {
 }
 
 impl WindowApp {
+    /// Send a drop to the application, or forget the button after a drag.
+    fn dnd_event(
+        &mut self,
+        event: dnd::DndEvent,
+        ctx: &egui::Context,
+        origin: Pos2,
+        cell: egui::Vec2,
+        modifiers: egui::Modifiers,
+    ) {
+        match event {
+            dnd::DndEvent::Drop { x, y, paths } => {
+                // Wayland gives logical pixels. egui points are logical
+                // pixels divided by the zoom factor.
+                let zoom = ctx.zoom_factor();
+                let pos = Pos2::new(x as f32 / zoom, y as f32 / zoom);
+                let Some((col, row)) = keys::cell_at(pos, origin, cell) else {
+                    return;
+                };
+                let mode = if modifiers.shift {
+                    Mode::Move
+                } else {
+                    Mode::Copy
+                };
+                let _ = self.input.send(Input::Drop {
+                    target: DropTarget::Cell { col, row },
+                    paths,
+                    mode,
+                });
+            }
+            dnd::DndEvent::DragEnded => {}
+        }
+    }
+
     fn palette(&self) -> Palette {
         self.shared
             .palette()
@@ -386,7 +420,7 @@ impl eframe::App for WindowApp {
                 .unwrap_or_else(PoisonError::into_inner),
         );
         for e in dnd_events {
-            tracing::info!("drag and drop event: {e:?}");
+            self.dnd_event(e, &ctx, rect.min, cell, modifiers);
         }
         if close && !self.done.load(Ordering::Relaxed) {
             // The application saves its state and then closes the window.
