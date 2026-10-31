@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 11: known bugs and CVEs |
 | Commit | `2ca099a` |
-| Result | Changes necessary |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -71,4 +71,4 @@ The user wrote OK for all other tests and for the look and feel.
 | 2 | Test 15: without `XDG_RUNTIME_DIR`, the start stopped with a winit error. | The automatic mode finds the Wayland socket. Without the socket, tuifile runs in the terminal. Test 15 gives an absolute `WAYLAND_DISPLAY`. | `f6b3105` | Done |
 | 3 | Test 17: the viewer opened through XWayland. | Test 17 also removes `DISPLAY`. The behavior is correct. | This commit | Done |
 
-Do the tests 15, 16 and 17 again.
+The user did the tests 15, 16 and 17 again. All tests are OK. The user approved the UAT.

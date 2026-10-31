@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 11: known bugs and CVEs |
-| Latest handoff | `docs/handoff/0051-milestone-11-uat-11.md` |
+| Current milestone | None. All milestones of the plan are complete. |
+| Latest handoff | `docs/handoff/0052-milestone-11-complete.md` |
 
 ## Milestones
 
@@ -20,7 +20,7 @@
 | 8 | Complete |
 | 9 | Complete |
 | 10 | Complete |
-| 11 | Active |
+| 11 | Complete |
 
 ## Steps of milestone 11
 
@@ -36,7 +36,7 @@ Read `docs/audit.md` and the section "Integrity of files" in
 | 11.4 | `tuifile-core` and `tuifile-view`: archives and bad files. Rows A5 to A7 and A23. Tests with bad archives and bad files. | Complete |
 | 11.5 | `tuifile-core`: copy, move, delete, trash and rename. Rows A8 to A15. Integrity tests. Review by Opus. | Complete |
 | 11.6 | `tuifile-core`: remote file systems, dependencies and optional parts. Rows A16 to A20. Tests. | Complete |
-| UAT 11 | The user tests the fixes that change the look or the behavior. `docs/uat/11-audit.md`. | Next |
+| UAT 11 | The user tests the fixes that change the look or the behavior. `docs/uat/11-audit.md`. | Approved |
 
 ## Steps of milestone 10
 
@@ -191,4 +191,4 @@ to 2.6.
 | 08 | 8 | Approved |
 | 09 | 9 | Approved |
 | 10 | 10 | Approved |
-| 11 | 11 | Open |
+| 11 | 11 | Approved |
