@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 13 |
-| Latest handoff | `docs/handoff/0058-dnd-uat.md` |
+| Current milestone | None. All milestones of the plan are complete. |
+| Latest handoff | `docs/handoff/0059-milestone-13-complete.md` |
 
 ## Milestones
 
@@ -22,7 +22,7 @@
 | 10 | Complete |
 | 11 | Complete |
 | 12 | Complete |
-| 13 | In work |
+| 13 | Complete |
 
 ## Steps of milestone 13
 
@@ -46,7 +46,7 @@ Wayland data device on the connection of winit.
 | 13.4 | `tuifile`: drag from a panel to a different program with `text/uri-list`. Copy only. Review by Opus. | Complete |
 | 13.5 | `tuifile`: drag between the two panels. Tests. | Complete |
 | 13.6 | `tuifile`: in terminal mode, a paste of paths is a drop. Tests. | Complete |
-| UAT 13 | The user tests drag and drop in Sway. `docs/uat/13-drag-and-drop.md`. | Open |
+| UAT 13 | The user tests drag and drop in Sway. `docs/uat/13-drag-and-drop.md`. | Approved |
 
 ## Steps of milestone 12
 

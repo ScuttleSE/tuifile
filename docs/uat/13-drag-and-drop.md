@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 13: drag and drop |
 | Commit | `26aacce` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -67,3 +67,8 @@ is the first test of it.
   command line. It did not open the dialog "Copy". Terminator types the
   URIs and does not paste them. Now Enter on a command line with only
   `file://` URIs opens the dialog "Copy". Commit `323a6b6`.
+- [x] Test 14: after a drop, the keyboard focus stays in the source
+  program. Click the terminal before you push Enter. This is not a
+  problem of tuifile.
+
+The user approved this UAT. Milestone 13 is complete.
