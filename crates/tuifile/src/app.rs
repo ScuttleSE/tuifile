@@ -1206,7 +1206,12 @@ impl App {
         match action {
             DialogAction::Confirm => {
                 let text = std::mem::take(c).text().trim().to_string();
-                self.run_command(&text);
+                // A terminal can type the URIs of dropped files. A shell
+                // cannot run a URI. Thus the text is a drop.
+                match tuifile_core::clipfiles::parse_typed_uris(&text) {
+                    Some(paths) => self.handle_drop(DropTarget::ActivePanel, paths, Mode::Copy),
+                    None => self.run_command(&text),
+                }
             }
             DialogAction::Cancel => *c = TextInput::default(),
             DialogAction::Left => c.move_cursor(-1),

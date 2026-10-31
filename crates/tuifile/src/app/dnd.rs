@@ -441,6 +441,26 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn typed_uri_and_enter_is_a_drop() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut app = app_in(dir.path()).await;
+        for ch in "file:///media/a%20b.mp4 ".chars() {
+            app.handle_command_line(crate::dialog::DialogAction::Char(ch));
+        }
+        app.handle_command_line(crate::dialog::DialogAction::Confirm);
+        let (text, purpose) = dialog(&app);
+        assert_eq!(PathBuf::from(text), dir.path());
+        assert_eq!(
+            purpose,
+            Purpose::Transfer {
+                mode: Mode::Copy,
+                sources: vec![PathBuf::from("/media/a b.mp4")]
+            }
+        );
+        assert!(app.command.text().is_empty());
+    }
+
+    #[tokio::test]
     async fn drop_while_a_dialog_is_open_shows_an_error() {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut app = app_in(dir.path()).await;

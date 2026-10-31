@@ -133,6 +133,18 @@ pub fn parse_dropped_text(text: &str) -> Option<Vec<PathBuf>> {
     (!paths.is_empty() && paths.iter().all(|p| p.is_absolute())).then_some(paths)
 }
 
+/// Read the `file://` URIs that a terminal types when the user drops
+/// files on it. Some terminals, for example Terminator, type the URIs
+/// and do not paste them. Text with a word that is not a `file://` URI
+/// gives `None`.
+pub fn parse_typed_uris(text: &str) -> Option<Vec<PathBuf>> {
+    let words = shell_words(text)?;
+    if words.is_empty() || !words.iter().all(|w| w.starts_with("file://")) {
+        return None;
+    }
+    words.iter().map(|w| uri_path(w)).collect()
+}
+
 /// Split text into words as a shell does. Spaces separate the words.
 /// Single quotes, double quotes and a backslash keep a space in a word.
 /// An open quote gives `None`.
@@ -228,6 +240,19 @@ mod tests {
         );
         assert_eq!(parse_plain_paths("hello"), None);
         assert_eq!(parse_plain_paths(""), None);
+    }
+
+    #[test]
+    fn typed_uris() {
+        let p = PathBuf::from;
+        assert_eq!(
+            parse_typed_uris("file:///media/a%20b.mp4 'file:///c d' "),
+            Some(vec![p("/media/a b.mp4"), p("/c d")])
+        );
+        assert_eq!(parse_typed_uris("/media/a"), None);
+        assert_eq!(parse_typed_uris("curl file:///a"), None);
+        assert_eq!(parse_typed_uris("file://host/a"), None);
+        assert_eq!(parse_typed_uris(""), None);
     }
 
     #[test]
