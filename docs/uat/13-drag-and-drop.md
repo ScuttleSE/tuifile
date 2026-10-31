@@ -63,4 +63,6 @@ is the first test of it.
 
 ## Changes from this UAT
 
-None yet.
+- [ ] Test 14: a drop on the terminal gave the text `file://…` in the
+  command line. It did not open the dialog "Copy". Find the cause and
+  correct it.
