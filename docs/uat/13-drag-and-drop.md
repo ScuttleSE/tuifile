@@ -63,6 +63,7 @@ is the first test of it.
 
 ## Changes from this UAT
 
-- [ ] Test 14: a drop on the terminal gave the text `file://…` in the
-  command line. It did not open the dialog "Copy". Find the cause and
-  correct it.
+- [x] Test 14: a drop on Terminator gave the text `file://…` in the
+  command line. It did not open the dialog "Copy". Terminator types the
+  URIs and does not paste them. Now Enter on a command line with only
+  `file://` URIs opens the dialog "Copy". Commit `323a6b6`.

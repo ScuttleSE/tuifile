@@ -355,6 +355,12 @@ the bracketed paste. A paste of absolute paths or `file://` URIs is
 a drop on the directory of the active panel. Other pastes have no
 effect.
 
+Some terminals, for example Terminator, type the URIs of dropped files.
+They do not paste them. The URIs then show in the command line. When
+the user pushes Enter and the command line has only `file://` URIs,
+tuifile does a drop on the directory of the active panel. It does not
+run a command.
+
 ## Config
 
 The config file is `~/.config/tuifile/config.toml`. When the variable
