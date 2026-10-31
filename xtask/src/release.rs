@@ -64,13 +64,13 @@ fn format_notes(previous_tag: Option<&str>, commits: &[(String, String)]) -> Str
     }
 }
 
-fn root_dir() -> PathBuf {
+pub(crate) fn root_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
 }
 
-fn git(root: &Path, args: &[&str]) -> Res<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Res<String> {
     let out = Command::new("git")
         .args(args)
         .current_dir(root)
@@ -261,6 +261,23 @@ fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
     Ok((archive, sum_path))
 }
 
+/// Return the latest release tag that HEAD can reach.
+pub(crate) fn latest_release_tag(root: &Path) -> Option<String> {
+    git(
+        root,
+        &[
+            "describe",
+            "--tags",
+            "--abbrev=0",
+            "--match",
+            "v[0-9]*",
+            "HEAD",
+        ],
+    )
+    .ok()
+    .filter(|t| !t.is_empty())
+}
+
 fn notes(root: &Path, tag: &str) -> Res<String> {
     let previous = git(
         root,
@@ -295,7 +312,7 @@ fn notes(root: &Path, tag: &str) -> Res<String> {
     Ok(format_notes(previous.as_deref(), &commits))
 }
 
-fn release(dry_run: bool) -> Res<()> {
+pub(crate) fn release(dry_run: bool) -> Res<()> {
     let root = root_dir();
     check_preconditions(&root, dry_run)?;
 

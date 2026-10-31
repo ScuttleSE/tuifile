@@ -16,7 +16,8 @@ needs them.
 3. The latest handoff in `docs/handoff/`.
 
 Read `docs/PLAN.md` for the architecture. Use the terms in
-`docs/glossary.md`.
+`docs/glossary.md`. Read `docs/RELEASE.md` when the task changes the
+release.
 
 Install the Git hook one time in each clone:
 
@@ -43,7 +44,7 @@ Use `docs/handoff/TEMPLATE.md`. Include this data:
 - The files that the next agent must read.
 
 Update `docs/STATUS.md` so that it points to the new handoff. Commit and
-push. Keep five handoffs in `docs/handoff/`. Move older handoffs to
+push with `cargo xtask push`. Keep five handoffs in `docs/handoff/`. Move older handoffs to
 `docs/handoff/archive/`.
 
 Give searches and large reads to a subagent. Keep only its summary.
@@ -61,14 +62,15 @@ Prepare a UAT at these times:
 
 Do these steps:
 
-1. Make sure that all checks pass and that all commits are pushed.
+1. Make sure that all checks pass and that all commits are pushed with
+   `cargo xtask push`.
 2. Write `docs/uat/NN-<name>.md`. Use the next number. Use
    `docs/uat/TEMPLATE.md`.
 3. Write tests that the user can do in 15 minutes or less. Tell what
    the user must do and what the user must see. Include the speed, the
    layout, the colors and the keys.
 4. Write a handoff. Set the UAT as the next step in `docs/STATUS.md`.
-5. Commit and push. Then stop and tell the user that the UAT is ready.
+5. Commit and push with `cargo xtask push`. Then stop and tell the user that the UAT is ready.
    Do not start the next step.
 
 After the UAT, the user writes the results in the UAT document or in
@@ -169,7 +171,12 @@ document.
 Commit after each complete change. A person must be able to review each
 commit alone. Do not put different changes in one commit. Do not commit
 code that does not compile or that fails a check. Push after each
-commit to `origin`.
+commit to `origin` with `cargo xtask push`.
+
+The command `cargo xtask push` pushes `HEAD`. Then it builds a release
+when code changed since the last release. This takes some minutes. Do
+not use `git push` on the branch `main`. Use `git push` only for a
+branch other than `main`. `docs/RELEASE.md` tells more.
 
 Use this format:
 

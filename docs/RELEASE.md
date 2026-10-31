@@ -97,3 +97,24 @@ Run `cargo xtask release` again. The command is safe to repeat.
 
 The tag must point to HEAD. If it does not, the command stops. Do not
 move a tag that is on the server.
+
+## Push with a release
+
+The command `cargo xtask push` pushes `HEAD` to `origin`. Then it
+decides if a release is necessary.
+
+1. It finds the latest release tag that HEAD can reach. If there is no
+   tag, it makes a release.
+2. It lists the paths that changed from that tag to HEAD.
+3. If all changed paths are documents, it shows "Only documents changed
+   after <tag>. No release." and stops.
+4. Otherwise it runs `cargo xtask release`.
+
+A document is a path under `docs/`, a file with the extension `.md`
+in any directory, or the file `.doclint`.
+
+A plain `git push` does not make a release. Use `cargo xtask push` on
+the branch `main`.
+
+If the release fails, the push is already done. Run `cargo xtask
+release` to try again.
