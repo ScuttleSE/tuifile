@@ -145,13 +145,10 @@ pub fn state_dir() -> Option<PathBuf> {
     Some(base.join("tuifile"))
 }
 
-/// Make the state directory with mode 0700 when it does not exist.
+/// Make the state directory with mode 0700. Set mode 0700 on an old
+/// directory that other users can read.
 pub fn create_state_dir(dir: &Path) -> io::Result<()> {
-    use std::os::unix::fs::DirBuilderExt;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
+    tuifile_core::safe_fs::make_private_dir(dir)
 }
 
 /// The path of the state file.

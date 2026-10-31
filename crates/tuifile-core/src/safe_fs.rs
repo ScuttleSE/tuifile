@@ -6,7 +6,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 
 /// The user ID of the process.
@@ -55,14 +55,35 @@ pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
 }
 
 /// Open a file to append. Make it with mode 0600 when it does not exist.
+/// Set mode 0600 on an old file that other users can read.
 /// The function fails when `path` is a link.
 pub fn open_append_private(path: &Path) -> io::Result<File> {
-    OpenOptions::new()
+    let file = OpenOptions::new()
         .create(true)
         .append(true)
         .mode(0o600)
         .custom_flags(no_follow())
-        .open(path)
+        .open(path)?;
+    let mode = file.metadata()?.mode();
+    if mode & 0o077 != 0 {
+        file.set_permissions(fs::Permissions::from_mode(mode & 0o700))?;
+    }
+    Ok(file)
+}
+
+/// Make the directory `path` and its parents. The new directory gets
+/// mode 0700. An old directory of this user that other users can read
+/// also gets mode 0700. Parent directories keep their mode.
+pub fn make_private_dir(path: &Path) -> io::Result<()> {
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(path)?;
+    let meta = fs::symlink_metadata(path)?;
+    if meta.is_dir() && meta.uid() == uid() && meta.mode() & 0o077 != 0 {
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
 }
 
 /// Remove an old socket at `path`. A path that does not exist is not an
@@ -88,7 +109,26 @@ pub fn remove_stale_socket(path: &Path) -> io::Result<()> {
 mod tests {
     use super::*;
     use std::io::Write;
-    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn old_open_dir_and_log_become_private() {
+        let base = tempfile::tempdir().unwrap();
+        let d = base.path().join("state");
+        fs::create_dir(&d).unwrap();
+        fs::set_permissions(&d, fs::Permissions::from_mode(0o755)).unwrap();
+        make_private_dir(&d).unwrap();
+        assert_eq!(fs::metadata(&d).unwrap().mode() & 0o777, 0o700);
+        let n = base.path().join("new/dir");
+        make_private_dir(&n).unwrap();
+        assert_eq!(fs::metadata(&n).unwrap().mode() & 0o777, 0o700);
+        let log = d.join("tuifile.log");
+        fs::write(&log, b"old").unwrap();
+        fs::set_permissions(&log, fs::Permissions::from_mode(0o644)).unwrap();
+        open_append_private(&log).unwrap();
+        assert_eq!(fs::metadata(&log).unwrap().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&log).unwrap(), b"old");
+    }
 
     #[test]
     fn private_dir_is_made_and_checked() {

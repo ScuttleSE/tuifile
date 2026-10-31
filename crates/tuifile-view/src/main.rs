@@ -49,7 +49,7 @@ fn init_logging() {
     let Some(dir) = log_dir() else {
         return;
     };
-    if std::fs::create_dir_all(&dir).is_err() {
+    if tuifile_core::safe_fs::make_private_dir(&dir).is_err() {
         return;
     }
     let Ok(file) = tuifile_core::safe_fs::open_append_private(&dir.join("tuifile-view.log")) else {
