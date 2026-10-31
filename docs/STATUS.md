@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | None. All milestones of the plan are complete. |
-| Latest handoff | `docs/handoff/0054-milestone-12-complete.md` |
+| Latest handoff | `docs/handoff/0055-config-reload.md` |
 
 ## Milestones
 
