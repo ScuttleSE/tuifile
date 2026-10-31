@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 13 |
-| Latest handoff | `docs/handoff/0057-dnd-spike.md` |
+| Latest handoff | `docs/handoff/0058-dnd-uat.md` |
 
 ## Milestones
 
@@ -41,11 +41,11 @@ Wayland data device on the connection of winit.
 |---|---|---|
 | 13.0 | Docs: window mode is the default. Record milestone 13. | Complete |
 | 13.1 | Spike: bind `wl_data_device` on the connection of winit in Sway. Log the drop events. Start one test drag. Record the result. | Complete |
-| 13.2 | `docs/PLAN.md`: the section "Drag and drop", the actions and the glossary terms. | Open |
-| 13.3 | `tuifile`: drop on a panel. The target from the pointer, the modifiers, the job queue. Tests. | Open |
-| 13.4 | `tuifile`: drag from a panel to a different program with `text/uri-list`. Copy only. Review by Opus. | Open |
-| 13.5 | `tuifile`: drag between the two panels. Tests. | Open |
-| 13.6 | `tuifile`: in terminal mode, a paste of paths is a drop. Tests. | Open |
+| 13.2 | `docs/PLAN.md`: the section "Drag and drop", the actions and the glossary terms. | Complete |
+| 13.3 | `tuifile`: drop on a panel. The target from the pointer, the modifiers, the job queue. Tests. | Complete |
+| 13.4 | `tuifile`: drag from a panel to a different program with `text/uri-list`. Copy only. Review by Opus. | Complete |
+| 13.5 | `tuifile`: drag between the two panels. Tests. | Complete |
+| 13.6 | `tuifile`: in terminal mode, a paste of paths is a drop. Tests. | Complete |
 | UAT 13 | The user tests drag and drop in Sway. `docs/uat/13-drag-and-drop.md`. | Open |
 
 ## Steps of milestone 12
