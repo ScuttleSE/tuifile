@@ -31,6 +31,25 @@ To use a different directory, give it as the argument. The script
 downloads the archive, checks the checksum and replaces the programs.
 A running program continues to use the old version.
 
+## Configuration
+
+The config file is `~/.config/tuifile/config.toml`. The program reads
+it again when you save it. The action `edit_config` opens the file in
+the editor. When the file does not exist, the action makes it with
+examples. Example:
+
+    # The editor. It has priority over VISUAL and EDITOR.
+    editor = "hx"
+    theme = "mocha"
+
+    [keys]
+    "alt+e" = "edit_config"
+
+    [file_icons]
+    "m4b" = "audio"
+
+The section "Config" in `docs/PLAN.md` gives all the keys.
+
 ## Documents
 
 | Document | Content |
