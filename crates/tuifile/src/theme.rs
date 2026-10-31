@@ -1,6 +1,7 @@
 //! Colors of the user interface.
 
 use ratatui::style::Color;
+use tuifile_core::icon::IconGroup;
 use tuifile_core::theme::{Rgb, Theme as CoreTheme};
 
 /// A set of colors.
@@ -38,12 +39,18 @@ pub struct Theme {
     pub symlink: Color,
     /// The border of the inactive panel.
     pub panel_inactive: Color,
+    icon_colors: [Color; IconGroup::ALL.len()],
 }
 
 impl Theme {
     /// The default theme, `phosphor`.
     pub fn phosphor() -> Self {
         Self::from(&CoreTheme::phosphor())
+    }
+
+    /// The color of an icon group.
+    pub fn icon_color(&self, group: IconGroup) -> Color {
+        self.icon_colors[group as usize]
     }
 }
 
@@ -70,6 +77,7 @@ impl From<&CoreTheme> for Theme {
             exec: color(t.exec),
             symlink: color(t.symlink),
             panel_inactive: color(t.panel_inactive),
+            icon_colors: IconGroup::ALL.map(|g| color(t.icon_color(g))),
         }
     }
 }

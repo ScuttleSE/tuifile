@@ -7,7 +7,7 @@ use chrono::{DateTime, Local};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
@@ -1990,7 +1990,7 @@ fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, icons: bool, t: &The
                 let name = |w| Span::styled(truncate(&e.name().to_string_lossy(), w), style);
                 if icons && width > ICON_WIDTH {
                     let i = icon::for_entry(e);
-                    let glyph = Span::styled(format!("{} ", i.glyph), icon_style(i, style));
+                    let glyph = Span::styled(format!("{} ", i.glyph), icon_style(i, style, t));
                     Line::from(vec![glyph, name(width - ICON_WIDTH)])
                 } else {
                     Line::from(name(width))
@@ -2117,7 +2117,7 @@ fn row_line(
     if let Some(i) = icon.filter(|_| name_width < cols.name) {
         spans.push(Span::styled(
             format!("{} ", i.glyph),
-            icon_style(i, line_style),
+            icon_style(i, line_style, t),
         ));
     }
     spans.push(Span::styled(text, line_style));
@@ -2131,11 +2131,11 @@ fn row_line(
 /// The columns of an icon and the space after it.
 const ICON_WIDTH: usize = 2;
 
-/// The style of an icon. An icon without a color uses the style of the name.
-fn icon_style(i: icon::Icon, name: Style) -> Style {
+/// The style of an icon. An icon without a group uses the style of the name.
+fn icon_style(i: icon::Icon, name: Style, t: &Theme) -> Style {
     match i.color {
-        Some((r, g, b)) => name.fg(Color::Rgb(r, g, b)),
-        None => name,
+        icon::IconColor::Group(g) => name.fg(t.icon_color(g)),
+        icon::IconColor::Name => name,
     }
 }
 
@@ -2543,7 +2543,10 @@ mod safe_tests {
         let line = row_line(Row::Entry(&e), 60, &t, None, false, true);
         assert_eq!(line.width(), plain.width());
         assert_eq!(line.spans[0].content, "\u{e7a8} ");
-        assert_eq!(line.spans[0].style.fg, Some(Color::Rgb(0xde, 0xa5, 0x84)));
+        assert_eq!(
+            line.spans[0].style.fg,
+            Some(t.icon_color(icon::IconGroup::Code))
+        );
         assert!(line.spans[1].content.starts_with("main "));
     }
 

@@ -9,193 +9,264 @@ use std::sync::{PoisonError, RwLock};
 
 use crate::entry::{Entry, EntryKind};
 
+use IconGroup::{Archive, Audio, Code, Config, Data, Doc, Git, Image, Shell, Video, Web};
+
 /// The icon of an entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Icon {
     /// The glyph in the Private Use Area of a Nerd Font.
     pub glyph: char,
-    /// The color as red, green and blue. `None` uses the color of the name.
-    pub color: Option<(u8, u8, u8)>,
+    /// The color of the icon.
+    pub color: IconColor,
 }
 
-const fn icon(glyph: char, color: Option<(u8, u8, u8)>) -> Icon {
+/// The color of an icon.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IconColor {
+    /// Use the color of the name.
+    Name,
+    /// Use the color that the theme gives to an icon group.
+    Group(IconGroup),
+}
+
+/// An icon group. Each group has one color in each theme.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum IconGroup {
+    /// Source code files and code projects.
+    Code,
+    /// Shell scripts and build scripts.
+    Shell,
+    /// Configuration files.
+    Config,
+    /// Documents, books and presentations.
+    Doc,
+    /// Web files, for example HTML, CSS and JSON.
+    Web,
+    /// Tables of data, for example CSV and spreadsheets.
+    Data,
+    /// Images.
+    Image,
+    /// Audio files.
+    Audio,
+    /// Video files.
+    Video,
+    /// Archives and packages.
+    Archive,
+    /// Files of Git.
+    Git,
+}
+
+impl IconGroup {
+    /// All icon groups.
+    pub const ALL: [Self; 11] = [
+        Self::Code,
+        Self::Shell,
+        Self::Config,
+        Self::Doc,
+        Self::Web,
+        Self::Data,
+        Self::Image,
+        Self::Audio,
+        Self::Video,
+        Self::Archive,
+        Self::Git,
+    ];
+
+    /// The name of the group in a theme file, in snake case.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Code => "code",
+            Self::Shell => "shell",
+            Self::Config => "config",
+            Self::Doc => "doc",
+            Self::Web => "web",
+            Self::Data => "data",
+            Self::Image => "image",
+            Self::Audio => "audio",
+            Self::Video => "video",
+            Self::Archive => "archive",
+            Self::Git => "git",
+        }
+    }
+
+    /// Find a group by the name in a theme file.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|g| g.key() == key)
+    }
+}
+
+const fn icon(glyph: char, color: IconColor) -> Icon {
     Icon { glyph, color }
 }
 
-/// The icon of the parent row `..`.
-pub const PARENT: Icon = icon('\u{f062}', None);
-const DIR: Icon = icon('\u{e5ff}', None);
-const FILE: Icon = icon('\u{f016}', None);
-const EXEC: Icon = icon('\u{f489}', None);
-const LINK_FILE: Icon = icon('\u{f481}', None);
-const LINK_DIR: Icon = icon('\u{f482}', None);
-const BROKEN: Icon = icon('\u{f127}', None);
-const SOCKET: Icon = icon('\u{f1e6}', None);
-const FIFO: Icon = icon('\u{f0ec}', None);
-const DEVICE: Icon = icon('\u{f0a0}', None);
+const fn g(group: IconGroup) -> IconColor {
+    IconColor::Group(group)
+}
 
-const RUST: (u8, u8, u8) = (0xde, 0xa5, 0x84);
-const SHELL: (u8, u8, u8) = (0x89, 0xe0, 0x51);
-const CONFIG: (u8, u8, u8) = (0x9e, 0x9e, 0x9e);
-const DOC: (u8, u8, u8) = (0x42, 0xa5, 0xf5);
-const IMAGE: (u8, u8, u8) = (0xa0, 0x74, 0xc4);
-const AUDIO: (u8, u8, u8) = (0xc6, 0x78, 0xdd);
-const VIDEO: (u8, u8, u8) = (0xfd, 0x97, 0x1f);
-const ARCHIVE: (u8, u8, u8) = (0xec, 0xa5, 0x17);
-const GIT: (u8, u8, u8) = (0xf1, 0x4e, 0x32);
+/// The icon of the parent row `..`.
+pub const PARENT: Icon = icon('\u{f062}', IconColor::Name);
+const DIR: Icon = icon('\u{e5ff}', IconColor::Name);
+const FILE: Icon = icon('\u{f016}', IconColor::Name);
+const EXEC: Icon = icon('\u{f489}', IconColor::Name);
+const LINK_FILE: Icon = icon('\u{f481}', IconColor::Name);
+const LINK_DIR: Icon = icon('\u{f482}', IconColor::Name);
+const BROKEN: Icon = icon('\u{f127}', IconColor::Name);
+const SOCKET: Icon = icon('\u{f1e6}', IconColor::Name);
+const FIFO: Icon = icon('\u{f0ec}', IconColor::Name);
+const DEVICE: Icon = icon('\u{f0a0}', IconColor::Name);
 
 /// Icons for directory names. The name is in lower case.
 const DIR_NAMES: &[(&str, Icon)] = &[
-    (".git", icon('\u{e5fb}', Some(GIT))),
-    (".github", icon('\u{e5fd}', None)),
-    (".config", icon('\u{e5fc}', None)),
-    ("node_modules", icon('\u{e5fa}', Some((0xcb, 0x38, 0x37)))),
+    (".git", icon('\u{e5fb}', g(Git))),
+    (".github", icon('\u{e5fd}', IconColor::Name)),
+    (".config", icon('\u{e5fc}', IconColor::Name)),
+    ("node_modules", icon('\u{e5fa}', g(Code))),
 ];
 
 /// Icons for file names. The name is in lower case.
 const FILE_NAMES: &[(&str, Icon)] = &[
-    ("cargo.toml", icon('\u{e7a8}', Some(RUST))),
-    ("cargo.lock", icon('\u{e7a8}', Some(RUST))),
-    ("makefile", icon('\u{f489}', Some(SHELL))),
-    ("dockerfile", icon('\u{f308}', Some((0x24, 0x96, 0xed)))),
-    ("license", icon('\u{f02d}', Some((0xd0, 0xbf, 0x41)))),
-    ("readme", icon('\u{f48a}', Some(DOC))),
-    ("readme.md", icon('\u{f48a}', Some(DOC))),
-    (".gitignore", icon('\u{e702}', Some(GIT))),
-    (".gitattributes", icon('\u{e702}', Some(GIT))),
-    (".gitmodules", icon('\u{e702}', Some(GIT))),
+    ("cargo.toml", icon('\u{e7a8}', g(Code))),
+    ("cargo.lock", icon('\u{e7a8}', g(Code))),
+    ("makefile", icon('\u{f489}', g(Shell))),
+    ("dockerfile", icon('\u{f308}', g(Config))),
+    ("license", icon('\u{f02d}', g(Doc))),
+    ("readme", icon('\u{f48a}', g(Doc))),
+    ("readme.md", icon('\u{f48a}', g(Doc))),
+    (".gitignore", icon('\u{e702}', g(Git))),
+    (".gitattributes", icon('\u{e702}', g(Git))),
+    (".gitmodules", icon('\u{e702}', g(Git))),
 ];
 
 /// Icons for extensions. The extension is in lower case.
 const EXTENSIONS: &[(&str, Icon)] = &[
-    ("rs", icon('\u{e7a8}', Some(RUST))),
-    ("py", icon('\u{e606}', Some((0x37, 0x76, 0xab)))),
-    ("js", icon('\u{e74e}', Some((0xf1, 0xe0, 0x5a)))),
-    ("mjs", icon('\u{e74e}', Some((0xf1, 0xe0, 0x5a)))),
-    ("ts", icon('\u{e628}', Some((0x31, 0x78, 0xc6)))),
-    ("jsx", icon('\u{e7ba}', Some((0x61, 0xda, 0xfb)))),
-    ("tsx", icon('\u{e7ba}', Some((0x61, 0xda, 0xfb)))),
-    ("go", icon('\u{e626}', Some((0x00, 0xad, 0xd8)))),
-    ("c", icon('\u{e61e}', Some((0xa8, 0xb9, 0xcc)))),
-    ("h", icon('\u{e61e}', Some((0xa8, 0xb9, 0xcc)))),
-    ("cpp", icon('\u{e61d}', Some((0xf3, 0x4b, 0x7d)))),
-    ("cc", icon('\u{e61d}', Some((0xf3, 0x4b, 0x7d)))),
-    ("hpp", icon('\u{e61d}', Some((0xf3, 0x4b, 0x7d)))),
-    ("java", icon('\u{e738}', Some((0xb0, 0x72, 0x19)))),
-    ("kt", icon('\u{e634}', Some((0xa9, 0x7b, 0xff)))),
-    ("rb", icon('\u{e21e}', Some((0xcc, 0x34, 0x2d)))),
-    ("php", icon('\u{e73d}', Some((0x77, 0x7b, 0xb4)))),
-    ("lua", icon('\u{e620}', Some((0x51, 0xa0, 0xcf)))),
-    ("sh", icon('\u{f489}', Some(SHELL))),
-    ("bash", icon('\u{f489}', Some(SHELL))),
-    ("zsh", icon('\u{f489}', Some(SHELL))),
-    ("fish", icon('\u{f489}', Some(SHELL))),
-    ("html", icon('\u{f13b}', Some((0xe3, 0x4c, 0x26)))),
-    ("htm", icon('\u{f13b}', Some((0xe3, 0x4c, 0x26)))),
-    ("css", icon('\u{e749}', Some((0x42, 0xa5, 0xf5)))),
-    ("scss", icon('\u{e603}', Some((0xc6, 0x53, 0x8c)))),
-    ("json", icon('\u{e60b}', Some((0xcb, 0xcb, 0x41)))),
-    ("toml", icon('\u{f013}', Some(CONFIG))),
-    ("yaml", icon('\u{f013}', Some(CONFIG))),
-    ("yml", icon('\u{f013}', Some(CONFIG))),
-    ("ini", icon('\u{f013}', Some(CONFIG))),
-    ("conf", icon('\u{f013}', Some(CONFIG))),
-    ("cfg", icon('\u{f013}', Some(CONFIG))),
-    ("xml", icon('\u{f121}', Some((0xe3, 0x79, 0x33)))),
-    ("md", icon('\u{f48a}', Some(DOC))),
-    ("txt", icon('\u{f15c}', None)),
-    ("log", icon('\u{f15c}', None)),
-    ("pdf", icon('\u{f1c1}', Some((0xf4, 0x0f, 0x02)))),
-    ("doc", icon('\u{f1c2}', Some((0x2b, 0x57, 0x9a)))),
-    ("docx", icon('\u{f1c2}', Some((0x2b, 0x57, 0x9a)))),
-    ("odt", icon('\u{f1c2}', Some((0x2b, 0x57, 0x9a)))),
-    ("xls", icon('\u{f1c3}', Some((0x21, 0x73, 0x46)))),
-    ("xlsx", icon('\u{f1c3}', Some((0x21, 0x73, 0x46)))),
-    ("ods", icon('\u{f1c3}', Some((0x21, 0x73, 0x46)))),
-    ("csv", icon('\u{f1c3}', Some((0x21, 0x73, 0x46)))),
-    ("ppt", icon('\u{f1c4}', Some((0xd2, 0x47, 0x26)))),
-    ("pptx", icon('\u{f1c4}', Some((0xd2, 0x47, 0x26)))),
-    ("odp", icon('\u{f1c4}', Some((0xd2, 0x47, 0x26)))),
-    ("png", icon('\u{f1c5}', Some(IMAGE))),
-    ("jpg", icon('\u{f1c5}', Some(IMAGE))),
-    ("jpeg", icon('\u{f1c5}', Some(IMAGE))),
-    ("gif", icon('\u{f1c5}', Some(IMAGE))),
-    ("bmp", icon('\u{f1c5}', Some(IMAGE))),
-    ("webp", icon('\u{f1c5}', Some(IMAGE))),
-    ("svg", icon('\u{f1c5}', Some(IMAGE))),
-    ("ico", icon('\u{f1c5}', Some(IMAGE))),
-    ("tif", icon('\u{f1c5}', Some(IMAGE))),
-    ("tiff", icon('\u{f1c5}', Some(IMAGE))),
-    ("mp3", icon('\u{f1c7}', Some(AUDIO))),
-    ("flac", icon('\u{f1c7}', Some(AUDIO))),
-    ("ogg", icon('\u{f1c7}', Some(AUDIO))),
-    ("opus", icon('\u{f1c7}', Some(AUDIO))),
-    ("wav", icon('\u{f1c7}', Some(AUDIO))),
-    ("m4a", icon('\u{f1c7}', Some(AUDIO))),
-    ("m4b", icon('\u{f1c7}', Some(AUDIO))),
-    ("aac", icon('\u{f1c7}', Some(AUDIO))),
-    ("oga", icon('\u{f1c7}', Some(AUDIO))),
-    ("wma", icon('\u{f1c7}', Some(AUDIO))),
-    ("ape", icon('\u{f1c7}', Some(AUDIO))),
-    ("alac", icon('\u{f1c7}', Some(AUDIO))),
-    ("aif", icon('\u{f1c7}', Some(AUDIO))),
-    ("aiff", icon('\u{f1c7}', Some(AUDIO))),
-    ("mid", icon('\u{f1c7}', Some(AUDIO))),
-    ("midi", icon('\u{f1c7}', Some(AUDIO))),
-    ("mka", icon('\u{f1c7}', Some(AUDIO))),
-    ("mp4", icon('\u{f1c8}', Some(VIDEO))),
-    ("m4v", icon('\u{f1c8}', Some(VIDEO))),
-    ("mkv", icon('\u{f1c8}', Some(VIDEO))),
-    ("webm", icon('\u{f1c8}', Some(VIDEO))),
-    ("avi", icon('\u{f1c8}', Some(VIDEO))),
-    ("mov", icon('\u{f1c8}', Some(VIDEO))),
-    ("wmv", icon('\u{f1c8}', Some(VIDEO))),
-    ("flv", icon('\u{f1c8}', Some(VIDEO))),
-    ("mpg", icon('\u{f1c8}', Some(VIDEO))),
-    ("mpeg", icon('\u{f1c8}', Some(VIDEO))),
-    ("3gp", icon('\u{f1c8}', Some(VIDEO))),
-    ("heic", icon('\u{f1c5}', Some(IMAGE))),
-    ("heif", icon('\u{f1c5}', Some(IMAGE))),
-    ("avif", icon('\u{f1c5}', Some(IMAGE))),
-    ("jxl", icon('\u{f1c5}', Some(IMAGE))),
-    ("raw", icon('\u{f1c5}', Some(IMAGE))),
-    ("cr2", icon('\u{f1c5}', Some(IMAGE))),
-    ("nef", icon('\u{f1c5}', Some(IMAGE))),
-    ("dng", icon('\u{f1c5}', Some(IMAGE))),
-    ("psd", icon('\u{f1c5}', Some(IMAGE))),
-    ("xcf", icon('\u{f1c5}', Some(IMAGE))),
-    ("epub", icon('\u{f02d}', Some(DOC))),
-    ("mobi", icon('\u{f02d}', Some(DOC))),
-    ("azw3", icon('\u{f02d}', Some(DOC))),
-    ("djvu", icon('\u{f02d}', Some(DOC))),
-    ("rtf", icon('\u{f1c2}', Some((0x2b, 0x57, 0x9a)))),
-    ("lz4", icon('\u{f410}', Some(ARCHIVE))),
-    ("lzma", icon('\u{f410}', Some(ARCHIVE))),
-    ("cab", icon('\u{f410}', Some(ARCHIVE))),
-    ("jar", icon('\u{f410}', Some(ARCHIVE))),
-    ("apk", icon('\u{f410}', Some(ARCHIVE))),
-    ("appimage", icon('\u{f489}', Some(SHELL))),
-    ("zip", icon('\u{f410}', Some(ARCHIVE))),
-    ("tar", icon('\u{f410}', Some(ARCHIVE))),
-    ("gz", icon('\u{f410}', Some(ARCHIVE))),
-    ("tgz", icon('\u{f410}', Some(ARCHIVE))),
-    ("bz2", icon('\u{f410}', Some(ARCHIVE))),
-    ("xz", icon('\u{f410}', Some(ARCHIVE))),
-    ("zst", icon('\u{f410}', Some(ARCHIVE))),
-    ("7z", icon('\u{f410}', Some(ARCHIVE))),
-    ("rar", icon('\u{f410}', Some(ARCHIVE))),
-    ("iso", icon('\u{f410}', Some(ARCHIVE))),
-    ("deb", icon('\u{f410}', Some(ARCHIVE))),
-    ("rpm", icon('\u{f410}', Some(ARCHIVE))),
-    ("ttf", icon('\u{f031}', None)),
-    ("otf", icon('\u{f031}', None)),
-    ("woff", icon('\u{f031}', None)),
-    ("woff2", icon('\u{f031}', None)),
-    ("lock", icon('\u{f023}', Some(CONFIG))),
-    ("db", icon('\u{f1c0}', None)),
-    ("sqlite", icon('\u{f1c0}', None)),
-    ("diff", icon('\u{f440}', None)),
-    ("patch", icon('\u{f440}', None)),
+    ("rs", icon('\u{e7a8}', g(Code))),
+    ("py", icon('\u{e606}', g(Code))),
+    ("js", icon('\u{e74e}', g(Code))),
+    ("mjs", icon('\u{e74e}', g(Code))),
+    ("ts", icon('\u{e628}', g(Code))),
+    ("jsx", icon('\u{e7ba}', g(Code))),
+    ("tsx", icon('\u{e7ba}', g(Code))),
+    ("go", icon('\u{e626}', g(Code))),
+    ("c", icon('\u{e61e}', g(Code))),
+    ("h", icon('\u{e61e}', g(Code))),
+    ("cpp", icon('\u{e61d}', g(Code))),
+    ("cc", icon('\u{e61d}', g(Code))),
+    ("hpp", icon('\u{e61d}', g(Code))),
+    ("java", icon('\u{e738}', g(Code))),
+    ("kt", icon('\u{e634}', g(Code))),
+    ("rb", icon('\u{e21e}', g(Code))),
+    ("php", icon('\u{e73d}', g(Code))),
+    ("lua", icon('\u{e620}', g(Code))),
+    ("sh", icon('\u{f489}', g(Shell))),
+    ("bash", icon('\u{f489}', g(Shell))),
+    ("zsh", icon('\u{f489}', g(Shell))),
+    ("fish", icon('\u{f489}', g(Shell))),
+    ("html", icon('\u{f13b}', g(Web))),
+    ("htm", icon('\u{f13b}', g(Web))),
+    ("css", icon('\u{e749}', g(Web))),
+    ("scss", icon('\u{e603}', g(Web))),
+    ("json", icon('\u{e60b}', g(Web))),
+    ("toml", icon('\u{f013}', g(Config))),
+    ("yaml", icon('\u{f013}', g(Config))),
+    ("yml", icon('\u{f013}', g(Config))),
+    ("ini", icon('\u{f013}', g(Config))),
+    ("conf", icon('\u{f013}', g(Config))),
+    ("cfg", icon('\u{f013}', g(Config))),
+    ("xml", icon('\u{f121}', g(Web))),
+    ("md", icon('\u{f48a}', g(Doc))),
+    ("txt", icon('\u{f15c}', IconColor::Name)),
+    ("log", icon('\u{f15c}', IconColor::Name)),
+    ("pdf", icon('\u{f1c1}', g(Doc))),
+    ("doc", icon('\u{f1c2}', g(Doc))),
+    ("docx", icon('\u{f1c2}', g(Doc))),
+    ("odt", icon('\u{f1c2}', g(Doc))),
+    ("xls", icon('\u{f1c3}', g(Data))),
+    ("xlsx", icon('\u{f1c3}', g(Data))),
+    ("ods", icon('\u{f1c3}', g(Data))),
+    ("csv", icon('\u{f1c3}', g(Data))),
+    ("ppt", icon('\u{f1c4}', g(Doc))),
+    ("pptx", icon('\u{f1c4}', g(Doc))),
+    ("odp", icon('\u{f1c4}', g(Doc))),
+    ("png", icon('\u{f1c5}', g(Image))),
+    ("jpg", icon('\u{f1c5}', g(Image))),
+    ("jpeg", icon('\u{f1c5}', g(Image))),
+    ("gif", icon('\u{f1c5}', g(Image))),
+    ("bmp", icon('\u{f1c5}', g(Image))),
+    ("webp", icon('\u{f1c5}', g(Image))),
+    ("svg", icon('\u{f1c5}', g(Image))),
+    ("ico", icon('\u{f1c5}', g(Image))),
+    ("tif", icon('\u{f1c5}', g(Image))),
+    ("tiff", icon('\u{f1c5}', g(Image))),
+    ("mp3", icon('\u{f1c7}', g(Audio))),
+    ("flac", icon('\u{f1c7}', g(Audio))),
+    ("ogg", icon('\u{f1c7}', g(Audio))),
+    ("opus", icon('\u{f1c7}', g(Audio))),
+    ("wav", icon('\u{f1c7}', g(Audio))),
+    ("m4a", icon('\u{f1c7}', g(Audio))),
+    ("m4b", icon('\u{f1c7}', g(Audio))),
+    ("aac", icon('\u{f1c7}', g(Audio))),
+    ("oga", icon('\u{f1c7}', g(Audio))),
+    ("wma", icon('\u{f1c7}', g(Audio))),
+    ("ape", icon('\u{f1c7}', g(Audio))),
+    ("alac", icon('\u{f1c7}', g(Audio))),
+    ("aif", icon('\u{f1c7}', g(Audio))),
+    ("aiff", icon('\u{f1c7}', g(Audio))),
+    ("mid", icon('\u{f1c7}', g(Audio))),
+    ("midi", icon('\u{f1c7}', g(Audio))),
+    ("mka", icon('\u{f1c7}', g(Audio))),
+    ("mp4", icon('\u{f1c8}', g(Video))),
+    ("m4v", icon('\u{f1c8}', g(Video))),
+    ("mkv", icon('\u{f1c8}', g(Video))),
+    ("webm", icon('\u{f1c8}', g(Video))),
+    ("avi", icon('\u{f1c8}', g(Video))),
+    ("mov", icon('\u{f1c8}', g(Video))),
+    ("wmv", icon('\u{f1c8}', g(Video))),
+    ("flv", icon('\u{f1c8}', g(Video))),
+    ("mpg", icon('\u{f1c8}', g(Video))),
+    ("mpeg", icon('\u{f1c8}', g(Video))),
+    ("3gp", icon('\u{f1c8}', g(Video))),
+    ("heic", icon('\u{f1c5}', g(Image))),
+    ("heif", icon('\u{f1c5}', g(Image))),
+    ("avif", icon('\u{f1c5}', g(Image))),
+    ("jxl", icon('\u{f1c5}', g(Image))),
+    ("raw", icon('\u{f1c5}', g(Image))),
+    ("cr2", icon('\u{f1c5}', g(Image))),
+    ("nef", icon('\u{f1c5}', g(Image))),
+    ("dng", icon('\u{f1c5}', g(Image))),
+    ("psd", icon('\u{f1c5}', g(Image))),
+    ("xcf", icon('\u{f1c5}', g(Image))),
+    ("epub", icon('\u{f02d}', g(Doc))),
+    ("mobi", icon('\u{f02d}', g(Doc))),
+    ("azw3", icon('\u{f02d}', g(Doc))),
+    ("djvu", icon('\u{f02d}', g(Doc))),
+    ("rtf", icon('\u{f1c2}', g(Doc))),
+    ("lz4", icon('\u{f410}', g(Archive))),
+    ("lzma", icon('\u{f410}', g(Archive))),
+    ("cab", icon('\u{f410}', g(Archive))),
+    ("jar", icon('\u{f410}', g(Archive))),
+    ("apk", icon('\u{f410}', g(Archive))),
+    ("appimage", icon('\u{f489}', g(Shell))),
+    ("zip", icon('\u{f410}', g(Archive))),
+    ("tar", icon('\u{f410}', g(Archive))),
+    ("gz", icon('\u{f410}', g(Archive))),
+    ("tgz", icon('\u{f410}', g(Archive))),
+    ("bz2", icon('\u{f410}', g(Archive))),
+    ("xz", icon('\u{f410}', g(Archive))),
+    ("zst", icon('\u{f410}', g(Archive))),
+    ("7z", icon('\u{f410}', g(Archive))),
+    ("rar", icon('\u{f410}', g(Archive))),
+    ("iso", icon('\u{f410}', g(Archive))),
+    ("deb", icon('\u{f410}', g(Archive))),
+    ("rpm", icon('\u{f410}', g(Archive))),
+    ("ttf", icon('\u{f031}', IconColor::Name)),
+    ("otf", icon('\u{f031}', IconColor::Name)),
+    ("woff", icon('\u{f031}', IconColor::Name)),
+    ("woff2", icon('\u{f031}', IconColor::Name)),
+    ("lock", icon('\u{f023}', g(Config))),
+    ("db", icon('\u{f1c0}', IconColor::Name)),
+    ("sqlite", icon('\u{f1c0}', IconColor::Name)),
+    ("diff", icon('\u{f440}', IconColor::Name)),
+    ("patch", icon('\u{f440}', IconColor::Name)),
 ];
 
 fn lookup(table: &[(&str, Icon)], key: &str) -> Option<Icon> {
@@ -204,17 +275,17 @@ fn lookup(table: &[(&str, Icon)], key: &str) -> Option<Icon> {
 
 /// The icon kinds that the section `[file_icons]` of the config can use.
 const KINDS: &[(&str, Icon)] = &[
-    ("audio", icon('\u{f1c7}', Some(AUDIO))),
-    ("video", icon('\u{f1c8}', Some(VIDEO))),
-    ("image", icon('\u{f1c5}', Some(IMAGE))),
-    ("archive", icon('\u{f410}', Some(ARCHIVE))),
-    ("document", icon('\u{f1c2}', Some((0x2b, 0x57, 0x9a)))),
-    ("book", icon('\u{f02d}', Some(DOC))),
-    ("text", icon('\u{f15c}', None)),
-    ("code", icon('\u{f121}', None)),
-    ("config", icon('\u{f013}', Some(CONFIG))),
-    ("font", icon('\u{f031}', None)),
-    ("database", icon('\u{f1c0}', None)),
+    ("audio", icon('\u{f1c7}', g(Audio))),
+    ("video", icon('\u{f1c8}', g(Video))),
+    ("image", icon('\u{f1c5}', g(Image))),
+    ("archive", icon('\u{f410}', g(Archive))),
+    ("document", icon('\u{f1c2}', g(Doc))),
+    ("book", icon('\u{f02d}', g(Doc))),
+    ("text", icon('\u{f15c}', IconColor::Name)),
+    ("code", icon('\u{f121}', IconColor::Name)),
+    ("config", icon('\u{f013}', g(Config))),
+    ("font", icon('\u{f031}', IconColor::Name)),
+    ("database", icon('\u{f1c0}', IconColor::Name)),
     ("executable", EXEC),
     ("file", FILE),
 ];
@@ -344,6 +415,24 @@ mod tests {
         for (ext, _) in EXTENSIONS {
             assert!(seen.insert(ext), "{ext}");
         }
+    }
+
+    #[test]
+    fn colors_are_groups_or_the_name() {
+        let color = |n: &str| for_entry(&entry(n, EntryKind::File, 0o644)).color;
+        assert_eq!(color("a.rs"), IconColor::Group(IconGroup::Code));
+        assert_eq!(color("a.mp3"), IconColor::Group(IconGroup::Audio));
+        assert_eq!(color("a.zip"), IconColor::Group(IconGroup::Archive));
+        assert_eq!(color("a.txt"), IconColor::Name);
+        assert_eq!(color("plain"), IconColor::Name);
+    }
+
+    #[test]
+    fn group_keys_round_trip() {
+        for g in IconGroup::ALL {
+            assert_eq!(IconGroup::from_key(g.key()), Some(g));
+        }
+        assert_eq!(IconGroup::from_key("nothing"), None);
     }
 
     #[test]

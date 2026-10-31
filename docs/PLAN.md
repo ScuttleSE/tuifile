@@ -543,6 +543,15 @@ theme gives each color that the file does not set. A file without
     accent = "#f5c2e7"
     marked = "#fab387"
 
+A theme also gives a color to each icon group. See "Icons". The
+optional table `[icon_colors]` sets these colors. Each key is the name
+of an icon group. Each value is `#rrggbb`. An unknown key is an error.
+Example:
+
+    base = "mocha"
+    [icon_colors]
+    audio = "#f5c2e7"
+
 ### Theme menu
 
 Alt+T opens the theme menu. The menu shows the built-in themes, then
@@ -586,10 +595,30 @@ are `audio`, `video`, `image`, `archive`, `document`, `book`, `text`,
     "m4b" = "audio"
     "nfo" = "txt"
 
-The comparison ignores the case of the letters. An icon can have its
-own color, for example orange for Rust files. An icon without a color
-uses the color of the name. The color of an icon does not change with
-the theme. The cursor line and the marks change only the name.
+The comparison ignores the case of the letters.
+
+An icon belongs to an icon group or to no group. The theme gives one
+color to each icon group. Thus the icon colors always fit the theme.
+An icon without a group uses the color of the name. The icon of a
+`[file_icons]` entry keeps the group of the icon kind or of the
+extension that the value names. The section cannot set a color. The
+cursor line and the marks change only the name.
+
+| Icon group | Use | Default color |
+|---|---|---|
+| `code` | Source code files. | Accent |
+| `shell` | Shell scripts and `Makefile`. | OK |
+| `config` | Configuration files, `Dockerfile`. | Muted |
+| `doc` | Documents, books, presentations. | Accent2 |
+| `web` | HTML, CSS, JSON, XML. | Mix of Accent and Crit |
+| `data` | CSV and spreadsheets. | Mix of OK and Accent2 |
+| `image` | Images. | Mix of Accent and Accent2 |
+| `audio` | Audio files. | Mix of Accent2 and Crit |
+| `video` | Video files. | Warn |
+| `archive` | Archives and packages. | Mix of Warn and OK |
+| `git` | Files and directories of Git. | Crit |
+
+A mix is the mean of the two colors, for each of red, green and blue.
 
 In window mode, the program has a built-in Nerd Font: Symbols Nerd
 Font Mono. The font has the MIT license. The file is in

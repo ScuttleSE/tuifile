@@ -4,9 +4,11 @@
 //! The key `base` names a theme that gives the colors that the file
 //! does not set. Without `base`, the file must set the nine main colors.
 
-use std::{fmt, fs, io, path::Path, str::FromStr};
+use std::{collections::BTreeMap, fmt, fs, io, path::Path, str::FromStr};
 
 use serde::Deserialize;
+
+use crate::icon::IconGroup;
 
 /// A color with red, green and blue parts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,8 @@ pub enum ThemeError {
     Missing(&'static str),
     /// The `base` theme is not a built-in theme.
     UnknownBase(String),
+    /// A key of `[icon_colors]` is not the name of an icon group.
+    IconGroup(String),
     /// The TOML text is not correct.
     Toml(String),
 }
@@ -52,6 +56,7 @@ impl fmt::Display for ThemeError {
             Self::Color(v) => write!(f, "The color \"{v}\" is not in the form #rrggbb"),
             Self::Missing(k) => write!(f, "The color \"{k}\" is missing"),
             Self::UnknownBase(b) => write!(f, "The base theme \"{b}\" does not exist"),
+            Self::IconGroup(g) => write!(f, "The icon group \"{g}\" does not exist"),
             Self::Toml(e) => write!(f, "{e}"),
         }
     }
@@ -108,6 +113,8 @@ pub struct Theme {
     pub symlink: Rgb,
     /// The border of the inactive panel.
     pub panel_inactive: Rgb,
+    /// The colors of the icon groups, in the order of `IconGroup::ALL`.
+    icon_colors: [Rgb; IconGroup::ALL.len()],
 }
 
 /// The name of the default theme.
@@ -235,6 +242,39 @@ impl Theme {
             exec: ok,
             symlink: accent2,
             panel_inactive: dim,
+            icon_colors: [Rgb(0, 0, 0); IconGroup::ALL.len()],
+        }
+        .with_icon_colors()
+    }
+
+    fn with_icon_colors(mut self) -> Self {
+        self.default_icon_colors();
+        self
+    }
+
+    /// The color of an icon group.
+    pub fn icon_color(&self, group: IconGroup) -> Rgb {
+        self.icon_colors[group as usize]
+    }
+
+    /// The default colors of the icon groups. They come from the
+    /// colors of the theme.
+    fn default_icon_colors(&mut self) {
+        let mix = |a: Rgb, b: Rgb| Rgb(avg(a.0, b.0), avg(a.1, b.1), avg(a.2, b.2));
+        for g in IconGroup::ALL {
+            self.icon_colors[g as usize] = match g {
+                IconGroup::Code => self.accent,
+                IconGroup::Shell => self.ok,
+                IconGroup::Config => self.muted,
+                IconGroup::Doc => self.accent2,
+                IconGroup::Web => mix(self.accent, self.crit),
+                IconGroup::Data => mix(self.ok, self.accent2),
+                IconGroup::Image => mix(self.accent, self.accent2),
+                IconGroup::Audio => mix(self.accent2, self.crit),
+                IconGroup::Video => self.warn,
+                IconGroup::Archive => mix(self.warn, self.ok),
+                IconGroup::Git => self.crit,
+            };
         }
     }
 
@@ -286,8 +326,18 @@ impl Theme {
         t.exec = extra(&f.exec, t.exec)?;
         t.symlink = extra(&f.symlink, t.symlink)?;
         t.panel_inactive = extra(&f.panel_inactive, t.panel_inactive)?;
+        t.default_icon_colors();
+        for (key, value) in f.icon_colors.iter().flatten() {
+            let group =
+                IconGroup::from_key(key).ok_or_else(|| ThemeError::IconGroup(key.clone()))?;
+            t.icon_colors[group as usize] = value.parse()?;
+        }
         Ok(t)
     }
+}
+
+fn avg(a: u8, b: u8) -> u8 {
+    u8::try_from((u16::from(a) + u16::from(b)) / 2).unwrap_or(u8::MAX)
 }
 
 /// The keys of a theme file.
@@ -311,6 +361,7 @@ struct ThemeFile {
     exec: Option<String>,
     symlink: Option<String>,
     panel_inactive: Option<String>,
+    icon_colors: Option<BTreeMap<String, String>>,
 }
 
 /// The themes of a directory and the errors that the read found.
@@ -434,6 +485,42 @@ mod tests {
             Theme::parse("x", "base = \"amber\"\ncolour = \"#000000\""),
             Err(ThemeError::Toml(_))
         ));
+    }
+
+    #[test]
+    fn every_theme_colors_every_icon_group() {
+        for n in Theme::builtin_names() {
+            let t = Theme::builtin(n).unwrap();
+            assert_eq!(t.icon_color(IconGroup::Code), t.accent);
+            assert_eq!(t.icon_color(IconGroup::Git), t.crit);
+            let colors: Vec<_> = IconGroup::ALL.iter().map(|g| t.icon_color(*g)).collect();
+            let mut unique = colors.clone();
+            unique.sort_by_key(|c| (c.0, c.1, c.2));
+            unique.dedup();
+            assert!(unique.len() >= 8, "{n}: {}", unique.len());
+        }
+    }
+
+    #[test]
+    fn icon_colors_follow_the_palette_and_can_be_set() {
+        let t = Theme::parse("x", "base = \"mocha\"\naccent = \"#010203\"").unwrap();
+        assert_eq!(t.icon_color(IconGroup::Code), Rgb(1, 2, 3));
+        let text = "base = \"mocha\"\n[icon_colors]\naudio = \"#0a0b0c\"\n";
+        let t = Theme::parse("x", text).unwrap();
+        let m = Theme::builtin("mocha").unwrap();
+        assert_eq!(t.icon_color(IconGroup::Audio), Rgb(10, 11, 12));
+        assert_eq!(
+            t.icon_color(IconGroup::Video),
+            m.icon_color(IconGroup::Video)
+        );
+        assert_eq!(
+            Theme::parse("x", "base = \"mocha\"\n[icon_colors]\nfoo = \"#000000\"").unwrap_err(),
+            ThemeError::IconGroup("foo".into())
+        );
+        assert_eq!(
+            Theme::parse("x", "base = \"mocha\"\n[icon_colors]\ncode = \"red\"").unwrap_err(),
+            ThemeError::Color("red".into())
+        );
     }
 
     #[test]
