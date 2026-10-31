@@ -1038,6 +1038,7 @@ remote VFS use the same servers in the process of the test.
 | 9 | Add the search (`nucleo`), multi-rename, the directory compare and the preview panel. |
 | 10 | Add SFTP, then FTP. |
 | 11 | Find the known critical bugs and CVEs of Midnight Commander and Double Commander. Check tuifile for each problem. Fix the problems. Add a test for each fix. |
+| 12 | Add releases. `cargo xtask release` builds the binaries and uploads a release to Gitea. `cargo xtask push` pushes and then makes a release. The version is `0.1.N`. N is the number of commits after the tag `v0.1.0`. |
 
 Each milestone ends with a UAT. The user tests the look and feel. The
 milestone is complete only when the user approves the UAT. `AGENTS.md`
