@@ -377,6 +377,7 @@ frame. A `notify` watcher reads the file again after each change.
 | `[keys]` | Changes to the keymap. See "Keymap changes". | No changes. |
 | `[open]` | File associations. See "File associations". | `xdg-open` for each file. |
 | `[[preview]]` | Previewers of the viewer. See "Previewers from the config". | No previewers. |
+| `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode when the window finds a Nerd Font. |
 
 When the config has `theme`, the theme menu does not change the theme
 at the next start. Remove `theme` from the config to keep the selection
@@ -403,8 +404,8 @@ editors write a new file and rename it. When the changes stop for
   writes of the association editor and of the connection menu do not
   start a reload.
 
-The reload changes the keymap, the external programs, `[open]` and the
-connections. It changes the theme only when the key `theme` changes.
+The reload changes the keymap, the external programs, `[open]`, the
+icons and the connections. It changes the theme only when the key `theme` changes.
 A change of `[open]` closes the menu "Open with" and the association
 editor. A change of the connections closes the connection menu. The
 viewer reads `[[preview]]` again for each file. The reload does not
@@ -478,6 +479,36 @@ program shows the selected theme immediately.
 
 The state file keeps the name of the theme. In window mode, the
 background of the window also changes.
+
+## Icons
+
+The panels and the preview panel show an icon in front of each name.
+An icon is a glyph of a Nerd Font. The icon and a space use two
+columns. Thus the name column is two columns narrower.
+
+The module `icon` in `tuifile-core` selects the icon in this order:
+
+1. A broken link gets the icon of a broken link.
+2. The name of a directory or a file, for example `.git` or
+   `Cargo.toml`.
+3. The extension of a file, for example `rs` or `png`.
+4. The kind of the entry: directory, link, executable file, special
+   file or file.
+
+The comparison ignores the case of the letters. An icon can have its
+own color, for example orange for Rust files. An icon without a color
+uses the color of the name. The color of an icon does not change with
+the theme. The cursor line and the marks change only the name.
+
+In window mode, the program finds a Nerd Font with `fontdb`. First it
+tries "Symbols Nerd Font Mono" and "Symbols Nerd Font". Then it tries
+each family with "Nerd Font" in its name. The font is a fallback font
+after the main font. When the window finds a Nerd Font, the icons are
+on.
+
+In terminal mode, the program cannot read the font of the terminal.
+Thus the icons are off. Set `icons = true` when the terminal uses a
+Nerd Font. Set `icons = false` to remove the icons in window mode.
 
 ## File associations
 
@@ -1131,6 +1162,7 @@ remote VFS use the same servers in the process of the test.
 | 11 | Find the known critical bugs and CVEs of Midnight Commander and Double Commander. Check tuifile for each problem. Fix the problems. Add a test for each fix. |
 | 12 | Add releases. `cargo xtask release` builds the binaries and uploads a release to Gitea. `cargo xtask push` pushes and then makes a release. The version is `0.1.N`. N is the number of commits after the tag `v0.1.0`. |
 | 13 | Add drag and drop. The user can drop files on a panel, drag files from a panel to other programs and drag files between the panels. |
+| 14 | Add icons from a Nerd Font in front of the names. |
 
 Each milestone ends with a UAT. The user tests the look and feel. The
 milestone is complete only when the user approves the UAT. `AGENTS.md`

@@ -27,6 +27,8 @@ use". The tool `doclint` finds these words.
 | **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
 | **temporary file** | A file with the name `.tuifile-<random>.part`. A job writes the data to it first. Then the job renames it to the final name. | |
 | **pattern** | A text with wildcards, for example `*.txt`, that selects names. A `;` separates patterns. | "mask" |
+| **Nerd Font** | A font with many icon glyphs in the Unicode Private Use Area. tuifile uses it for the icons. | |
+| **icon** | A glyph of a Nerd Font in front of the name of an entry. It shows the type of the entry. | |
 | **progress dialog** | The dialog that shows the progress of the running job. | "progress bar window" |
 | **trash** | The trash directory of the desktop (freedesktop.org standard). Delete moves entries to the trash. | "recycle bin" |
 | **VFS** | Virtual file system. The interface that gives the same functions for local directories, archives and remote systems. | |
