@@ -325,7 +325,7 @@ of the panel. The row `..` is not a drop target.
 | Condition | Result |
 |---|---|
 | No modifier | The copy dialog opens. It shows the drop target. |
-| Shift (window mode only) | The move dialog opens. It shows the drop target. |
+| Shift (window mode only) | The move dialog opens. It shows the drop target. tuifile reads Shift only when its window has the keyboard focus, for example during a drag between the panels. |
 | All files are in the drop target | Nothing occurs. |
 | The tab is an archive or a result tab | An error shows in the status bar. |
 | The tab is on a server | The upload dialog opens. |
