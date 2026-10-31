@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Current milestone | None. All milestones and issues 1 and 2 are complete. |
-| Latest handoff | `docs/handoff/0063-uat-15-approved.md` |
+| Latest handoff | `docs/handoff/0064-font-size.md` |
 
 ## Milestones
 
