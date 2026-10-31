@@ -508,6 +508,10 @@ pub struct App {
     pub status_message: Option<(String, Severity)>,
     /// The colors.
     pub theme: Theme,
+    /// Show an icon in front of each name.
+    pub icons: bool,
+    /// The window found a Nerd Font. The config can change the icons.
+    pub icon_font: bool,
     /// The name of the theme in [`App::theme`].
     pub theme_name: String,
     /// The themes of the theme menu.
@@ -654,6 +658,8 @@ impl App {
             list_rows: ui::list_rows(24),
             status_message: None,
             theme: Theme::phosphor(),
+            icons: false,
+            icon_font: false,
             theme_name: tuifile_core::theme::DEFAULT_THEME.to_string(),
             themes: Settings::default().themes,
             theme_listener: None,
@@ -745,6 +751,7 @@ impl App {
         self.programs = programs;
         self.open_pairs = settings.config.open.clone();
         self.connections = settings.config.connections.clone();
+        self.icons = settings.config.icons.unwrap_or(self.icon_font);
         self.config_path = tuifile_core::config::config_dir().map(|d| d.join("config.toml"));
         settings.errors.extend(errors);
         let mut keymap = Keymap::double_commander();
@@ -824,6 +831,7 @@ impl App {
             self.connections = config.connections.clone();
             self.connect_menu = None;
         }
+        self.icons = config.icons.unwrap_or(self.icon_font);
         self.applied_config = config;
         self.status_message = Some(("Reloaded the config file".into(), Severity::Info));
         self.dirty = true;

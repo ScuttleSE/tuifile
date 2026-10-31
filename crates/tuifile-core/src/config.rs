@@ -43,6 +43,9 @@ pub struct Config {
     /// The saved remote connections, in the order of the file.
     #[serde(rename = "connection")]
     pub connections: Vec<Connection>,
+    /// Show an icon in front of each name. The icons need a Nerd Font.
+    /// `None` shows the icons only in window mode with a Nerd Font.
+    pub icons: Option<bool>,
 }
 
 /// A saved remote connection. It is one entry `[[connection]]` of the

@@ -10,6 +10,7 @@ pub mod config;
 pub mod display;
 pub mod entry;
 pub mod find;
+pub mod icon;
 pub mod ipc;
 pub mod location;
 pub mod ops;

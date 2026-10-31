@@ -19,8 +19,25 @@ fn load(db: &fontdb::Database, name: &str) -> Option<FontData> {
     Some(font)
 }
 
+/// Nerd Fonts for the icons. The first font found is used. Then the
+/// program tries each other font with "Nerd Font" in its family name.
+const ICONS: [&str; 2] = ["Symbols Nerd Font Mono", "Symbols Nerd Font"];
+
+/// Find a Nerd Font for the icons.
+fn icon_font(db: &fontdb::Database) -> Option<(String, FontData)> {
+    let others = db
+        .faces()
+        .flat_map(|f| f.families.iter().map(|(n, _)| n.clone()));
+    ICONS
+        .iter()
+        .map(|n| n.to_string())
+        .chain(others.filter(|n| n.contains("Nerd Font")))
+        .find_map(|n| load(db, &n).map(|f| (n, f)))
+}
+
 /// Make the font definitions. Fonts that are not installed are skipped.
-pub fn definitions() -> FontDefinitions {
+/// The flag is true when a Nerd Font for the icons is found.
+pub fn definitions() -> (FontDefinitions, bool) {
     let mut defs = FontDefinitions::default();
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
@@ -42,5 +59,18 @@ pub fn definitions() -> FontDefinitions {
             tracing::info!("fallback font: {name}");
         }
     }
-    defs
+    let icons = icon_font(&db);
+    let found = icons.is_some();
+    if let Some((name, font)) = icons {
+        defs.font_data.insert(name.clone(), font.into());
+        // The icon font comes after the main font. Other fallback fonts
+        // can use the same Private Use Area code points.
+        for family in [FontFamily::Monospace, FontFamily::Proportional] {
+            if let Some(list) = defs.families.get_mut(&family) {
+                list.insert(1.min(list.len()), name.clone());
+            }
+        }
+        tracing::info!("icon font: {name}");
+    }
+    (defs, found)
 }

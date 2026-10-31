@@ -7,12 +7,13 @@ use chrono::{DateTime, Local};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
 use tuifile_core::config::Connection;
 use tuifile_core::display::safe_name;
+use tuifile_core::icon;
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -163,9 +164,9 @@ fn draw_screen(frame: &mut Frame, app: &App) {
     };
     for (id, rect) in areas.panels.into_iter().enumerate() {
         if app.preview.on && id != app.active {
-            draw_preview(frame, rect, &app.preview, t);
+            draw_preview(frame, rect, &app.preview, app.icons, t);
         } else {
-            draw_panel(frame, rect, &app.panels[id], id == app.active, t);
+            draw_panel(frame, rect, &app.panels[id], id == app.active, app.icons, t);
         }
     }
     draw_status(frame, areas.status, app);
@@ -1665,7 +1666,7 @@ fn panel_title(tab: &crate::panel::Tab) -> String {
     title
 }
 
-fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Theme) {
+fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, icons: bool, t: &Theme) {
     let tab = panel.tab();
     let border = if active { t.accent } else { t.panel_inactive };
     let title_width = usize::from(rect.width.saturating_sub(4));
@@ -1738,7 +1739,14 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Th
                 let bg = if active { t.cursor } else { t.dim };
                 Style::default().bg(bg)
             });
-            Some(row_line(row, width, t, cursor_style, tab.is_marked(i)))
+            Some(row_line(
+                row,
+                width,
+                t,
+                cursor_style,
+                tab.is_marked(i),
+                icons,
+            ))
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
@@ -1749,7 +1757,7 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, t: &Th
 const PREVIEW_HEADER: u16 = 4;
 
 /// Draw the preview panel. It has the border of an inactive panel.
-fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, t: &Theme) {
+fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, icons: bool, t: &Theme) {
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.panel_inactive))
@@ -1807,10 +1815,15 @@ fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, t: &Theme) {
             .skip(p.top)
             .take(usize::from(body.height))
             .map(|e| {
-                Line::from(Span::styled(
-                    truncate(&e.name().to_string_lossy(), width),
-                    entry_style(e, t),
-                ))
+                let style = entry_style(e, t);
+                let name = |w| Span::styled(truncate(&e.name().to_string_lossy(), w), style);
+                if icons && width > ICON_WIDTH {
+                    let i = icon::for_entry(e);
+                    let glyph = Span::styled(format!("{} ", i.glyph), icon_style(i, style));
+                    Line::from(vec![glyph, name(width - ICON_WIDTH)])
+                } else {
+                    Line::from(name(width))
+                }
             })
             .collect(),
     };
@@ -1881,10 +1894,19 @@ fn row_line(
     t: &Theme,
     cursor: Option<Style>,
     marked: bool,
+    icons: bool,
 ) -> Line<'static> {
     let cols = Columns::new(width);
     let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
-    let name_width = cols.name;
+    let icon = icons.then(|| match row {
+        Row::Parent => icon::PARENT,
+        Row::Entry(e) => icon::for_entry(e),
+    });
+    let name_width = if icon.is_some() && cols.name > ICON_WIDTH {
+        cols.name - ICON_WIDTH
+    } else {
+        cols.name
+    };
 
     let (name, ext, size, date, style) = match row {
         Row::Parent => (
@@ -1920,11 +1942,30 @@ fn row_line(
     if let Some(c) = cursor {
         line_style = line_style.patch(c);
     }
-    let mut line = Line::from(Span::styled(text, line_style));
+    let mut spans = Vec::with_capacity(2);
+    if let Some(i) = icon.filter(|_| name_width < cols.name) {
+        spans.push(Span::styled(
+            format!("{} ", i.glyph),
+            icon_style(i, line_style),
+        ));
+    }
+    spans.push(Span::styled(text, line_style));
+    let mut line = Line::from(spans);
     if let Some(c) = cursor {
         line = line.style(c);
     }
     line
+}
+
+/// The columns of an icon and the space after it.
+const ICON_WIDTH: usize = 2;
+
+/// The style of an icon. An icon without a color uses the style of the name.
+fn icon_style(i: icon::Icon, name: Style) -> Style {
+    match i.color {
+        Some((r, g, b)) => name.fg(Color::Rgb(r, g, b)),
+        None => name,
+    }
 }
 
 fn split_name(e: &Entry, full: String) -> (String, String) {
@@ -2310,10 +2351,29 @@ mod safe_tests {
             0,
             0o644,
         );
-        let line = row_line(Row::Entry(&e), 60, &t, None, false);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, false);
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("a·[31m"));
         assert!(!text.chars().any(tuifile_core::display::is_unsafe));
+    }
+
+    #[test]
+    fn row_line_shows_the_icon_in_front_of_the_name() {
+        let t = Theme::phosphor();
+        let e = Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new("main.rs")),
+            EntryKind::File,
+            1,
+            0,
+            0,
+            0o644,
+        );
+        let plain = row_line(Row::Entry(&e), 60, &t, None, false, false);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, true);
+        assert_eq!(line.width(), plain.width());
+        assert_eq!(line.spans[0].content, "\u{e7a8} ");
+        assert_eq!(line.spans[0].style.fg, Some(Color::Rgb(0xde, 0xa5, 0x84)));
+        assert!(line.spans[1].content.starts_with("main "));
     }
 
     #[test]
