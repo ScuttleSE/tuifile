@@ -17,6 +17,16 @@ Install a stable Rust toolchain. Then run this command:
 
 The programs are in `target/release/`.
 
+## Install
+
+Run this command to install the latest release in `~/.local/bin`:
+
+    scripts/install.sh
+
+To use a different directory, give it as the argument. The script
+downloads the archive, checks the checksum and replaces the programs.
+A running program continues to use the old version.
+
 ## Documents
 
 | Document | Content |
