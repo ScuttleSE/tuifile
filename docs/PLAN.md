@@ -377,7 +377,7 @@ frame. A `notify` watcher reads the file again after each change.
 | `[keys]` | Changes to the keymap. See "Keymap changes". | No changes. |
 | `[open]` | File associations. See "File associations". | `xdg-open` for each file. |
 | `[[preview]]` | Previewers of the viewer. See "Previewers from the config". | No previewers. |
-| `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode when the window finds a Nerd Font. |
+| `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode. No icons in terminal mode. |
 
 When the config has `theme`, the theme menu does not change the theme
 at the next start. Remove `theme` from the config to keep the selection
@@ -500,11 +500,10 @@ own color, for example orange for Rust files. An icon without a color
 uses the color of the name. The color of an icon does not change with
 the theme. The cursor line and the marks change only the name.
 
-In window mode, the program finds a Nerd Font with `fontdb`. First it
-tries "Symbols Nerd Font Mono" and "Symbols Nerd Font". Then it tries
-each family with "Nerd Font" in its name. The font is a fallback font
-after the main font. When the window finds a Nerd Font, the icons are
-on.
+In window mode, the program has a built-in Nerd Font: Symbols Nerd
+Font Mono. The font has the MIT license. The file is in
+`crates/tuifile/fonts/`. It is a fallback font after the main font.
+Thus the icons are on in window mode.
 
 In terminal mode, the program cannot read the font of the terminal.
 Thus the icons are off. Set `icons = true` when the terminal uses a

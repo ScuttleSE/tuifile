@@ -10,8 +10,7 @@ The result is one of these values: Open, Approved, Changes necessary.
 
 ## Preparation
 
-Install a Nerd Font, for example the package `ttf-nerd-fonts-symbols`
-on Arch Linux. Then run these commands:
+Window mode has a built-in Nerd Font. Run these commands:
 
     cargo build --release
     cargo xtask demo-dir /tmp/tuifile-uat

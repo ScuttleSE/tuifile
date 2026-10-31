@@ -8,6 +8,7 @@ of milestone 14.
 ## Commits
 
 - `8ba7c78` panel: Add Nerd Font icons in front of the names
+- window: Add a built-in Nerd Font for the icons
 - The commit of this handoff: docs: Prepare UAT 14 icons
 
 ## State
@@ -15,11 +16,11 @@ of milestone 14.
 - `tuifile-core/src/icon.rs` has the tables of icons and colors. The
   function `for_entry` selects the icon of an entry.
 - The config key `icons` is `true`, `false` or missing. A missing key
-  shows the icons only in window mode with a Nerd Font.
-- `window/fonts.rs` finds a Nerd Font and puts it after the main font.
+  shows the icons only in window mode.
+- `window/fonts.rs` has a built-in Symbols Nerd Font Mono (MIT, the
+  same file as in tuistatus). It comes after the main font.
 - `ui.rs` draws the icon in `row_line` and in the preview panel.
-- The agent did not see the icons in a window. No Nerd Font was
-  installed on the computer of the agent.
+- The agent did not see the icons in a window.
 
 ## Open problems
 

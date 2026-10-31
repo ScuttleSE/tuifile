@@ -29,7 +29,7 @@
 
 Icons from a Nerd Font. The user selected these rules:
 
-- In window mode, the icons are on when the window finds a Nerd Font.
+- In window mode, the icons are on. The window has a built-in Nerd Font.
 - In terminal mode, the icons are on only with `icons = true`.
 - Each type of file can have its own color.
 
