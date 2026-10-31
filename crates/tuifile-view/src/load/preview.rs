@@ -23,17 +23,17 @@ use super::{Content, Kind, LoadError, Loaded, MAX_HEX, check, extension_lower, f
 /// temporary file for a previewer.
 pub const MAX_PREVIEW_TEMP: u64 = 512 * 1024 * 1024;
 
-/// Read the previewers from the config file. A missing file or a file
-/// with an error gives no previewers. This function blocks.
-pub fn configured() -> Vec<Preview> {
+/// Read the config file. A missing file or a file with an error gives
+/// the default config. This function blocks.
+pub fn configured() -> Config {
     let Some(dir) = config_dir() else {
-        return Vec::new();
+        return Config::default();
     };
     let (config, error) = Config::load(&dir.join("config.toml"));
     if let Some(e) = error {
         tracing::warn!("config error: {e}");
     }
-    config.preview
+    config
 }
 
 /// Remove the ANSI escape sequences from a text. The function removes

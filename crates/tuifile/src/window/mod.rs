@@ -27,7 +27,7 @@ use eframe::egui::{
 };
 use ratatui::Terminal;
 use tokio::sync::mpsc;
-use tuifile_core::config::Settings;
+use tuifile_core::config::{DEFAULT_FONT_SIZE, Settings};
 use tuifile_core::ops::Mode;
 
 use crate::{
@@ -38,7 +38,6 @@ use crate::{
 use grid::{Grid, GridBackend, Shared};
 use paint::{Palette, convert_color, row_runs};
 
-const DEFAULT_FONT_SIZE: f32 = 15.0;
 const FALLBACK_BG: Color32 = Color32::from_rgb(0x05, 0x0a, 0x07);
 
 /// True when a Wayland compositor is available.
@@ -133,6 +132,8 @@ struct Launch {
 
 struct WindowApp {
     font: FontId,
+    /// The font size of `TUIFILE_FONT_SIZE`. It has priority over the config.
+    env_font_size: Option<f32>,
     id: Id,
     shared: Arc<Shared>,
     input: mpsc::UnboundedSender<Input>,
@@ -180,11 +181,10 @@ fn start_dnd(
 
 /// Show the TUI in a window. The function returns when the window closes.
 pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> anyhow::Result<()> {
-    let font_size = std::env::var("TUIFILE_FONT_SIZE")
+    let env_font_size = std::env::var("TUIFILE_FONT_SIZE")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
-        .filter(|s| (4.0..=100.0).contains(s))
-        .unwrap_or(DEFAULT_FONT_SIZE);
+        .filter(|s| (4.0..=100.0).contains(s));
     let (input_tx, input_rx) = mpsc::unbounded_channel();
     let thread = Arc::new(Mutex::new(None));
     let thread_slot = Arc::clone(&thread);
@@ -208,7 +208,8 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
             let dnd_events = Arc::new(Mutex::new(Vec::new()));
             let dnd = start_dnd(cc, &dnd_events);
             Ok(Box::new(WindowApp {
-                font: FontId::monospace(font_size),
+                font: FontId::monospace(env_font_size.unwrap_or(DEFAULT_FONT_SIZE)),
+                env_font_size,
                 id: Id::unique("tuifile-grid"),
                 shared: Shared::new(0, 0),
                 input: input_tx,
@@ -255,6 +256,12 @@ fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc
             app.theme_listener = Some(Box::new(move |t| {
                 palette_shared.set_palette(palette_of(t));
                 palette_ctx.request_repaint();
+            }));
+            let font_shared = Arc::clone(&shared);
+            let font_ctx = ctx.clone();
+            app.font_listener = Some(Box::new(move |size| {
+                font_shared.set_font_size(size);
+                font_ctx.request_repaint();
             }));
             // The window has a built-in Nerd Font.
             app.icon_font = true;
@@ -389,6 +396,10 @@ impl eframe::App for WindowApp {
         let started = Instant::now();
         let ctx = ui.ctx().clone();
         let rect = ui.max_rect();
+        self.font.size = self
+            .env_font_size
+            .or_else(|| self.shared.font_size())
+            .unwrap_or(DEFAULT_FONT_SIZE);
         let metrics = self.metrics(ui);
         let cols = (rect.width() / metrics.width).floor().clamp(0.0, 1000.0) as u16;
         let rows = (rect.height() / metrics.height).floor().clamp(0.0, 1000.0) as u16;

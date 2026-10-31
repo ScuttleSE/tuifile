@@ -28,6 +28,9 @@ pub struct Shared {
     frame: Mutex<Option<Arc<Grid>>>,
     size: AtomicU32,
     palette: Mutex<Option<Palette>>,
+    /// The font size of the config in points, as the bits of an `f32`.
+    /// Zero until the application sets it.
+    font_size: AtomicU32,
 }
 
 impl Shared {
@@ -37,6 +40,7 @@ impl Shared {
             frame: Mutex::new(None),
             size: AtomicU32::new(pack(cols, rows)),
             palette: Mutex::new(None),
+            font_size: AtomicU32::new(0),
         })
     }
 
@@ -48,6 +52,16 @@ impl Shared {
     /// The default colors of the window. `None` before the application sets them.
     pub fn palette(&self) -> Option<Palette> {
         *self.palette.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Set the font size of the config in points.
+    pub fn set_font_size(&self, size: f32) {
+        self.font_size.store(size.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The font size of the config. `None` before the application sets it.
+    pub fn font_size(&self) -> Option<f32> {
+        Some(f32::from_bits(self.font_size.load(Ordering::Relaxed))).filter(|s| *s > 0.0)
     }
 
     /// Tell the new size of the window in cells.
@@ -175,6 +189,14 @@ mod tests {
     use ratatui::{Terminal, style::Color, style::Style, widgets::Paragraph};
 
     use super::*;
+
+    #[test]
+    fn font_size_is_none_until_set() {
+        let shared = Shared::new(20, 5);
+        assert_eq!(shared.font_size(), None);
+        shared.set_font_size(18.0);
+        assert_eq!(shared.font_size(), Some(18.0));
+    }
 
     #[test]
     fn draw_publishes_a_snapshot() {

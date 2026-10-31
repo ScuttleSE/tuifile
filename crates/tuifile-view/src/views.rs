@@ -3,6 +3,7 @@
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use eframe::egui::{
     self, Align2, Color32, FontId, Rect, RichText, ScrollArea, Sense, TextFormat, Vec2,
@@ -14,7 +15,22 @@ use crate::colors::Palette;
 use crate::load::{self, Content, ImageDoc, ListRow, TextDoc};
 use crate::search::{self, Match};
 
-pub const FONT_SIZE: f32 = 15.0;
+/// The font size in points, as the bits of an `f32`. Zero is the default size.
+use tuifile_core::config::DEFAULT_FONT_SIZE;
+
+static FONT_SIZE: AtomicU32 = AtomicU32::new(0);
+
+/// The font size in points.
+pub fn font_size() -> f32 {
+    Some(f32::from_bits(FONT_SIZE.load(Ordering::Relaxed)))
+        .filter(|s| *s > 0.0)
+        .unwrap_or(DEFAULT_FONT_SIZE)
+}
+
+/// Set the font size in points. The next frame uses it.
+pub fn set_font_size(size: f32) {
+    FONT_SIZE.store(size.to_bits(), Ordering::Relaxed);
+}
 /// A line is cut after this number of characters.
 const MAX_LINE_CHARS: usize = 5000;
 
@@ -210,7 +226,7 @@ fn text_view(
     p: Palette,
     generation: u64,
 ) {
-    let font = FontId::monospace(FONT_SIZE);
+    let font = FontId::monospace(font_size());
     let (char_w, row_h) = metrics(ui, &font);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let digits = doc.len().to_string().len().max(3);
@@ -381,7 +397,7 @@ fn markdown_view(
     p: Palette,
     generation: u64,
 ) {
-    let font = FontId::monospace(FONT_SIZE);
+    let font = FontId::monospace(font_size());
     let (_, row_h) = metrics(ui, &font);
     let visuals = ui.visuals_mut();
     visuals.override_text_color = Some(p.fg);
@@ -400,7 +416,7 @@ fn markdown_view(
 }
 
 fn hex_view(ui: &mut egui::Ui, bytes: &[u8], sc: &mut Scroller, p: Palette, generation: u64) {
-    let font = FontId::monospace(FONT_SIZE);
+    let font = FontId::monospace(font_size());
     let (_, row_h) = metrics(ui, &font);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let total = bytes.len().div_ceil(16);
@@ -432,7 +448,7 @@ fn list_view(
     for line in header {
         ui.label(line);
     }
-    let font = FontId::monospace(FONT_SIZE);
+    let font = FontId::monospace(font_size());
     let (_, row_h) = metrics(ui, &font);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let width = ui.available_width();
@@ -480,7 +496,7 @@ fn media_view(
     const MARGIN: f32 = 12.0;
     let avail = ui.available_size();
     let layout = load::audio::layout(avail.x, avail.y, cover.is_some(), MARGIN);
-    let (_, row_h) = metrics(ui, &FontId::monospace(FONT_SIZE));
+    let (_, row_h) = metrics(ui, &FontId::monospace(font_size()));
     let draw_cover = |ui: &mut egui::Ui| {
         if let Some((doc, texture)) = cover {
             let natural = Vec2::new(doc.width as f32, doc.height as f32);

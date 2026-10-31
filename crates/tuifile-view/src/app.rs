@@ -17,7 +17,7 @@ use crate::fonts;
 use crate::load::pdf::{PageReply, PdfHandle, step_page};
 use crate::load::{self, Content, LoadError, Loaded};
 use crate::search::{self, Match};
-use crate::views::{self, FONT_SIZE, ScrollCmd, Scroller, TextState};
+use crate::views::{self, ScrollCmd, Scroller, TextState};
 
 /// Show "Loading" only after this time.
 const LOADING_DELAY: Duration = Duration::from_millis(150);
@@ -118,6 +118,20 @@ pub struct ViewerApp {
     scroller: Scroller,
     search_job: Option<search::Job>,
     quit: bool,
+    /// The font size of the style in points.
+    font_size: f32,
+}
+
+/// Use a font size for all text styles.
+fn apply_font_size(ctx: &egui::Context, size: f32) {
+    for theme in [egui::Theme::Dark, egui::Theme::Light] {
+        ctx.style_mut_of(theme, |style| {
+            for font in style.text_styles.values_mut() {
+                *font = FontId::monospace(size);
+            }
+            style.spacing.scroll = egui::style::ScrollStyle::thin();
+        });
+    }
 }
 
 impl ViewerApp {
@@ -128,15 +142,10 @@ impl ViewerApp {
         let palette = Palette::default();
         ctx.set_fonts(fonts::definitions());
         ctx.set_visuals(palette.visuals());
-        for theme in [egui::Theme::Dark, egui::Theme::Light] {
-            ctx.style_mut_of(theme, |style| {
-                for font in style.text_styles.values_mut() {
-                    *font = FontId::monospace(FONT_SIZE);
-                }
-                style.spacing.scroll = egui::style::ScrollStyle::thin();
-            });
-        }
+        let font_size = views::font_size();
+        apply_font_size(ctx, font_size);
         ViewerApp {
+            font_size,
             messages,
             load_tx,
             load_rx,
@@ -223,9 +232,11 @@ impl ViewerApp {
         let spawned = std::thread::Builder::new()
             .name("loader".into())
             .spawn(move || {
+                let config = load::preview::configured();
+                views::set_font_size(config.font_size());
                 let options = load::Options {
                     dark,
-                    previewers: load::preview::configured(),
+                    previewers: config.preview,
                 };
                 let result = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -772,6 +783,10 @@ impl eframe::App for ViewerApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if views::font_size() != self.font_size {
+            self.font_size = views::font_size();
+            apply_font_size(&ctx, self.font_size);
+        }
         while let Ok(m) = self.messages.try_recv() {
             self.handle_message(&ctx, m);
         }

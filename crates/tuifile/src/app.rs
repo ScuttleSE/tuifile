@@ -497,6 +497,9 @@ fn is_image_name(name: &OsStr) -> bool {
 /// A function that gets each new theme.
 pub type ThemeListener = Box<dyn Fn(&Theme) + Send>;
 
+/// A function that gets the size of the font in points.
+pub type FontListener = Box<dyn Fn(f32) + Send>;
+
 /// A function that starts a drag of paths to a different program. The
 /// window gives it. The terminal mode has none.
 pub type DragOut = Box<dyn Fn(Vec<PathBuf>) + Send>;
@@ -549,6 +552,9 @@ pub struct App {
     /// A function that the app calls after each change of the theme.
     /// Window mode uses it to change the background of the window.
     pub theme_listener: Option<ThemeListener>,
+    /// A function that the app calls with the font size of the config
+    /// at the start and after each reload. Window mode uses it.
+    pub font_listener: Option<FontListener>,
     /// Starts a drag to a different program. See [`DragOut`].
     pub drag_out: Option<DragOut>,
     /// True when the program must leave the loop.
@@ -673,6 +679,7 @@ impl App {
             theme_name: tuifile_core::theme::DEFAULT_THEME.to_string(),
             themes: Settings::default().themes,
             theme_listener: None,
+            font_listener: None,
             drag_out: None,
             theme_menu: None,
             dir_menu: None,
@@ -787,6 +794,9 @@ impl App {
             ));
         }
         self.themes = std::mem::take(&mut settings.themes);
+        if let Some(f) = &self.font_listener {
+            f(settings.config.font_size());
+        }
         self.applied_config = settings.config;
     }
 
@@ -850,6 +860,11 @@ impl App {
         }
         self.icons = config.icons.unwrap_or(self.icon_font);
         icon::set_user_icons(file_icons);
+        if config.font_size != self.applied_config.font_size
+            && let Some(f) = &self.font_listener
+        {
+            f(config.font_size());
+        }
         self.applied_config = config;
         self.status_message = Some(("Reloaded the config file".into(), Severity::Info));
         self.dirty = true;
@@ -5170,6 +5185,21 @@ mod tests {
         assert_eq!(app.open_pairs, [("*.png".to_string(), "pqiv".to_string())]);
         assert_eq!(app.programs.open.len(), 1);
         assert!(app.status_message.is_some());
+    }
+
+    #[test]
+    fn font_listener_gets_the_font_size() {
+        use std::sync::{Arc, Mutex};
+        let (mut app, _rx) = App::new("/tmp".into());
+        let sizes = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&sizes);
+        app.font_listener = Some(Box::new(move |s| seen.lock().unwrap().push(s)));
+        app.configure(Settings::default(), Some("amber"));
+        reloaded(&mut app, "font_size = 18\n");
+        reloaded(&mut app, "font_size = 18\neditor = \"hx\"\n");
+        reloaded(&mut app, "font_size = 2\n");
+        reloaded(&mut app, "");
+        assert_eq!(*sizes.lock().unwrap(), [15.0, 18.0, 15.0]);
     }
 
     #[test]

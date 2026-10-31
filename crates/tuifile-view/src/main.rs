@@ -150,6 +150,7 @@ fn main() -> anyhow::Result<()> {
             .with_inner_size([900.0, 700.0]),
         ..Default::default()
     };
+    views::set_font_size(load::preview::configured().font_size());
     let file = args.file;
     eframe::run_native(
         "tuifile-view",

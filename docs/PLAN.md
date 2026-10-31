@@ -433,6 +433,7 @@ frame. A `notify` watcher reads the file again after each change.
 | `[[preview]]` | Previewers of the viewer. See "Previewers from the config". | No previewers. |
 | `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode. No icons in terminal mode. |
 | `[file_icons]` | More icons for extensions. See "Icons". | No changes. |
+| `font_size` | The size of the font in points, in window mode and in the viewer. A whole number from 4 to 100. `TUIFILE_FONT_SIZE` has priority in window mode. | 15 |
 
 When the config has `theme`, the theme menu does not change the theme
 at the next start. Remove `theme` from the config to keep the selection
@@ -460,7 +461,8 @@ editors write a new file and rename it. When the changes stop for
   start a reload.
 
 The reload changes the keymap, the external programs, `[open]`, the
-icons and the connections. It changes the theme only when the key `theme` changes.
+icons, the connections and the font size of the window.
+The viewer reads `font_size` again for each file. It changes the theme only when the key `theme` changes.
 A change of `[open]` closes the menu "Open with" and the association
 editor. A change of the connections closes the connection menu. The
 viewer reads `[[preview]]` again for each file. The reload does not

@@ -41,12 +41,21 @@ examples. Example:
     # The editor. It has priority over VISUAL and EDITOR.
     editor = "hx"
     theme = "mocha"
+    # The size of the font in the window and in the viewer.
+    font_size = 18
 
     [keys]
     "alt+e" = "edit_config"
 
     [file_icons]
     "m4b" = "audio"
+
+Put the keys such as `editor` and `font_size` before the first section,
+for example `[keys]`. A key after a section header is a part of that
+section.
+
+The variable `TUIFILE_FONT_SIZE` has priority over `font_size` in the
+window. The terminal mode uses the font of the terminal.
 
 The section "Config" in `docs/PLAN.md` gives all the keys.
 

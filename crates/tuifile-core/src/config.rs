@@ -49,7 +49,15 @@ pub struct Config {
     /// More icons: an extension and an icon kind, for example
     /// `"m4b" = "audio"`, or an extension with a built-in icon.
     pub file_icons: BTreeMap<String, String>,
+    /// The size of the font in points, in window mode and in the viewer.
+    /// `None` uses [`DEFAULT_FONT_SIZE`].
+    pub font_size: Option<u16>,
 }
+
+/// The default size of the font in points.
+pub const DEFAULT_FONT_SIZE: f32 = 15.0;
+/// The permitted sizes of the font in points.
+pub const FONT_SIZES: std::ops::RangeInclusive<u16> = 4..=100;
 
 /// A saved remote connection. It is one entry `[[connection]]` of the
 /// config. The config does not keep passwords.
@@ -311,7 +319,21 @@ impl Config {
             c.remote_url()
                 .map_err(|e| format!("[[connection]] \"{}\": {e}", c.name))?;
         }
+        if let Some(size) = config.font_size
+            && !FONT_SIZES.contains(&size)
+        {
+            return Err(format!(
+                "font_size = {size}: use a value from {} to {}",
+                FONT_SIZES.start(),
+                FONT_SIZES.end()
+            ));
+        }
         Ok(config)
+    }
+
+    /// The size of the font in points.
+    pub fn font_size(&self) -> f32 {
+        self.font_size.map_or(DEFAULT_FONT_SIZE, f32::from)
     }
 
     /// The first previewer that matches a file name.
@@ -514,6 +536,9 @@ pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "
 # The editor command line. It has priority over VISUAL and EDITOR.
 # editor = "hx"
 
+# The size of the font in points, in the window and in the viewer.
+# font_size = 15
+
 # Show an icon in front of each name. The icons need a Nerd Font.
 # icons = true
 
@@ -613,6 +638,21 @@ mod tests {
         let e = Config::parse("theme = \"a\"\neditor = 3\n").unwrap_err();
         assert!(e.starts_with("line 2: "), "{e}");
         assert!(!e.contains('\n'));
+    }
+
+    #[test]
+    fn parse_font_size() {
+        assert_eq!(Config::parse("").unwrap().font_size(), DEFAULT_FONT_SIZE);
+        let c = Config::parse("font_size = 18\n").unwrap();
+        assert_eq!(c.font_size, Some(18));
+        assert_eq!(c.font_size(), 18.0);
+        assert!(Config::parse("font_size = 4\n").is_ok());
+        assert!(Config::parse("font_size = 100\n").is_ok());
+        let e = Config::parse("font_size = 3\n").unwrap_err();
+        assert!(e.contains("font_size"), "{e}");
+        assert!(Config::parse("font_size = 101\n").is_err());
+        assert!(Config::parse("font_size = 15.5\n").is_err());
+        assert!(Config::parse("font_size = -1\n").is_err());
     }
 
     #[test]

@@ -4,7 +4,7 @@
 use eframe::egui::{self, Align2, CornerRadius, FontId, Pos2, Rect, Stroke, StrokeKind, Vec2};
 
 use crate::colors::Palette;
-use crate::views::FONT_SIZE;
+use crate::views::font_size;
 
 /// The text above the input line of the search dialog.
 pub const SEARCH_PROMPT: &str = " Text to find. Upper case letters make the case important:";
@@ -25,7 +25,7 @@ pub struct Cell {
 impl Cell {
     /// Measure the cell of the main font.
     pub fn measure(ctx: &egui::Context) -> Cell {
-        let font = FontId::monospace(FONT_SIZE);
+        let font = FontId::monospace(font_size());
         let ppp = ctx.pixels_per_point();
         let (w, h) = ctx.fonts_mut(|f| (f.glyph_width(&font, 'M'), f.row_height(&font)));
         Cell {
@@ -97,7 +97,7 @@ fn put(painter: &egui::Painter, x: f32, y: f32, text: &str, color: egui::Color32
         Pos2::new(x, y),
         Align2::LEFT_TOP,
         text,
-        FontId::monospace(FONT_SIZE),
+        FontId::monospace(font_size()),
         color,
     );
 }
