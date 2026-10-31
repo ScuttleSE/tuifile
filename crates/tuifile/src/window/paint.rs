@@ -29,7 +29,9 @@ pub struct Run {
     pub fg: Color32,
     /// The color of the background. `None` is the default background.
     pub bg: Option<Color32>,
-    /// True for a run of one wide character.
+    /// True for a run of one character that is not ASCII. The glyph can
+    /// come from a fallback font with a different width. Thus the next
+    /// run starts at its own cell.
     pub wide: bool,
     /// True when the text has a line under it.
     pub underline: bool,
@@ -118,9 +120,10 @@ fn cell_colors(
 
 /// Split row `y` of `buffer` into runs.
 ///
-/// A run has cells with the same colors. A wide character is a run of
-/// its own. The function skips the cells after a wide character. A
-/// background run keeps its text, so that the caller can find spaces.
+/// A run has cells with the same colors. A character that is not ASCII
+/// is a run of its own. The function skips the cells after a wide
+/// character. A background run keeps its text, so that the caller can
+/// find spaces.
 pub fn row_runs(buffer: &Buffer, y: u16, palette: Palette) -> Vec<Run> {
     let mut runs: Vec<Run> = Vec::new();
     let mut x = 0;
@@ -135,7 +138,7 @@ pub fn row_runs(buffer: &Buffer, y: u16, palette: Palette) -> Vec<Run> {
         let w = symbol.width().max(1) as u16;
         let (fg, bg) = cell_colors(cell.fg, cell.bg, cell.modifier, palette);
         let underline = cell.modifier.contains(Modifier::UNDERLINED);
-        if w >= 2 {
+        if w >= 2 || !symbol.is_ascii() {
             runs.push(Run {
                 col: x,
                 cols: w,
@@ -259,6 +262,18 @@ mod tests {
         assert_eq!(runs[1].text, "世");
         assert_eq!(runs[2].col, 3);
         assert!(runs[2].text.starts_with('b'));
+    }
+
+    #[test]
+    fn narrow_symbols_that_are_not_ascii_keep_their_column() {
+        let mut buf = Buffer::empty(Rect::new(0, 0, 8, 1));
+        buf.set_string(0, 0, "a\u{f1c7} b…c", Style::default());
+        let runs = row_runs(&buf, 0, PALETTE);
+        let cols: Vec<_> = runs.iter().map(|r| (r.col, r.text.as_str())).collect();
+        assert_eq!(
+            &cols[..5],
+            [(0, "a"), (1, "\u{f1c7}"), (2, " b"), (4, "…"), (5, "c  ")]
+        );
     }
 
     #[test]

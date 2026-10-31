@@ -54,4 +54,6 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+| No. | Problem | Change | Commit |
+|---|---|---|---|
+| C1 | In window mode, the rows below the open menu move to the left. The columns do not align. | The window draws each symbol that is not ASCII as a run of its own. Thus an icon from the fallback font cannot move the text after it. | See the Git log. |
