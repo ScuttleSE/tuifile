@@ -3,8 +3,8 @@
 use tuifile_core::SortKey;
 
 use crate::{
-    dialog::DialogAction, menu::MenuAction, menubar::MenuBarAction, multi_rename::RenameAction,
-    panel::PanelId, viewer::ViewerAction,
+    dialog::DialogAction, help::HelpAction, menu::MenuAction, menubar::MenuBarAction,
+    multi_rename::RenameAction, panel::PanelId, viewer::ViewerAction,
 };
 
 /// An action of the quick filter line.
@@ -227,10 +227,14 @@ pub enum Action {
     MenuBarNav(MenuBarAction),
     /// Show the version of the program.
     About,
+    /// Show the help screen with the keys.
+    ShowHelp,
+    /// An action in the help screen.
+    Help(HelpAction),
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 60] = [
+const NAMED: [(&str, Action); 61] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -291,7 +295,26 @@ const NAMED: [(&str, Action); 60] = [
     ("edit_config", Action::EditConfig),
     ("menu_bar", Action::MenuBar),
     ("about", Action::About),
+    ("show_help", Action::ShowHelp),
 ];
+
+impl FilterAction {
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Up => "Move the cursor one row up.",
+            Self::Down => "Move the cursor one row down.",
+            Self::PageUp => "Move the cursor one page up.",
+            Self::PageDown => "Move the cursor one page down.",
+            Self::Home => "Move the cursor to the first row.",
+            Self::End => "Move the cursor to the last row.",
+            Self::Char(_) => "Add a character to the filter text.",
+            Self::Backspace => "Remove the last character of the filter text.",
+            Self::Keep => "Keep the filter and close the filter line.",
+            Self::Clear => "Remove the filter and close the filter line.",
+        }
+    }
+}
 
 impl Action {
     /// Find an action by its name in the config.
@@ -303,11 +326,137 @@ impl Action {
     pub fn names() -> impl Iterator<Item = &'static str> {
         NAMED.iter().map(|(n, _)| *n)
     }
+
+    /// The position of the action in the table of the config names.
+    /// An action without a name gives `None`.
+    pub fn name_rank(&self) -> Option<usize> {
+        NAMED.iter().position(|(_, a)| a == self)
+    }
+
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Quit => "Leave the program.",
+            Self::CursorUp => "Move the cursor one entry up.",
+            Self::CursorDown => "Move the cursor one entry down.",
+            Self::PageUp => "Move the cursor one page up.",
+            Self::PageDown => "Move the cursor one page down.",
+            Self::CursorHome => "Move the cursor to the first entry.",
+            Self::CursorEnd => "Move the cursor to the last entry.",
+            Self::Open => "Open the entry under the cursor.",
+            Self::Parent => "Go to the parent directory.",
+            Self::SwitchPanel => "Make the other panel the active panel.",
+            Self::ToggleHidden => "Show or hide the hidden entries.",
+            Self::SortByName => "Sort the entries by name.",
+            Self::SortByExtension => "Sort the entries by extension.",
+            Self::SortBySize => "Sort the entries by size.",
+            Self::SortByTime => "Sort the entries by modification time.",
+            Self::Refresh => "Read the directory again.",
+            Self::ToggleMark => "Set or remove the mark of the cursor entry.",
+            Self::InvertMarks => "Invert the marks of all visible entries.",
+            Self::MarkAll => "Set the mark of all visible entries.",
+            Self::MarkPattern => "Mark the files with a name that matches a pattern.",
+            Self::UnmarkPattern => "Unmark the files with a name that matches a pattern.",
+            Self::Copy => "Copy the selected entries to the other panel.",
+            Self::Move => "Move the selected entries to the other panel.",
+            Self::Rename => "Rename the cursor entry.",
+            Self::MakeDir => "Make a directory.",
+            Self::Trash => "Move the selected entries to the trash.",
+            Self::Delete => "Delete the selected entries permanently.",
+            Self::ShowJobs => "Show the progress dialog of the running job.",
+            Self::ActivatePanel(_) => "Make a panel the active panel.",
+            Self::ClickRow { .. } => "Move the cursor to the row of a click.",
+            Self::OpenRow { .. } => "Open the entry in the row of a double click.",
+            Self::MarkRow { .. } => "Set or remove the mark of the entry in a row.",
+            Self::MarkRows { .. } => "Set or remove the marks of the entries in a range of rows.",
+            Self::Scroll { .. } => "Scroll the list of a panel.",
+            Self::SortColumn { .. } => "Sort a panel by a column.",
+            Self::FunctionKey(_) => "Start the action of a function key.",
+            Self::Edit => "Edit the cursor file with the editor.",
+            Self::View => "Open the cursor file in the terminal viewer.",
+            Self::Viewer(a) => a.description(),
+            Self::CommandLine(a) | Self::Dialog(a) => a.description(),
+            Self::ThemeMenu => "Open the theme menu.",
+            Self::Menu(a) => a.description(),
+            Self::NewTab => "Open a new tab with the directory of the active tab.",
+            Self::CloseTab => "Close the active tab.",
+            Self::NextTab => "Go to the next tab.",
+            Self::PrevTab => "Go to the previous tab.",
+            Self::SwapPanels => "Swap the left and the right panel.",
+            Self::OpenInOther => "Open the cursor directory in the other panel.",
+            Self::Back => "Go back in the history of the active tab.",
+            Self::Forward => "Go forward in the history of the active tab.",
+            Self::HistoryMenu => "Open the history menu of the active tab.",
+            Self::Hotlist => "Open the hotlist menu.",
+            Self::Connect => "Open the connection menu.",
+            Self::Disconnect => "Close the remote connection of the active panel.",
+            Self::OpenWith => "Open the menu \"Open with\" for the cursor file.",
+            Self::Pack => "Pack the selected entries into a new archive.",
+            Self::Follow => "Start or stop follow mode of the viewer.",
+            Self::ViewFocused => "Open the cursor entry in the viewer in focused mode.",
+            Self::ClipCopy => "Put the selected entries in the clipboard.",
+            Self::ClipCut => "Put the selected entries in the clipboard. A paste moves them.",
+            Self::ClipPaste => "Copy or move the files of the clipboard to the active panel.",
+            Self::CopyPaths => "Put the full paths of the selected entries in the clipboard.",
+            Self::Find => "Open the find dialog.",
+            Self::StopSearch => "Stop the search of the active result tab.",
+            Self::QuickFilter => "Open the quick filter line of the active panel.",
+            Self::Filter(a) => a.description(),
+            Self::MultiRename => "Open the multi-rename dialog for the selected entries.",
+            Self::MultiRenameDialog(a) => a.description(),
+            Self::Compare => "Compare the directories of the two panels.",
+            Self::PreviewPanel => "Show or hide the preview panel.",
+            Self::PreviewScroll(_) => "Scroll the preview panel.",
+            Self::EditConfig => "Edit the config file with the editor.",
+            Self::MenuBar => "Open the menu bar. During a search, stop the search.",
+            Self::MenuBarNav(a) => a.description(),
+            Self::About => "Show the version of the program.",
+            Self::ShowHelp => "Show the help screen with the keys.",
+            Self::Help(a) => a.description(),
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_action_has_a_description() {
+        for (name, action) in NAMED {
+            assert!(!action.description().is_empty(), "{name}");
+        }
+        let nested = [
+            Action::ActivatePanel(0),
+            Action::ClickRow { panel: 0, row: 0 },
+            Action::OpenRow { panel: 0, row: 0 },
+            Action::MarkRow { panel: 0, row: 0 },
+            Action::MarkRows {
+                panel: 0,
+                from: 0,
+                to: 0,
+                on: true,
+            },
+            Action::Scroll { panel: 0, delta: 1 },
+            Action::SortColumn {
+                panel: 0,
+                key: SortKey::Name,
+            },
+            Action::FunctionKey(1),
+            Action::PreviewScroll(1),
+            Action::Filter(FilterAction::Char('a')),
+            Action::Dialog(DialogAction::Push(0)),
+            Action::CommandLine(DialogAction::Char('a')),
+            Action::Menu(MenuAction::Select(0)),
+            Action::MenuBarNav(MenuBarAction::Letter('a')),
+            Action::MultiRenameDialog(RenameAction::Focus(0)),
+            Action::Viewer(ViewerAction::Close),
+            Action::Help(HelpAction::Char('a')),
+        ];
+        for action in nested {
+            assert!(!action.description().is_empty(), "{action:?}");
+        }
+    }
 
     #[test]
     fn names_are_unique_and_found() {

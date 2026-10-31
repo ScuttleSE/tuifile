@@ -366,6 +366,24 @@ impl MenuLayout {
     }
 }
 
+impl MenuAction {
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Up => "Select the previous row.",
+            Self::Down => "Select the next row.",
+            Self::Home => "Select the first row.",
+            Self::End => "Select the last row.",
+            Self::Confirm => "Confirm the selected row.",
+            Self::Cancel => "Close the menu.",
+            Self::Select(_) => "Select a row.",
+            Self::Add => "Add a row.",
+            Self::Remove => "Remove the selected row.",
+            Self::Change => "Change the selected row.",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -369,6 +369,29 @@ impl MultiRename {
     }
 }
 
+impl RenameAction {
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Next => "Go to the next field.",
+            Self::Prev => "Go to the previous field.",
+            Self::Scroll(_) => "Scroll the list of names.",
+            Self::PageUp => "Scroll the list of names one page up.",
+            Self::PageDown => "Scroll the list of names one page down.",
+            Self::Left => "Move the text cursor to the left.",
+            Self::Right => "Move the text cursor to the right.",
+            Self::Home => "Move the text cursor to the start.",
+            Self::End => "Move the text cursor to the end.",
+            Self::Char(_) => "Add a character to the field.",
+            Self::Backspace => "Remove the character before the text cursor.",
+            Self::Delete => "Remove the character at the text cursor.",
+            Self::Confirm => "Rename the files.",
+            Self::Close => "Close the dialog without a rename.",
+            Self::Focus(_) => "Go to a field.",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -592,6 +592,26 @@ pub enum DialogAction {
     Push(usize),
 }
 
+impl DialogAction {
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Confirm => "Confirm the dialog.",
+            Self::Cancel => "Cancel the dialog.",
+            Self::NextButton => "Select the next button.",
+            Self::PrevButton => "Select the previous button.",
+            Self::Left => "Move the text cursor to the left.",
+            Self::Right => "Move the text cursor to the right.",
+            Self::Home => "Move the text cursor to the start.",
+            Self::End => "Move the text cursor to the end.",
+            Self::Backspace => "Remove the character before the text cursor.",
+            Self::Delete => "Remove the character at the text cursor.",
+            Self::Char(_) => "Add a character to the text.",
+            Self::Push(_) => "Push a button of the dialog.",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

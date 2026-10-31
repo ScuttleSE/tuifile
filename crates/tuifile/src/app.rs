@@ -42,6 +42,7 @@ use crate::{
         TextInput, Tone,
     },
     external::{self, External, Programs},
+    help::{Help, HelpAction},
     keymap::{self, Keymap},
     menu::{
         AssocMenu, ConnectMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome,
@@ -547,6 +548,9 @@ pub struct App {
     pub config_path: Option<PathBuf>,
     menu_keys: Keymap,
     menu_bar_keys: Keymap,
+    help_keys: Keymap,
+    /// The open help screen, if any.
+    pub help: Option<Help>,
     /// The open menu bar, if any.
     pub menu_bar: Option<MenuBar>,
     /// A function that the app calls after each change of the theme.
@@ -693,6 +697,8 @@ impl App {
             config_path: None,
             menu_keys: Keymap::menu(),
             menu_bar_keys: Keymap::menu_bar(),
+            help_keys: Keymap::help(),
+            help: None,
             menu_bar: None,
             quit: false,
             dirty: true,
@@ -924,6 +930,10 @@ impl App {
     pub fn set_screen_size(&mut self, cols: u16, rows: u16) {
         self.screen = Rect::new(0, 0, cols, rows);
         self.set_terminal_height(rows);
+        let page = ui::help_rows(self.screen);
+        if let Some(h) = &mut self.help {
+            h.set_page(page);
+        }
     }
 
     /// Start a read of the directory of a panel in a background task.
@@ -1027,6 +1037,8 @@ impl App {
             }
             Action::MenuBarNav(a) => self.handle_menu_bar_action(a),
             Action::About => self.open_about(),
+            Action::ShowHelp => self.open_help(),
+            Action::Help(a) => self.handle_help_action(a),
             Action::MultiRename => self.open_multi_rename(),
             Action::Compare => self.open_compare(),
             Action::PreviewPanel => {
@@ -3383,6 +3395,33 @@ impl App {
         }
     }
 
+    /// Open the help screen. It lists the keys of the keymaps that the
+    /// program uses now.
+    fn open_help(&mut self) {
+        let groups = [
+            ("Panels", vec![&self.keymap]),
+            ("Viewer", vec![&self.viewer_keys]),
+            ("Command line", vec![&self.command_keys]),
+            ("Dialogs", vec![&self.dialog_keys]),
+            ("Menus", vec![&self.menu_keys, &self.menu_bar_keys]),
+            ("Multi-rename", vec![&self.rename_keys]),
+            ("Quick filter", vec![&self.filter_keys]),
+            ("Help screen", vec![&self.help_keys]),
+        ];
+        let mut help = Help::new(&groups);
+        help.set_page(ui::help_rows(self.screen));
+        self.help = Some(help);
+    }
+
+    /// Do an action in the help screen.
+    fn handle_help_action(&mut self, action: HelpAction) {
+        if action == HelpAction::Close {
+            self.help = None;
+        } else if let Some(h) = &mut self.help {
+            h.handle(action);
+        }
+    }
+
     /// Show the version of the program and the path of the config file.
     fn open_about(&mut self) {
         let config = self
@@ -3410,6 +3449,10 @@ impl App {
                         self.status_message = None;
                         self.handle_dialog_action(a);
                         self.dirty = true;
+                    }
+                } else if self.help.is_some() {
+                    if let Some(action) = self.help_keys.help_action(&key) {
+                        self.handle_action(action);
                     }
                 } else if self.menu_bar.is_some() {
                     if let Some(action) = self.menu_bar_keys.menu_bar_action(&key) {
@@ -3699,6 +3742,15 @@ impl App {
                 self.handle_dialog_action(DialogAction::Push(i));
                 self.dirty = true;
             }
+            return;
+        }
+        if self.help.is_some() {
+            let delta = match m.kind {
+                MouseKind::WheelUp => -3,
+                MouseKind::WheelDown => 3,
+                _ => return,
+            };
+            self.handle_action(Action::Help(HelpAction::Scroll(delta)));
             return;
         }
         if self.menu_bar.is_some() {
@@ -6046,6 +6098,30 @@ mod tests {
         wait_preview(&mut app, &mut rx).await;
         let text = screen_text(&app);
         assert!(text.contains("second") && !text.contains("first"), "{text}");
+    }
+
+    #[test]
+    fn f1_opens_the_help_screen_and_esc_closes_it() {
+        let (mut app, _rx) = App::new(PathBuf::from("/"));
+        app.handle_input(Input::Key(KeyEvent::new(
+            crossterm::event::KeyCode::F(1),
+            KeyModifiers::NONE,
+        )));
+        assert!(app.help.is_some());
+        app.handle_input(Input::Key(KeyEvent::new(
+            crossterm::event::KeyCode::Char('q'),
+            KeyModifiers::NONE,
+        )));
+        assert_eq!(
+            app.help.as_ref().map(|h| h.filter().to_string()),
+            Some("q".into())
+        );
+        assert!(!app.quit);
+        app.handle_input(Input::Key(KeyEvent::new(
+            crossterm::event::KeyCode::Esc,
+            KeyModifiers::NONE,
+        )));
+        assert!(app.help.is_none());
     }
 
     #[test]

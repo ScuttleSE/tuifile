@@ -519,6 +519,27 @@ impl Viewer {
     }
 }
 
+impl ViewerAction {
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Close => "Close the viewer.",
+            Self::Scroll(_) => "Scroll the text by one line.",
+            Self::PageUp => "Scroll one page up.",
+            Self::PageDown => "Scroll one page down.",
+            Self::Home => "Go to the start of the file.",
+            Self::End => "Go to the end of the file.",
+            Self::Left => "Scroll the text to the left.",
+            Self::Right => "Scroll the text to the right.",
+            Self::ToggleWrap => "Turn the wrap of long lines on or off.",
+            Self::ToggleHex => "Switch between text mode and hex mode.",
+            Self::Search => "Search for text in the file.",
+            Self::SearchNext => "Go to the next match.",
+            Self::SearchPrev => "Go to the previous match.",
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {

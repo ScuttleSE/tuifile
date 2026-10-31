@@ -21,6 +21,7 @@ use". The tool `doclint` finds these words.
 | **dialog** | A small window in the TUI that asks the user for data or for a decision. | "popup", "modal" |
 | **action** | One operation that the user can start, for example `Copy`. A key, a menu or the command palette starts an action. | |
 | **keymap** | The table that gives an action for each key. | "key bindings" |
+| **help screen** | The window that lists the keys of the keymaps with the description of each action. The user filters the list with text. | "cheat sheet" |
 | **command palette** | A dialog that lists all actions. The user finds an action by name. | |
 | **job** | A file operation that runs in the background, for example a copy or an extraction. | |
 | **job queue** | The part of the program that runs the jobs and sends progress data to the TUI. | |

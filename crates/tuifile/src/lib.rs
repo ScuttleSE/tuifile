@@ -9,6 +9,7 @@ pub mod compare;
 pub mod config_watch;
 pub mod dialog;
 pub mod external;
+pub mod help;
 pub mod keymap;
 pub mod menu;
 pub mod menubar;

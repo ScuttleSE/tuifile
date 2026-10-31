@@ -21,6 +21,7 @@ use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 use crate::{
     app::{App, Severity},
     dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
+    help::{Help, HelpRow},
     menubar::MENUS,
     multi_rename::{self as mr, MultiRename},
     ops::Running,
@@ -197,6 +198,9 @@ fn draw_screen(frame: &mut Frame, app: &App) {
     if let Some(m) = &app.assoc_menu {
         draw_assoc_menu(frame, area, m, &app.open_pairs, t);
     }
+    if let Some(h) = &app.help {
+        draw_help(frame, area, h, t);
+    }
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
     } else if app.progress_visible()
@@ -205,6 +209,95 @@ fn draw_screen(frame: &mut Frame, app: &App) {
         let d = progress_dialog(r, app.jobs.waiting(), app.progress_selected);
         draw_dialog(frame, area, &d, t);
     }
+}
+
+/// The area of the help screen: the screen without a margin.
+fn help_area(screen: Rect) -> Rect {
+    let width = screen.width.saturating_sub(4).min(100);
+    let height = screen.height.saturating_sub(2);
+    Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// The number of key rows that the help screen shows. The border, the
+/// filter line and the hint line use the other rows.
+pub fn help_rows(screen: Rect) -> usize {
+    usize::from(help_area(screen).height.saturating_sub(4)).max(1)
+}
+
+/// Draw the help screen: the filter line, the list of keys and a hint.
+fn draw_help(frame: &mut Frame, screen: Rect, help: &Help, t: &Theme) {
+    let area = help_area(screen);
+    let base = base_style(t);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            " Keys ",
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let width = usize::from(area.width.saturating_sub(2));
+    let rows = help_rows(screen);
+    let visible = help.visible();
+    let key_width = visible
+        .iter()
+        .filter_map(|r| match r {
+            HelpRow::Key { keys, .. } => Some(keys.width()),
+            HelpRow::Header(_) => None,
+        })
+        .max()
+        .unwrap_or(0)
+        .min(width / 2);
+    let mut lines = vec![Line::from(vec![
+        Span::styled(" Filter: ", Style::default().fg(t.muted)),
+        Span::styled(
+            fit(&format!("{}▏", help.filter()), width.saturating_sub(9)),
+            base,
+        ),
+    ])];
+    for row in visible.iter().skip(help.top()).take(rows) {
+        lines.push(match row {
+            HelpRow::Header(name) => Line::from(Span::styled(
+                fit(&format!(" {name}"), width),
+                Style::default().fg(t.accent2).add_modifier(Modifier::BOLD),
+            )),
+            HelpRow::Key { keys, text } => Line::from(vec![
+                Span::styled(
+                    fit(&format!("  {keys}"), key_width + 4),
+                    Style::default().fg(t.accent),
+                ),
+                Span::styled(fit(text, width.saturating_sub(key_width + 4)), base),
+            ]),
+        });
+    }
+    while lines.len() <= rows {
+        lines.push(Line::default());
+    }
+    let shown = visible.len().min(help.top() + rows);
+    lines.push(Line::from(Span::styled(
+        fit(
+            &format!(
+                " ↑↓ Scroll   Type Filter   Esc Close   {shown}/{}",
+                visible.len()
+            ),
+            width,
+        ),
+        Style::default().fg(t.muted),
+    )));
+    let inner = Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(2),
+    };
+    frame.render_widget(Paragraph::new(lines).style(base), inner);
 }
 
 /// Draw the menu bar: the titles of the menus. The first letter of a

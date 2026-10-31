@@ -7,6 +7,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 use crate::{
     action::{Action, FilterAction},
     dialog::DialogAction,
+    help::HelpAction,
     menu::MenuAction,
     menubar::MenuBarAction,
     multi_rename::RenameAction,
@@ -241,6 +242,7 @@ impl Keymap {
             (KeyCode::Char('v'), ctrl, Action::ClipPaste),
             (KeyCode::Char('c'), KeyModifiers::ALT, Action::CopyPaths),
             (KeyCode::F(7), KeyModifiers::ALT, Action::Find),
+            (KeyCode::F(1), none, Action::ShowHelp),
             (KeyCode::Esc, KeyModifiers::NONE, Action::MenuBar),
             (KeyCode::Char('s'), ctrl, Action::QuickFilter),
             (KeyCode::Char('m'), ctrl, Action::MultiRename),
@@ -388,6 +390,39 @@ impl Keymap {
         k
     }
 
+    /// Make the keymap of the help screen.
+    ///
+    /// [`Keymap::help_action`] adds the text keys.
+    pub fn help() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Up, HelpAction::Up),
+            (KeyCode::Down, HelpAction::Down),
+            (KeyCode::PageUp, HelpAction::PageUp),
+            (KeyCode::PageDown, HelpAction::PageDown),
+            (KeyCode::Home, HelpAction::Home),
+            (KeyCode::End, HelpAction::End),
+            (KeyCode::Backspace, HelpAction::Backspace),
+            (KeyCode::Esc, HelpAction::Close),
+            (KeyCode::F(1), HelpAction::Close),
+            (KeyCode::F(10), HelpAction::Close),
+        ];
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::Help(action));
+        }
+        k
+    }
+
+    /// Find the action of a key in the help screen. A text key gives a
+    /// character for the filter.
+    pub fn help_action(&self, event: &KeyEvent) -> Option<Action> {
+        if let Some(a) = self.action(event) {
+            return Some(a);
+        }
+        text_char(event).map(|c| Action::Help(HelpAction::Char(c)))
+    }
+
     /// Make the keymap of the open menu bar.
     ///
     /// [`Keymap::menu_bar_action`] adds the letter keys.
@@ -532,6 +567,11 @@ impl Keymap {
             .min()
             .map(|(_, text)| text)
             .unwrap_or_default()
+    }
+
+    /// All bindings of the keymap, in an unspecified order.
+    pub fn bindings(&self) -> impl Iterator<Item = (KeyChord, Action)> + '_ {
+        self.map.iter().map(|(c, a)| (*c, *a))
     }
 
     /// Find the action for a key event. Release events give `None`.

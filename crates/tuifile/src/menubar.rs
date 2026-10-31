@@ -126,7 +126,10 @@ pub const MENUS: [Menu; 6] = [
     },
     Menu {
         title: "Help",
-        items: &[item("About tuifile", Action::About)],
+        items: &[
+            item("Keys", Action::ShowHelp),
+            item("About tuifile", Action::About),
+        ],
     },
 ];
 
@@ -274,6 +277,25 @@ impl DropLayout {
         }
         let i = self.offset + usize::from(row - l.y);
         (i < len).then_some(i)
+    }
+}
+
+impl MenuBarAction {
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::Left => "Open the previous menu.",
+            Self::Right => "Open the next menu.",
+            Self::Up => "Select the previous choice.",
+            Self::Down => "Select the next choice.",
+            Self::Home => "Select the first choice.",
+            Self::End => "Select the last choice.",
+            Self::Confirm => "Start the selected choice.",
+            Self::Close => "Close the menu bar.",
+            Self::Open(_) => "Open a menu.",
+            Self::Click(_) => "Start a choice.",
+            Self::Letter(_) => "Start the choice that begins with the letter.",
+        }
     }
 }
 

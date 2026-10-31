@@ -177,6 +177,7 @@ The default keymap is the keymap of Double Commander.
 | Alt+F1 / Alt+F2 | Open the mount menu for the left or the right panel. |
 | Alt+O | Open the menu "Open with" for the cursor file. |
 | Alt+T | Open the theme menu. |
+| F1 | Open the help screen. |
 | Ctrl+F | Open the connection menu. |
 | Ctrl+Shift+F | Close the remote VFS of the active panel. |
 | Other text keys | Write in the command line. |
@@ -324,12 +325,35 @@ The menus have these choices:
 | Commands | Find, Compare directories, Quick filter, Hotlist, History, Connect, Disconnect, Jobs |
 | Show | Hidden files, Sort by name, Sort by extension, Sort by size, Sort by time, Preview panel, Refresh, Swap panels, New tab, Close tab |
 | Configuration | Edit config file, Theme |
-| Help | About tuifile |
+| Help | Keys, About tuifile |
 
 The choice "About tuifile" shows the version and the path of the config
 file. The menu Configuration has no choice for the file associations,
 because they have no action. The user opens them from the menu "Open
 with".
+
+### Help screen
+
+The action `show_help` opens the help screen. F1 and the choice "Keys"
+in the menu Help start it. The help screen lists the keys of all
+keymaps. It builds the list from the keymaps that the program uses.
+Thus a change in the section `[keys]` shows in the list.
+
+The list has the groups Panels, Viewer, Command line, Dialogs, Menus,
+Multi-rename, Quick filter and Help screen. A row shows all keys of one
+action in one group and the description of the action. Each action has
+a short description in the code.
+
+| Input | Result |
+|---|---|
+| Up, Down, Page Up, Page Down, Home, End | Scroll the list. The list stops at the first and the last row. |
+| Mouse wheel | Scroll the list by three rows. |
+| A text key | Add a character to the filter. The list shows only the rows with this text in the keys or in the description. The case is not important. |
+| Backspace | Remove the last character of the filter. |
+| Esc, F1, F10 | Close the help screen. |
+
+A dialog has priority over the help screen. The help screen has
+priority over the menu bar and the keys of the panels.
 
 ## Mouse
 
