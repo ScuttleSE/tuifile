@@ -44,7 +44,7 @@ pub struct Config {
     #[serde(rename = "connection")]
     pub connections: Vec<Connection>,
     /// Show an icon in front of each name. The icons need a Nerd Font.
-    /// `None` shows the icons only in window mode with a Nerd Font.
+    /// `None` shows the icons only in window mode.
     pub icons: Option<bool>,
 }
 

@@ -19,25 +19,14 @@ fn load(db: &fontdb::Database, name: &str) -> Option<FontData> {
     Some(font)
 }
 
-/// Nerd Fonts for the icons. The first font found is used. Then the
-/// program tries each other font with "Nerd Font" in its family name.
-const ICONS: [&str; 2] = ["Symbols Nerd Font Mono", "Symbols Nerd Font"];
-
-/// Find a Nerd Font for the icons.
-fn icon_font(db: &fontdb::Database) -> Option<(String, FontData)> {
-    let others = db
-        .faces()
-        .flat_map(|f| f.families.iter().map(|(n, _)| n.clone()));
-    ICONS
-        .iter()
-        .map(|n| n.to_string())
-        .chain(others.filter(|n| n.contains("Nerd Font")))
-        .find_map(|n| load(db, &n).map(|f| (n, f)))
-}
+/// The Nerd Font for the icons: Symbols Nerd Font Mono. It has the MIT
+/// license. The file `fonts/SymbolsNerdFont-LICENSE` has the text.
+const ICON_FONT: &[u8] = include_bytes!("../../fonts/SymbolsNerdFontMono-Regular.ttf");
+const ICON_FONT_NAME: &str = "Symbols Nerd Font Mono";
 
 /// Make the font definitions. Fonts that are not installed are skipped.
-/// The flag is true when a Nerd Font for the icons is found.
-pub fn definitions() -> (FontDefinitions, bool) {
+/// The built-in Nerd Font comes after the main font.
+pub fn definitions() -> FontDefinitions {
     let mut defs = FontDefinitions::default();
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
@@ -59,18 +48,15 @@ pub fn definitions() -> (FontDefinitions, bool) {
             tracing::info!("fallback font: {name}");
         }
     }
-    let icons = icon_font(&db);
-    let found = icons.is_some();
-    if let Some((name, font)) = icons {
-        defs.font_data.insert(name.clone(), font.into());
-        // The icon font comes after the main font. Other fallback fonts
-        // can use the same Private Use Area code points.
-        for family in [FontFamily::Monospace, FontFamily::Proportional] {
-            if let Some(list) = defs.families.get_mut(&family) {
-                list.insert(1.min(list.len()), name.clone());
-            }
+    defs.font_data.insert(
+        ICON_FONT_NAME.to_string(),
+        FontData::from_static(ICON_FONT).into(),
+    );
+    // Other fallback fonts can use the same Private Use Area code points.
+    for family in [FontFamily::Monospace, FontFamily::Proportional] {
+        if let Some(list) = defs.families.get_mut(&family) {
+            list.insert(1.min(list.len()), ICON_FONT_NAME.to_string());
         }
-        tracing::info!("icon font: {name}");
     }
-    (defs, found)
+    defs
 }

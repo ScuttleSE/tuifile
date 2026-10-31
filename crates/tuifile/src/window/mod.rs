@@ -129,7 +129,6 @@ struct Launch {
     state_path: Option<PathBuf>,
     input: mpsc::UnboundedReceiver<Input>,
     drag: Option<dnd::DragHandle>,
-    icon_font: bool,
 }
 
 struct WindowApp {
@@ -204,8 +203,7 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
         options,
         Box::new(move |cc| {
             let t = Instant::now();
-            let (defs, icon_font) = fonts::definitions();
-            cc.egui_ctx.set_fonts(defs);
+            cc.egui_ctx.set_fonts(fonts::definitions());
             tracing::info!("fonts loaded in {} ms", t.elapsed().as_millis());
             let dnd_events = Arc::new(Mutex::new(Vec::new()));
             let dnd = start_dnd(cc, &dnd_events);
@@ -222,7 +220,6 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
                     state_path,
                     input: input_rx,
                     drag: dnd.as_ref().map(dnd::Dnd::handle),
-                    icon_font,
                 }),
                 done: Arc::new(AtomicBool::new(false)),
                 thread: thread_slot,
@@ -246,7 +243,6 @@ fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc
         state_path,
         input,
         drag,
-        icon_font,
     } = launch;
     let result = (|| -> anyhow::Result<()> {
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -260,7 +256,8 @@ fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc
                 palette_shared.set_palette(palette_of(t));
                 palette_ctx.request_repaint();
             }));
-            app.icon_font = icon_font;
+            // The window has a built-in Nerd Font.
+            app.icon_font = true;
             app.configure(settings, plan.theme.as_deref());
             app.drag_out =
                 drag.map(|d| -> crate::app::DragOut { Box::new(move |paths| d.start_drag(paths)) });
