@@ -1,8 +1,12 @@
 # tuifile
 
-tuifile is a terminal file manager for Linux. It has two panels, like
+tuifile is a file manager for Linux. It has two panels, like
 Midnight Commander and Double Commander. The default keymap is the
 keymap of Double Commander.
+
+tuifile shows its panels in a Wayland window. The option `--terminal`
+shows them in the terminal. tuifile uses the terminal when Wayland is
+not available or when it runs through SSH.
 
 A second program, `tuifile-view`, shows files in a Wayland window. It
 shows text, images, PDF files, archives and other file types.

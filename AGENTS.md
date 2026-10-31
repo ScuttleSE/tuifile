@@ -2,9 +2,10 @@
 
 ## Project
 
-tuifile is a terminal file manager for Linux. It has two panels and uses
-the keys of Double Commander. A second program, tuifile-view, shows files
-in a Wayland window.
+tuifile is a file manager for Linux. It has two panels and uses
+the keys of Double Commander. tuifile shows its panels in a Wayland
+window. The option `--terminal` shows them in a terminal. A second
+program, tuifile-view, shows files in a Wayland window.
 
 ## Start of a session
 
