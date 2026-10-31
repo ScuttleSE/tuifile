@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. Next: UAT 16, `docs/uat/16-help-icon-colors.md`. |
+| Current milestone | None. UAT 16 is approved. |
 | Latest handoff | `docs/handoff/0065-help-icon-colors.md` |
 
 ## Milestones
@@ -247,4 +247,4 @@ to 2.6.
 | 13 | 13 | Approved |
 | 14 | 14 | Approved |
 | 15 | Issue 2 | Approved |
-| 16 | Help screen and icon colors | Open |
+| 16 | Help screen and icon colors | Approved |

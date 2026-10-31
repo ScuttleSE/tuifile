@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | None. Two small features. |
 | Commit | `a31b104` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 

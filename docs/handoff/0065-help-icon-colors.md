@@ -36,9 +36,8 @@ The user tested `font_size` and approved it.
 
 ## Next step
 
-UAT 16. The user does the tests in `docs/uat/16-help-icon-colors.md`.
-Write each problem as a task in the UAT document. Fix each problem in
-a separate commit.
+UAT 16 is approved. Ask the user for the next task. The backlog is in
+"Open problems".
 
 ## Files to read
 
