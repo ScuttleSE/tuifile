@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. Issue 2: UAT 15 is the next step. |
-| Latest handoff | `docs/handoff/0062-issue-2-menu-bar.md` |
+| Current milestone | None. All milestones and issues 1 and 2 are complete. |
+| Latest handoff | `docs/handoff/0063-uat-15-approved.md` |
 
 ## Milestones
 
@@ -246,4 +246,4 @@ to 2.6.
 | 12 | 12 | Approved |
 | 13 | 13 | Approved |
 | 14 | 14 | Approved |
-| 15 | Issue 2 | Open |
+| 15 | Issue 2 | Approved |

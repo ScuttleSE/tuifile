@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | None. Issue 2 on Gitea. |
 | Commit | `7ffe5d9` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -56,4 +56,4 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 | No. | Problem | Change | Commit |
 |---|---|---|---|
-| C1 | In window mode, the rows below the open menu move to the left. The columns do not align. | The window draws each symbol that is not ASCII as a run of its own. Thus an icon from the fallback font cannot move the text after it. | See the Git log. |
+| C1 | In window mode, the rows below the open menu move to the left. The rows of the panels move to the left. | The window draws each symbol that is not ASCII as a run of its own. Thus an icon from the fallback font cannot move the text after it. The user approved the change. | `65ca2c5` |
