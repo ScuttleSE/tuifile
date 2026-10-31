@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::compare::Method;
-use tuifile_core::config::{Connection, Settings};
+use tuifile_core::config::{Config, Connection, Settings};
 use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
@@ -28,6 +28,7 @@ mod connect;
 pub use connect::{AppPrompter, Prompt, Session, connect_session};
 use connect::{RemoteState, ViewKey, remote_key, tab_local_dir};
 
+use crate::config_watch::ConfigWatch;
 use crate::{
     action::{Action, FilterAction},
     clipboard,
@@ -136,6 +137,14 @@ pub enum AppEvent {
     ExternalDone {
         /// The message, if any.
         message: Option<(String, Severity)>,
+    },
+    /// The config file changed on the disk.
+    ConfigChanged,
+    /// The new config file is read.
+    ConfigLoaded {
+        /// The config, `None` for a missing file, or the text of the
+        /// error.
+        result: Result<Option<Config>, String>,
     },
     /// The directory of a panel changed on the disk.
     DirChanged {
@@ -545,6 +554,10 @@ pub struct App {
     quit_pending: bool,
     dialog_keys: Keymap,
     watch: Option<WatchHandle>,
+    config_watch: Option<ConfigWatch>,
+    /// The config that the program uses. A reload compares the new
+    /// file with it.
+    applied_config: Config,
     keymap: Keymap,
     first_frame_logged: bool,
     tx: mpsc::UnboundedSender<AppEvent>,
@@ -655,6 +668,8 @@ impl App {
             quit_pending: false,
             dialog_keys: Keymap::dialog(),
             watch: None,
+            config_watch: None,
+            applied_config: Config::default(),
             keymap: Keymap::double_commander(),
             first_frame_logged: false,
             tx,
@@ -721,6 +736,85 @@ impl App {
             ));
         }
         self.themes = std::mem::take(&mut settings.themes);
+        self.applied_config = settings.config;
+    }
+
+    /// Read the config file again in a background task.
+    fn read_config(&mut self) {
+        let Some(path) = self.config_path.clone() else {
+            return;
+        };
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let result = Config::read(&path);
+            let _ = tx.send(AppEvent::ConfigLoaded { result });
+        });
+    }
+
+    /// Use a new config file. When the file has an error, keep the
+    /// current config and show the errors in a dialog. A missing file
+    /// has no effect.
+    pub fn reload_config(&mut self, result: Result<Option<Config>, String>) {
+        let config = match result {
+            Ok(Some(c)) => c,
+            Ok(None) => return,
+            Err(e) => return self.reload_failed(vec![e]),
+        };
+        if config == self.applied_config {
+            return;
+        }
+        let (programs, mut errors) = Programs::new(&config);
+        let mut keymap = Keymap::double_commander();
+        errors.extend(keymap.apply(&config.keys));
+        let theme = match &config.theme {
+            Some(name) if config.theme != self.applied_config.theme => {
+                match self.themes.iter().find(|t| t.name == *name) {
+                    Some(t) => Some(t.clone()),
+                    None => {
+                        errors.push(format!("config.toml: the theme \"{name}\" does not exist"));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        if !errors.is_empty() {
+            return self.reload_failed(errors);
+        }
+        if let Some(t) = theme {
+            self.set_theme(&t);
+        }
+        self.programs = programs;
+        self.keymap = keymap;
+        if config.open != self.open_pairs {
+            self.open_pairs = config.open.clone();
+            self.open_menu = None;
+            self.assoc_menu = None;
+        }
+        if config.connections != self.connections {
+            self.connections = config.connections.clone();
+            self.connect_menu = None;
+        }
+        self.applied_config = config;
+        self.status_message = Some(("Reloaded the config file".into(), Severity::Info));
+        self.dirty = true;
+    }
+
+    /// Show the errors of a new config file. The current config stays.
+    fn reload_failed(&mut self, errors: Vec<String>) {
+        for e in &errors {
+            tracing::warn!("config reload: {e}");
+        }
+        let mut lines =
+            vec!["The program did not reload the config file. Correct these errors:".to_string()];
+        lines.extend(errors);
+        self.open_dialog(Dialog::confirm(
+            "Config errors",
+            lines,
+            &OK_BUTTON,
+            Tone::Warn,
+            Purpose::Notice,
+        ));
     }
 
     /// Use a theme.
@@ -739,6 +833,9 @@ impl App {
     /// Start the first read of both panels. Call it inside the runtime.
     pub fn start(&mut self) {
         self.watch = WatchHandle::start(self.tx.clone());
+        if let Some(path) = &self.config_path {
+            self.config_watch = ConfigWatch::start(path, self.tx.clone());
+        }
         tokio::task::spawn_blocking(clean_temp);
         for id in 0..2 {
             let generation = self.panels[id].tab_mut().begin_load(false);
@@ -1341,6 +1438,7 @@ impl App {
     /// Use the new lines of `[open]` and write them to the config file.
     fn assoc_changed(&mut self) {
         self.programs.set_open(&self.open_pairs);
+        self.applied_config.open = self.open_pairs.clone();
         let Some(path) = self.config_path.clone() else {
             self.status_message = Some((
                 "No config file. The change is not saved".into(),
@@ -2232,6 +2330,8 @@ impl App {
                 self.preview.accept(generation, body);
             }
             AppEvent::Notice { message } => self.status_message = Some(message),
+            AppEvent::ConfigChanged => self.read_config(),
+            AppEvent::ConfigLoaded { result } => self.reload_config(result),
             AppEvent::Pasted { result } => self.pasted(result),
             AppEvent::Prompt(prompt) => self.add_prompt(prompt),
             AppEvent::Connected {
@@ -4842,6 +4942,62 @@ mod tests {
         assert_eq!(app.dialogs.len(), 1);
         assert_eq!(app.dialogs[0].purpose, Purpose::Notice);
         assert!(app.dialogs[0].lines.iter().any(|l| l.contains("bad")));
+    }
+
+    fn reloaded(app: &mut App, text: &str) {
+        app.reload_config(Config::parse(text).map(Some));
+    }
+
+    #[test]
+    fn reload_uses_a_good_config() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        app.configure(Settings::default(), Some("amber"));
+        reloaded(
+            &mut app,
+            "editor = \"hx\"\ntheme = \"phosphor\"\n[open]\n\"*.png\" = \"pqiv\"\n",
+        );
+        assert!(app.dialogs.is_empty());
+        assert_eq!(app.programs.editor.as_deref(), Some("hx"));
+        assert_eq!(app.theme_name, "phosphor");
+        assert_eq!(app.open_pairs, [("*.png".to_string(), "pqiv".to_string())]);
+        assert_eq!(app.programs.open.len(), 1);
+        assert!(app.status_message.is_some());
+    }
+
+    #[test]
+    fn reload_keeps_the_config_after_an_error() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        let mut settings = Settings::default();
+        settings.config.editor = Some("hx".into());
+        settings.config.open = vec![("*.png".into(), "pqiv".into())];
+        app.configure(settings, Some("amber"));
+        let bad = [
+            "editor = \"vim\"\n[open\n",
+            "editor = \"vim\"\nunknown = 1\n",
+            "editor = \"vim\"\n[open]\n\"*.[\" = \"pqiv\"\n",
+            "editor = \"vim\"\n[keys]\n\"F99\" = \"quit\"\n",
+            "editor = \"vim\"\ntheme = \"nothing\"\n",
+        ];
+        for text in bad {
+            app.dialogs.clear();
+            reloaded(&mut app, text);
+            assert_eq!(app.dialogs.len(), 1, "{text}");
+            assert_eq!(app.programs.editor.as_deref(), Some("hx"), "{text}");
+            assert_eq!(app.open_pairs.len(), 1, "{text}");
+            assert_eq!(app.theme_name, "amber", "{text}");
+        }
+    }
+
+    #[test]
+    fn reload_without_a_change_does_nothing() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        app.configure(Settings::default(), Some("amber"));
+        app.assoc_menu = Some(AssocMenu::new("a.txt".into(), 0));
+        app.reload_config(Ok(Some(Config::default())));
+        app.reload_config(Ok(None));
+        assert!(app.assoc_menu.is_some());
+        assert!(app.status_message.is_none());
+        assert_eq!(app.theme_name, "amber");
     }
 
     #[test]

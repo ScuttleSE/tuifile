@@ -363,6 +363,7 @@ impl super::App {
             .pending
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(self.connections.clone());
+        self.applied_config.connections = self.connections.clone();
         let pending = Arc::clone(&self.remote.pending);
         let tx = self.tx.clone();
         tokio::task::spawn_blocking(move || {

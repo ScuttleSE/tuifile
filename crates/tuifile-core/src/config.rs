@@ -316,19 +316,27 @@ impl Config {
     /// Read a config file. A missing file gives the defaults without
     /// an error. This function blocks.
     pub fn load(path: &Path) -> (Self, Option<String>) {
+        match Self::read(path) {
+            Ok(c) => (c.unwrap_or_default(), None),
+            Err(e) => (Self::default(), Some(e)),
+        }
+    }
+
+    /// Read a config file. A missing file gives `None`. An error does
+    /// not give the defaults. This function blocks.
+    pub fn read(path: &Path) -> Result<Option<Self>, String> {
         match fs::read_to_string(path) {
-            Ok(text) => match Self::parse(&text) {
-                Ok(c) => (c, None),
-                Err(e) => (Self::default(), Some(format!("{}: {e}", path.display()))),
-            },
-            Err(e) if e.kind() == io::ErrorKind::NotFound => (Self::default(), None),
-            Err(e) => (Self::default(), Some(format!("{}: {e}", path.display()))),
+            Ok(text) => Self::parse(&text)
+                .map(Some)
+                .map_err(|e| format!("{}: {e}", path.display())),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(format!("{}: {e}", path.display())),
         }
     }
 }
 
 /// The config, the user themes and the errors of both. The program
-/// reads them one time before the first frame.
+/// reads them before the first frame.
 #[derive(Debug, Clone)]
 pub struct Settings {
     /// The config.

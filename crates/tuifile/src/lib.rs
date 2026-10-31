@@ -6,6 +6,7 @@ pub mod action;
 pub mod app;
 pub mod clipboard;
 pub mod compare;
+pub mod config_watch;
 pub mod dialog;
 pub mod external;
 pub mod keymap;

@@ -56,6 +56,7 @@ Wayland window.
    read keys directly.
 4. The drawing code does not change the state.
 5. A `notify` watcher reads a directory again when its content changes.
+   A second watcher reads the config file again when it changes.
 
 ## Speed and response
 
@@ -298,8 +299,8 @@ code as an action, as a key does.
 
 The config file is `~/.config/tuifile/config.toml`. When the variable
 `XDG_CONFIG_HOME` is set, the directory is `$XDG_CONFIG_HOME/tuifile`.
-Each key is optional. The program reads the file one time, before the
-first frame.
+Each key is optional. The program reads the file before the first
+frame. A `notify` watcher reads the file again after each change.
 
 | Key | Value | Default |
 |---|---|---|
@@ -318,6 +319,30 @@ of the theme menu.
 When the config file or a theme file has an error, a dialog shows the
 errors at the start. The program then uses the defaults for the bad
 file.
+
+### Reload of the config
+
+The watcher watches the directory of the config file, because many
+editors write a new file and rename it. When the changes stop for
+300 ms, the program reads the file in a background task.
+
+- When the new file has no errors, the program uses it immediately.
+  The status bar shows "Reloaded the config file".
+- When the new file has an error, the program keeps the current config.
+  A dialog shows the errors. The program checks the TOML syntax and
+  unknown keys. It also checks `[open]`, `[keys]`, the previewers, the
+  connections and the name of the theme.
+- When the file is missing, the program keeps the current config.
+- When the file has no change, the program does nothing. Thus the
+  writes of the association editor and of the connection menu do not
+  start a reload.
+
+The reload changes the keymap, the external programs, `[open]` and the
+connections. It changes the theme only when the key `theme` changes.
+A change of `[open]` closes the menu "Open with" and the association
+editor. A change of the connections closes the connection menu. The
+viewer reads `[[preview]]` again for each file. The reload does not
+read the theme files again.
 
 Example:
 
