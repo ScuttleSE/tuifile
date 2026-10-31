@@ -63,7 +63,7 @@ fn main() -> anyhow::Result<()> {
                 return Ok(());
             }
             "-V" | "--version" => {
-                println!("tuifile {}", env!("CARGO_PKG_VERSION"));
+                println!("tuifile {}", env!("TUIFILE_VERSION"));
                 return Ok(());
             }
             "--window" => mode = Mode::Window,

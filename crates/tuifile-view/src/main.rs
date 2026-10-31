@@ -104,7 +104,7 @@ fn main() -> anyhow::Result<()> {
             return Ok(());
         }
         Some("-V" | "--version") => {
-            println!("tuifile-view {}", env!("CARGO_PKG_VERSION"));
+            println!("tuifile-view {}", env!("TUIFILE_VERSION"));
             return Ok(());
         }
         _ => {}

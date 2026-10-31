@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. All milestones of the plan are complete. |
+| Current milestone | 12: releases |
 | Latest handoff | `docs/handoff/0052-milestone-11-complete.md` |
 
 ## Milestones
@@ -21,6 +21,17 @@
 | 9 | Complete |
 | 10 | Complete |
 | 11 | Complete |
+| 12 | Active |
+
+## Steps of milestone 12
+
+Read `docs/RELEASE.md` before each step. Step 12.1 writes it.
+
+| Step | Content | State |
+|---|---|---|
+| 12.1 | `xtask` and `tuifile`: `cargo xtask release`. The version from Git and `--version` with the commit. The release build, the archive and the checksum. The tag, the release notes and the upload to Gitea. `docs/RELEASE.md`. Tests. | Complete |
+| 12.2 | `xtask`: `cargo xtask push`. A push makes a release. A push that changes only documents does not. `AGENTS.md` tells agents to use it. | Next |
+| 12.3 | The first release `v0.1.0`. The user checks it on Gitea. | Not started |
 
 ## Steps of milestone 11
 

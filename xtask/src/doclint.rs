@@ -563,7 +563,7 @@ pub fn run(args: &[String]) -> ExitCode {
 }
 
 /// Return `Ok(true)` if there are no errors.
-fn run_inner(args: &[String]) -> Result<bool, String> {
+pub(crate) fn run_inner(args: &[String]) -> Result<bool, String> {
     let mut comments = false;
     let mut given = Vec::new();
     for a in args {

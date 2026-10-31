@@ -68,6 +68,9 @@ use". The tool `doclint` finds these words.
 | **step** | One part of a milestone. One session of an agent does one step. | |
 | **UAT** | User acceptance test. A test of the look and feel by the user at the end of a milestone. | |
 | **handoff** | A document that records the result of one step. The next agent reads it first. | |
+| **release** | A version of tuifile that the user can download from Gitea. A release has a tag, release notes and two assets. | |
+| **base tag** | The tag `vMAJOR.MINOR.0`. The commits after it give the patch number of the version. | |
+| **asset** | A file that belongs to a release on Gitea, for example the archive. | "attachment" |
 
 ## Words with a special use
 
