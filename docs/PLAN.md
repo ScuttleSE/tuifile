@@ -378,6 +378,7 @@ frame. A `notify` watcher reads the file again after each change.
 | `[open]` | File associations. See "File associations". | `xdg-open` for each file. |
 | `[[preview]]` | Previewers of the viewer. See "Previewers from the config". | No previewers. |
 | `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode. No icons in terminal mode. |
+| `[file_icons]` | More icons for extensions. See "Icons". | No changes. |
 
 When the config has `theme`, the theme menu does not change the theme
 at the next start. Remove `theme` from the config to keep the selection
@@ -397,8 +398,8 @@ editors write a new file and rename it. When the changes stop for
   The status bar shows "Reloaded the config file".
 - When the new file has an error, the program keeps the current config.
   A dialog shows the errors. The program checks the TOML syntax and
-  unknown keys. It also checks `[open]`, `[keys]`, the previewers, the
-  connections and the name of the theme.
+  unknown keys. It also checks `[open]`, `[keys]`, `[file_icons]`, the
+  previewers, the connections and the name of the theme.
 - When the file is missing, the program keeps the current config.
 - When the file has no change, the program does nothing. Thus the
   writes of the association editor and of the connection menu do not
@@ -491,9 +492,19 @@ The module `icon` in `tuifile-core` selects the icon in this order:
 1. A broken link gets the icon of a broken link.
 2. The name of a directory or a file, for example `.git` or
    `Cargo.toml`.
-3. The extension of a file, for example `rs` or `png`.
+3. The extension of a file, for example `rs` or `png`. The section
+   `[file_icons]` of the config comes first, then the built-in table.
 4. The kind of the entry: directory, link, executable file, special
    file or file.
+
+The section `[file_icons]` gives an icon to an extension. The value is
+an icon kind or an extension that has a built-in icon. The icon kinds
+are `audio`, `video`, `image`, `archive`, `document`, `book`, `text`,
+`code`, `config`, `font`, `database`, `executable` and `file`. Example:
+
+    [file_icons]
+    "m4b" = "audio"
+    "nfo" = "txt"
 
 The comparison ignores the case of the letters. An icon can have its
 own color, for example orange for Rust files. An icon without a color

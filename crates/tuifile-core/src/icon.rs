@@ -1,7 +1,11 @@
 //! Icons for entries. An icon is a glyph of a Nerd Font and a color.
 //!
 //! The name of an entry selects the icon first. Then the extension
-//! selects it. Then the kind of the entry selects it.
+//! selects it: the section `[file_icons]` of the config first, then the
+//! built-in table. Then the kind of the entry selects it.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{PoisonError, RwLock};
 
 use crate::entry::{Entry, EntryKind};
 
@@ -128,11 +132,49 @@ const EXTENSIONS: &[(&str, Icon)] = &[
     ("opus", icon('\u{f1c7}', Some(AUDIO))),
     ("wav", icon('\u{f1c7}', Some(AUDIO))),
     ("m4a", icon('\u{f1c7}', Some(AUDIO))),
+    ("m4b", icon('\u{f1c7}', Some(AUDIO))),
+    ("aac", icon('\u{f1c7}', Some(AUDIO))),
+    ("oga", icon('\u{f1c7}', Some(AUDIO))),
+    ("wma", icon('\u{f1c7}', Some(AUDIO))),
+    ("ape", icon('\u{f1c7}', Some(AUDIO))),
+    ("alac", icon('\u{f1c7}', Some(AUDIO))),
+    ("aif", icon('\u{f1c7}', Some(AUDIO))),
+    ("aiff", icon('\u{f1c7}', Some(AUDIO))),
+    ("mid", icon('\u{f1c7}', Some(AUDIO))),
+    ("midi", icon('\u{f1c7}', Some(AUDIO))),
+    ("mka", icon('\u{f1c7}', Some(AUDIO))),
     ("mp4", icon('\u{f1c8}', Some(VIDEO))),
+    ("m4v", icon('\u{f1c8}', Some(VIDEO))),
     ("mkv", icon('\u{f1c8}', Some(VIDEO))),
     ("webm", icon('\u{f1c8}', Some(VIDEO))),
     ("avi", icon('\u{f1c8}', Some(VIDEO))),
     ("mov", icon('\u{f1c8}', Some(VIDEO))),
+    ("wmv", icon('\u{f1c8}', Some(VIDEO))),
+    ("flv", icon('\u{f1c8}', Some(VIDEO))),
+    ("mpg", icon('\u{f1c8}', Some(VIDEO))),
+    ("mpeg", icon('\u{f1c8}', Some(VIDEO))),
+    ("3gp", icon('\u{f1c8}', Some(VIDEO))),
+    ("heic", icon('\u{f1c5}', Some(IMAGE))),
+    ("heif", icon('\u{f1c5}', Some(IMAGE))),
+    ("avif", icon('\u{f1c5}', Some(IMAGE))),
+    ("jxl", icon('\u{f1c5}', Some(IMAGE))),
+    ("raw", icon('\u{f1c5}', Some(IMAGE))),
+    ("cr2", icon('\u{f1c5}', Some(IMAGE))),
+    ("nef", icon('\u{f1c5}', Some(IMAGE))),
+    ("dng", icon('\u{f1c5}', Some(IMAGE))),
+    ("psd", icon('\u{f1c5}', Some(IMAGE))),
+    ("xcf", icon('\u{f1c5}', Some(IMAGE))),
+    ("epub", icon('\u{f02d}', Some(DOC))),
+    ("mobi", icon('\u{f02d}', Some(DOC))),
+    ("azw3", icon('\u{f02d}', Some(DOC))),
+    ("djvu", icon('\u{f02d}', Some(DOC))),
+    ("rtf", icon('\u{f1c2}', Some((0x2b, 0x57, 0x9a)))),
+    ("lz4", icon('\u{f410}', Some(ARCHIVE))),
+    ("lzma", icon('\u{f410}', Some(ARCHIVE))),
+    ("cab", icon('\u{f410}', Some(ARCHIVE))),
+    ("jar", icon('\u{f410}', Some(ARCHIVE))),
+    ("apk", icon('\u{f410}', Some(ARCHIVE))),
+    ("appimage", icon('\u{f489}', Some(SHELL))),
     ("zip", icon('\u{f410}', Some(ARCHIVE))),
     ("tar", icon('\u{f410}', Some(ARCHIVE))),
     ("gz", icon('\u{f410}', Some(ARCHIVE))),
@@ -160,6 +202,62 @@ fn lookup(table: &[(&str, Icon)], key: &str) -> Option<Icon> {
     table.iter().find(|(k, _)| *k == key).map(|(_, i)| *i)
 }
 
+/// The icon kinds that the section `[file_icons]` of the config can use.
+const KINDS: &[(&str, Icon)] = &[
+    ("audio", icon('\u{f1c7}', Some(AUDIO))),
+    ("video", icon('\u{f1c8}', Some(VIDEO))),
+    ("image", icon('\u{f1c5}', Some(IMAGE))),
+    ("archive", icon('\u{f410}', Some(ARCHIVE))),
+    ("document", icon('\u{f1c2}', Some((0x2b, 0x57, 0x9a)))),
+    ("book", icon('\u{f02d}', Some(DOC))),
+    ("text", icon('\u{f15c}', None)),
+    ("code", icon('\u{f121}', None)),
+    ("config", icon('\u{f013}', Some(CONFIG))),
+    ("font", icon('\u{f031}', None)),
+    ("database", icon('\u{f1c0}', None)),
+    ("executable", EXEC),
+    ("file", FILE),
+];
+
+/// The icons from the section `[file_icons]` of the config. The key is
+/// an extension in lower case.
+static USER_ICONS: RwLock<Option<HashMap<String, Icon>>> = RwLock::new(None);
+
+/// Make the table of user icons from the section `[file_icons]`.
+///
+/// The key is an extension. The value is a kind, for example `audio`,
+/// or an extension with a built-in icon, for example `m4a`. Return the
+/// table and an error for each value that is not known.
+pub fn user_icons(map: &BTreeMap<String, String>) -> (HashMap<String, Icon>, Vec<String>) {
+    let mut table = HashMap::new();
+    let mut errors = Vec::new();
+    for (ext, value) in map {
+        let ext = ext.trim_start_matches('.').to_lowercase();
+        let value = value.trim_start_matches('.').to_lowercase();
+        match lookup(KINDS, &value).or_else(|| lookup(EXTENSIONS, &value)) {
+            Some(i) => {
+                table.insert(ext, i);
+            }
+            None => errors.push(format!(
+                "config.toml [file_icons]: \"{value}\" for \"{ext}\" is not a known icon kind or extension"
+            )),
+        }
+    }
+    (table, errors)
+}
+
+/// Use `table` as the user icons. They have priority over the built-in
+/// icons of the extensions.
+pub fn set_user_icons(table: HashMap<String, Icon>) {
+    let mut guard = USER_ICONS.write().unwrap_or_else(PoisonError::into_inner);
+    *guard = (!table.is_empty()).then_some(table);
+}
+
+fn user_icon(ext: &str) -> Option<Icon> {
+    let guard = USER_ICONS.read().unwrap_or_else(PoisonError::into_inner);
+    guard.as_ref().and_then(|t| t.get(ext).copied())
+}
+
 /// Give the icon of `e`.
 pub fn for_entry(e: &Entry) -> Icon {
     if e.is_broken_link() {
@@ -178,7 +276,7 @@ pub fn for_entry(e: &Entry) -> Icon {
                 return i;
             }
             let ext = name.rsplit_once('.').map(|(_, x)| x);
-            if let Some(i) = ext.and_then(|x| lookup(EXTENSIONS, x)) {
+            if let Some(i) = ext.and_then(|x| user_icon(x).or_else(|| lookup(EXTENSIONS, x))) {
                 return i;
             }
             if e.kind() == EntryKind::File && e.mode() & 0o111 != 0 {
@@ -230,8 +328,40 @@ mod tests {
     #[test]
     fn each_glyph_is_one_column_wide() {
         use unicode_width::UnicodeWidthChar;
-        for (_, i) in DIR_NAMES.iter().chain(FILE_NAMES).chain(EXTENSIONS) {
+        for (_, i) in DIR_NAMES
+            .iter()
+            .chain(FILE_NAMES)
+            .chain(EXTENSIONS)
+            .chain(KINDS)
+        {
             assert_eq!(i.glyph.width(), Some(1));
         }
+    }
+
+    #[test]
+    fn extensions_are_unique() {
+        let mut seen = std::collections::HashSet::new();
+        for (ext, _) in EXTENSIONS {
+            assert!(seen.insert(ext), "{ext}");
+        }
+    }
+
+    #[test]
+    fn user_icons_use_kinds_and_extensions() {
+        let map = BTreeMap::from([
+            ("Zz1".to_string(), "audio".to_string()),
+            ("zz2".to_string(), ".pdf".to_string()),
+            ("zz3".to_string(), "nothing".to_string()),
+        ]);
+        let (table, errors) = user_icons(&map);
+        assert_eq!(table.len(), 2);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].contains("nothing"));
+        set_user_icons(table);
+        let glyph = |n| for_entry(&entry(n, EntryKind::File, 0o644)).glyph;
+        assert_eq!(glyph("book.ZZ1"), '\u{f1c7}');
+        assert_eq!(glyph("x.zz2"), '\u{f1c1}');
+        assert_eq!(glyph("x.zz3"), '\u{f016}');
+        assert_eq!(glyph("x.m4b"), '\u{f1c7}');
     }
 }

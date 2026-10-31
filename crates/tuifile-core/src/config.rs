@@ -46,6 +46,9 @@ pub struct Config {
     /// Show an icon in front of each name. The icons need a Nerd Font.
     /// `None` shows the icons only in window mode.
     pub icons: Option<bool>,
+    /// More icons: an extension and an icon kind, for example
+    /// `"m4b" = "audio"`, or an extension with a built-in icon.
+    pub file_icons: BTreeMap<String, String>,
 }
 
 /// A saved remote connection. It is one entry `[[connection]]` of the

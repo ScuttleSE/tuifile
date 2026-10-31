@@ -17,6 +17,7 @@ use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::compare::Method;
 use tuifile_core::config::{Config, Connection, Settings};
 use tuifile_core::find::{self, FindEvent, FindSpec};
+use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
 use tuifile_core::theme::Theme as CoreTheme;
@@ -754,6 +755,9 @@ impl App {
         self.icons = settings.config.icons.unwrap_or(self.icon_font);
         self.config_path = tuifile_core::config::config_dir().map(|d| d.join("config.toml"));
         settings.errors.extend(errors);
+        let (icons, errors) = icon::user_icons(&settings.config.file_icons);
+        icon::set_user_icons(icons);
+        settings.errors.extend(errors);
         let mut keymap = Keymap::double_commander();
         settings.errors.extend(keymap.apply(&settings.config.keys));
         self.keymap = keymap;
@@ -802,6 +806,8 @@ impl App {
         let (programs, mut errors) = Programs::new(&config);
         let mut keymap = Keymap::double_commander();
         errors.extend(keymap.apply(&config.keys));
+        let (file_icons, icon_errors) = icon::user_icons(&config.file_icons);
+        errors.extend(icon_errors);
         let theme = match &config.theme {
             Some(name) if config.theme != self.applied_config.theme => {
                 match self.themes.iter().find(|t| t.name == *name) {
@@ -832,6 +838,7 @@ impl App {
             self.connect_menu = None;
         }
         self.icons = config.icons.unwrap_or(self.icon_font);
+        icon::set_user_icons(file_icons);
         self.applied_config = config;
         self.status_message = Some(("Reloaded the config file".into(), Severity::Info));
         self.dirty = true;
