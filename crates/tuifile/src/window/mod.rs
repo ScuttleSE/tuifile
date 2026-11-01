@@ -484,16 +484,22 @@ fn paint_grid(
     let buffer = &grid.buffer;
     for y in 0..buffer.area.height {
         let top = origin.y + f32::from(y) * m.height;
-        for run in row_runs(buffer, y, palette) {
+        let runs = row_runs(buffer, y, palette);
+        // Paint all backgrounds first. A wide glyph can go into the next
+        // cell, and a background of the next run must not cover it.
+        for run in &runs {
+            let Some(bg) = run.bg else { continue };
             let x0 = origin.x + f32::from(run.col) * m.width;
             let x1 = origin.x + f32::from(run.col + run.cols) * m.width;
-            if let Some(bg) = run.bg {
-                let r = Rect::from_min_max(
-                    Pos2::new(snap(x0, ppp), snap(top, ppp)),
-                    Pos2::new(snap(x1, ppp), snap(top + m.height, ppp)),
-                );
-                painter.rect_filled(r, 0.0, bg);
-            }
+            let r = Rect::from_min_max(
+                Pos2::new(snap(x0, ppp), snap(top, ppp)),
+                Pos2::new(snap(x1, ppp), snap(top + m.height, ppp)),
+            );
+            painter.rect_filled(r, 0.0, bg);
+        }
+        for run in runs {
+            let x0 = origin.x + f32::from(run.col) * m.width;
+            let x1 = origin.x + f32::from(run.col + run.cols) * m.width;
             if run.text.trim().is_empty() {
                 continue;
             }
