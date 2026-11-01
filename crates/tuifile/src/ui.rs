@@ -2132,9 +2132,7 @@ fn row_line(
 const ICON_WIDTH: usize = 2;
 
 /// The style of an icon. An icon without a group uses the style of the name.
-/// An icon is never bold: a bold font can clip the wide glyph.
 fn icon_style(i: icon::Icon, name: Style, t: &Theme) -> Style {
-    let name = name.remove_modifier(Modifier::BOLD);
     match i.color {
         icon::IconColor::Group(g) => name.fg(t.icon_color(g)),
         icon::IconColor::Name => name,
