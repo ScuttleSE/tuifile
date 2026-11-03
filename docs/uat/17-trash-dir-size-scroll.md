@@ -28,6 +28,7 @@ Do each test. Write OK or a note in the column "Result".
 | 2 | Add `trash = false` to the config. Save it. Push F8 on the test file. | The dialog "Delete" shows with the red border. Push Delete. The file is removed and is not in the trash. | |
 | 3 | Remove `trash = false` from the config. Push F8. | The dialog "Trash" shows again. | |
 | 4 | Put the cursor on a directory with files. Push Space. | The directory gets the mark. The size column shows "…" and then the total size in place of `<DIR>`. | |
+| 4a | Push Insert on a different directory. | The directory gets the mark. The size column continues to show `<DIR>`. | |
 | 5 | Move the cursor back to the directory. | The status bar shows the size in bytes. | |
 | 6 | Push Space on a large directory, for example `/usr`. | The panel continues to respond while the size is calculated. | |
 | 7 | Move the pointer onto a directory with a long name. Do not move it. | After 0.5 seconds, the full name scrolls in its column. Then it starts again. | |
@@ -48,3 +49,5 @@ Give your opinion on these subjects. Write a note in the column "Note".
 ## Other notes
 
 ## Changes from this UAT
+
+- [x] 1. Only Space calculates the size of a directory. Insert only sets the mark.

@@ -69,6 +69,9 @@ pub enum Action {
     Refresh,
     /// Set or remove the mark of the cursor entry. Move the cursor down.
     ToggleMark,
+    /// Set or remove the mark of the cursor entry. Move the cursor down.
+    /// When the mark goes on a local directory, calculate its size.
+    ToggleMarkSize,
     /// Invert the marks of all visible entries.
     InvertMarks,
     /// Set the mark of all visible entries.
@@ -234,7 +237,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 61] = [
+const NAMED: [(&str, Action); 62] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -252,6 +255,7 @@ const NAMED: [(&str, Action); 61] = [
     ("sort_by_time", Action::SortByTime),
     ("refresh", Action::Refresh),
     ("toggle_mark", Action::ToggleMark),
+    ("toggle_mark_size", Action::ToggleMarkSize),
     ("invert_marks", Action::InvertMarks),
     ("mark_all", Action::MarkAll),
     ("mark_pattern", Action::MarkPattern),
@@ -353,6 +357,9 @@ impl Action {
             Self::SortByTime => "Sort the entries by modification time.",
             Self::Refresh => "Read the directory again.",
             Self::ToggleMark => "Set or remove the mark of the cursor entry.",
+            Self::ToggleMarkSize => {
+                "Set or remove the mark of the cursor entry. Calculate the size of a directory."
+            }
             Self::InvertMarks => "Invert the marks of all visible entries.",
             Self::MarkAll => "Set the mark of all visible entries.",
             Self::MarkPattern => "Mark the files with a name that matches a pattern.",

@@ -200,7 +200,7 @@ impl Keymap {
             (KeyCode::F(6), ctrl, Action::SortBySize),
             (KeyCode::Char('r'), ctrl, Action::Refresh),
             (KeyCode::Insert, none, Action::ToggleMark),
-            (KeyCode::Char(' '), none, Action::ToggleMark),
+            (KeyCode::Char(' '), none, Action::ToggleMarkSize),
             (KeyCode::Char('*'), none, Action::InvertMarks),
             (KeyCode::Char('a'), ctrl, Action::MarkAll),
             (KeyCode::Char('+'), none, Action::MarkPattern),
@@ -783,7 +783,7 @@ mod tests {
         );
         assert_eq!(
             k.action(&key(KeyCode::Char(' '), none)),
-            Some(Action::ToggleMark)
+            Some(Action::ToggleMarkSize)
         );
         assert_eq!(
             k.action(&key(KeyCode::Char('*'), KeyModifiers::SHIFT)),

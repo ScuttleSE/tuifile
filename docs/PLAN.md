@@ -142,7 +142,7 @@ The default keymap is the keymap of Double Commander.
 | Enter | Open the cursor entry. |
 | Backspace | Open the parent directory. |
 | Insert | Set or remove the mark of the cursor entry. Move the cursor down. |
-| Space | Set or remove the mark. When the mark goes on a local directory, a background task calculates its size. The size column shows the size in place of `<DIR>`. |
+| Space | Set or remove the mark. Move the cursor down. When the mark goes on a local directory, a background task calculates its size. The size column shows the size in place of `<DIR>`. Only Space calculates the size. |
 | `+` / `-` / `*` | Mark with a pattern. Unmark with a pattern. Invert the marks. |
 | Ctrl+A | Mark all entries. |
 | F3 | Open the terminal viewer. An image opens in the viewer window when Wayland is available. |

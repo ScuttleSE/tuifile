@@ -1099,7 +1099,8 @@ impl App {
                 let generation = self.panels[id].tab_mut().reload(name);
                 self.spawn_read(id, generation);
             }
-            Action::ToggleMark => {
+            Action::ToggleMark => self.panels[id].tab_mut().toggle_mark_cursor(),
+            Action::ToggleMarkSize => {
                 self.calc_cursor_dir_size(id);
                 self.panels[id].tab_mut().toggle_mark_cursor();
             }
@@ -4176,6 +4177,10 @@ mod tests {
         put_cursor_on(&mut app, "sub");
         app.handle_action(Action::ToggleMark);
         let name = std::ffi::OsStr::new("sub");
+        assert_eq!(app.panels[0].tab().dir_size(name), None);
+        app.handle_action(Action::ToggleMark);
+        put_cursor_on(&mut app, "sub");
+        app.handle_action(Action::ToggleMarkSize);
         assert!(app.panels[0].tab().dir_size(name).is_some());
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.panels[0].tab().dir_size(name) != Some(Some(123)) {
