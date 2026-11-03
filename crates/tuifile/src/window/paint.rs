@@ -176,9 +176,31 @@ pub fn row_runs(buffer: &Buffer, y: u16, palette: Palette) -> Vec<Run> {
     runs
 }
 
+/// Split the text of an ASCII run into words. Each item has the column
+/// offset of the word in the run and the word.
+///
+/// The caller draws each word at its own cell. Thus the error of the
+/// glyph advance does not move the next column of the list.
+pub fn run_words(text: &str) -> impl Iterator<Item = (u16, &str)> {
+    text.split(' ')
+        .scan(0usize, |at, w| {
+            let col = *at;
+            *at += w.len() + 1;
+            Some((col, w))
+        })
+        .filter(|(_, w)| !w.is_empty())
+        .map(|(col, w)| (u16::try_from(col).unwrap_or(u16::MAX), w))
+}
+
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    #[test]
+    fn run_words_keep_their_column() {
+        let got: Vec<_> = run_words("name  123 2026-01-01 ").collect();
+        assert_eq!(got, [(0, "name"), (6, "123"), (10, "2026-01-01")]);
+    }
+
     use ratatui::{layout::Rect, style::Style};
 
     use super::*;

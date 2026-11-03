@@ -503,10 +503,18 @@ fn paint_grid(
             if run.text.trim().is_empty() {
                 continue;
             }
-            let mut job = LayoutJob::simple_singleline(run.text, font.clone(), run.fg);
-            job.wrap.max_width = f32::INFINITY;
-            let galley = painter.layout_job(job);
-            painter.galley(Pos2::new(x0, top), galley, run.fg);
+            let words: Vec<(u16, &str)> = if run.wide {
+                vec![(0, run.text.as_str())]
+            } else {
+                paint::run_words(&run.text).collect()
+            };
+            for (col, word) in words {
+                let mut job = LayoutJob::simple_singleline(word.to_string(), font.clone(), run.fg);
+                job.wrap.max_width = f32::INFINITY;
+                let galley = painter.layout_job(job);
+                let x = origin.x + f32::from(run.col + col) * m.width;
+                painter.galley(Pos2::new(x, top), galley, run.fg);
+            }
             if run.underline {
                 let y = snap(top + m.height - 1.5, ppp);
                 painter.line_segment(
