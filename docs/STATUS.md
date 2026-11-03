@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. UAT 16 is approved. |
-| Latest handoff | `docs/handoff/0065-help-icon-colors.md` |
+| Current milestone | None. UAT 17 is open. Next step: the user does UAT 17. |
+| Latest handoff | `docs/handoff/0066-trash-dir-size-scroll.md` |
 
 ## Milestones
 
@@ -248,3 +248,4 @@ to 2.6.
 | 14 | 14 | Approved |
 | 15 | Issue 2 | Approved |
 | 16 | Help screen and icon colors | Approved |
+| 17 | Key trash, directory sizes, long names | Open |
