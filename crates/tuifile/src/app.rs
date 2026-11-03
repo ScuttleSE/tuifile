@@ -151,6 +151,17 @@ pub enum AppEvent {
         /// error.
         result: Result<Option<Config>, String>,
     },
+    /// The calculation of the size of a directory is complete.
+    DirSize {
+        /// The panel.
+        panel: PanelId,
+        /// The directory of the tab.
+        parent: PathBuf,
+        /// The name of the directory in `parent`.
+        name: OsString,
+        /// The size. `None` when the calculation failed.
+        size: Option<u64>,
+    },
     /// The directory of a panel changed on the disk.
     DirChanged {
         /// The panel.
@@ -1085,7 +1096,10 @@ impl App {
                 let generation = self.panels[id].tab_mut().reload(name);
                 self.spawn_read(id, generation);
             }
-            Action::ToggleMark => self.panels[id].tab_mut().toggle_mark_cursor(),
+            Action::ToggleMark => {
+                self.calc_cursor_dir_size(id);
+                self.panels[id].tab_mut().toggle_mark_cursor();
+            }
             Action::InvertMarks => self.panels[id].tab_mut().invert_marks(),
             Action::MarkAll => self.panels[id].tab_mut().mark_all(true),
             Action::MarkPattern | Action::UnmarkPattern => {
@@ -1365,6 +1379,40 @@ impl App {
         } else {
             self.extract_and_open(location, e.mode(), None);
         }
+    }
+
+    /// Calculate the size of the cursor directory in a background task
+    /// when the mark goes on. Only local directories have a size.
+    fn calc_cursor_dir_size(&mut self, panel: PanelId) {
+        let tab = self.panels[panel].tab();
+        if !tab.location().is_local() || tab.is_marked(tab.cursor()) {
+            return;
+        }
+        let Some(e) = tab.cursor_entry() else {
+            return;
+        };
+        if e.kind() != tuifile_core::EntryKind::Dir || tab.dir_size(e.name()).is_some() {
+            return;
+        }
+        let name = e.name().to_os_string();
+        let parent = tab.location().path.clone();
+        let path = parent.join(&name);
+        self.panels[panel]
+            .tab_mut()
+            .set_dir_size(name.clone(), None);
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let stop = std::sync::atomic::AtomicBool::new(false);
+            let size = tuifile_core::dir_size::dir_size(&path, &stop)
+                .ok()
+                .flatten();
+            let _ = tx.send(AppEvent::DirSize {
+                panel,
+                parent,
+                name,
+                size,
+            });
+        });
     }
 
     /// Open the menu "Open with" for the cursor file of the active panel.
@@ -2462,6 +2510,20 @@ impl App {
                 self.preview.accept(generation, body);
             }
             AppEvent::Notice { message } => self.status_message = Some(message),
+            AppEvent::DirSize {
+                panel,
+                parent,
+                name,
+                size,
+            } => {
+                let tab = self.panels[panel].tab_mut();
+                if tab.location().is_local() && tab.location().path == parent {
+                    match size {
+                        Some(n) => tab.set_dir_size(name, Some(n)),
+                        None => tab.clear_dir_size(&name),
+                    }
+                }
+            }
             AppEvent::ConfigChanged => self.read_config(),
             AppEvent::ConfigLoaded { result } => self.reload_config(result),
             AppEvent::Pasted { result } => self.pasted(result),
@@ -4056,6 +4118,31 @@ mod tests {
             let before = tab.cursor();
             tab.move_cursor(1);
             assert_ne!(before, tab.cursor(), "{name} not found");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn mark_of_a_directory_calculates_its_size() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        std::fs::create_dir_all(d.join("sub/deep")).expect("mkdir");
+        std::fs::write(d.join("sub/a"), [0u8; 100]).expect("write");
+        std::fs::write(d.join("sub/deep/b"), [0u8; 23]).expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "sub");
+        app.handle_action(Action::ToggleMark);
+        let name = std::ffi::OsStr::new("sub");
+        assert!(app.panels[0].tab().dir_size(name).is_some());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while app.panels[0].tab().dir_size(name) != Some(Some(123)) {
+            assert!(std::time::Instant::now() < deadline, "no size");
+            let ev = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+                .await
+                .expect("event")
+                .expect("open");
+            app.handle_app_event(ev);
         }
     }
 

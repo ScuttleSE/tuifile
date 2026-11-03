@@ -1663,7 +1663,7 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
             safe_name(&app.connecting_text().unwrap_or_default()).into_owned(),
             base.fg(t.accent),
         )],
-        (None, Some(Row::Entry(e))) => entry_info(e, t),
+        (None, Some(Row::Entry(e))) => entry_info(e, t, tab.dir_size(e.name())),
         (None, Some(Row::Parent)) => vec![Span::styled("..", base)],
         (None, None) => Vec::new(),
     };
@@ -1671,10 +1671,12 @@ fn draw_status(frame: &mut Frame, rect: Rect, app: &App) {
     frame.render_widget(Paragraph::new(right).style(base), right_rect);
 }
 
-fn entry_info(e: &Entry, t: &Theme) -> Vec<Span<'static>> {
+fn entry_info(e: &Entry, t: &Theme, dir_size: Option<Option<u64>>) -> Vec<Span<'static>> {
     let base = base_style(t);
     let sep = || Span::styled(" │ ", base.fg(t.dim));
-    let size = if e.is_dir_like() {
+    let size = if let Some(Some(n)) = dir_size {
+        group_thousands(n)
+    } else if e.is_dir_like() {
         "<DIR>".to_string()
     } else {
         group_thousands(e.size())
@@ -1917,6 +1919,10 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, icons:
                 cursor_style,
                 tab.is_marked(i),
                 icons,
+                match row {
+                    Row::Entry(e) => tab.dir_size(e.name()),
+                    Row::Parent => None,
+                },
             ))
         })
         .collect();
@@ -2066,6 +2072,7 @@ fn row_line(
     cursor: Option<Style>,
     marked: bool,
     icons: bool,
+    dir_size: Option<Option<u64>>,
 ) -> Line<'static> {
     let cols = Columns::new(width);
     let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
@@ -2090,7 +2097,12 @@ fn row_line(
         Row::Entry(e) => {
             let full = safe_name(&e.name().to_string_lossy()).into_owned();
             let (name, ext) = split_name(e, full);
-            (name, ext, size_text(e), date_text(e), entry_style(e, t))
+            let size = match dir_size {
+                Some(Some(n)) => human_size(n),
+                Some(None) => "…".to_string(),
+                None => size_text(e),
+            };
+            (name, ext, size, date_text(e), entry_style(e, t))
         }
     };
     let mut text = fit(&name, name_width);
@@ -2522,7 +2534,7 @@ mod safe_tests {
             0,
             0o644,
         );
-        let line = row_line(Row::Entry(&e), 60, &t, None, false, false);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, false, None);
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("a·[31m"));
         assert!(!text.chars().any(tuifile_core::display::is_unsafe));
@@ -2539,8 +2551,8 @@ mod safe_tests {
             0,
             0o644,
         );
-        let plain = row_line(Row::Entry(&e), 60, &t, None, false, false);
-        let line = row_line(Row::Entry(&e), 60, &t, None, false, true);
+        let plain = row_line(Row::Entry(&e), 60, &t, None, false, false, None);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, true, None);
         assert_eq!(line.width(), plain.width());
         assert_eq!(line.spans[0].content, "\u{e7a8} ");
         assert_eq!(

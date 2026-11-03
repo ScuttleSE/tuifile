@@ -7,6 +7,7 @@ pub mod archive;
 pub mod clipfiles;
 pub mod compare;
 pub mod config;
+pub mod dir_size;
 pub mod display;
 pub mod entry;
 pub mod find;

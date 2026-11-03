@@ -1,7 +1,7 @@
 //! Panels and tabs. A tab holds one directory view.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     sync::Arc,
     time::Instant,
@@ -184,6 +184,7 @@ pub struct Tab {
     marks: Vec<bool>,
     marked_stats: Stats,
     restore_marks: Option<HashSet<OsString>>,
+    dir_sizes: HashMap<OsString, Option<u64>>,
     history: Vec<Location>,
     history_pos: usize,
 }
@@ -223,9 +224,26 @@ impl Tab {
             marks: Vec::new(),
             marked_stats: Stats::default(),
             restore_marks: None,
+            dir_sizes: HashMap::new(),
             history: vec![location_clone],
             history_pos: 0,
         }
+    }
+
+    /// The calculated size of the directory `name`. `Some(None)` tells
+    /// that the calculation runs.
+    pub fn dir_size(&self, name: &OsStr) -> Option<Option<u64>> {
+        self.dir_sizes.get(name).copied()
+    }
+
+    /// Record the calculated size of the directory `name`.
+    pub fn set_dir_size(&mut self, name: OsString, size: Option<u64>) {
+        self.dir_sizes.insert(name, size);
+    }
+
+    /// Forget the size of the directory `name`.
+    pub fn clear_dir_size(&mut self, name: &OsStr) {
+        self.dir_sizes.remove(name);
     }
 
     /// The count and the size of the marked entries.
@@ -1038,6 +1056,7 @@ impl Tab {
             self.filter.clear();
             self.filter_open = false;
             self.location = i.location;
+            self.dir_sizes.clear();
             self.select_name = i.select;
             self.select_row = None;
             self.cursor = 0;
