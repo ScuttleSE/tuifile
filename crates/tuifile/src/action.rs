@@ -361,7 +361,9 @@ impl Action {
             Self::Move => "Move the selected entries to the other panel.",
             Self::Rename => "Rename the cursor entry.",
             Self::MakeDir => "Make a directory.",
-            Self::Trash => "Move the selected entries to the trash.",
+            Self::Trash => {
+                "Move the selected entries to the trash. With `trash = false`, delete them."
+            }
             Self::Delete => "Delete the selected entries permanently.",
             Self::ShowJobs => "Show the progress dialog of the running job.",
             Self::ActivatePanel(_) => "Make a panel the active panel.",

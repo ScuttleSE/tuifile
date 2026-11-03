@@ -521,6 +521,8 @@ pub struct App {
     pub theme: Theme,
     /// Show an icon in front of each name.
     pub icons: bool,
+    /// The action `trash` deletes the entries permanently.
+    pub f8_deletes: bool,
     /// The window found a Nerd Font. The config can change the icons.
     pub icon_font: bool,
     /// The name of the theme in [`App::theme`].
@@ -679,6 +681,7 @@ impl App {
             status_message: None,
             theme: Theme::phosphor(),
             icons: false,
+            f8_deletes: false,
             icon_font: false,
             theme_name: tuifile_core::theme::DEFAULT_THEME.to_string(),
             themes: Settings::default().themes,
@@ -777,6 +780,7 @@ impl App {
         self.open_pairs = settings.config.open.clone();
         self.connections = settings.config.connections.clone();
         self.icons = settings.config.icons.unwrap_or(self.icon_font);
+        self.f8_deletes = settings.config.trash == Some(false);
         self.config_path = tuifile_core::config::config_dir().map(|d| d.join("config.toml"));
         settings.errors.extend(errors);
         let (icons, errors) = icon::user_icons(&settings.config.file_icons);
@@ -865,6 +869,7 @@ impl App {
             self.connect_menu = None;
         }
         self.icons = config.icons.unwrap_or(self.icon_font);
+        self.f8_deletes = config.trash == Some(false);
         icon::set_user_icons(file_icons);
         if config.font_size != self.applied_config.font_size
             && let Some(f) = &self.font_listener
@@ -1103,7 +1108,7 @@ impl App {
             Action::Move => self.open_transfer(Mode::Move),
             Action::Rename => self.open_rename(),
             Action::MakeDir => self.open_make_dir(),
-            Action::Trash => self.open_remove(false),
+            Action::Trash => self.open_remove(self.f8_deletes),
             Action::Delete => self.open_remove(true),
             Action::ShowJobs => {
                 if self.jobs.running().is_some() {
@@ -4052,6 +4057,28 @@ mod tests {
             tab.move_cursor(1);
             assert_ne!(before, tab.cursor(), "{name} not found");
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn trash_false_makes_f8_delete() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        std::fs::write(d.join("a"), "a").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a");
+        app.handle_action(Action::Trash);
+        assert!(matches!(app.dialogs[0].purpose, Purpose::Trash { .. }));
+        app.dialogs.clear();
+        reloaded(&mut app, "trash = false\n");
+        app.handle_action(Action::Trash);
+        assert_eq!(
+            app.dialogs[0].purpose,
+            Purpose::Delete {
+                paths: vec![d.join("a")]
+            }
+        );
     }
 
     /// A15: a refresh between the mark and the confirmation does not

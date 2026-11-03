@@ -52,6 +52,9 @@ pub struct Config {
     /// The size of the font in points, in window mode and in the viewer.
     /// `None` uses [`DEFAULT_FONT_SIZE`].
     pub font_size: Option<u16>,
+    /// The action `trash` (F8) moves the entries to the trash. `false`
+    /// makes F8 delete the entries permanently. `None` uses the trash.
+    pub trash: Option<bool>,
 }
 
 /// The default size of the font in points.
@@ -541,6 +544,9 @@ pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "
 
 # Show an icon in front of each name. The icons need a Nerd Font.
 # icons = true
+
+# F8 moves the entries to the trash. "false" makes F8 delete them permanently.
+# trash = false
 
 # Changes to the keymap: a key name and an action name.
 # [keys]

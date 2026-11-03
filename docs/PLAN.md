@@ -457,6 +457,7 @@ frame. A `notify` watcher reads the file again after each change.
 | `[[preview]]` | Previewers of the viewer. See "Previewers from the config". | No previewers. |
 | `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode. No icons in terminal mode. |
 | `[file_icons]` | More icons for extensions. See "Icons". | No changes. |
+| `trash` | `true` or `false`. `false` makes the action `trash` (F8, Delete) delete the entries permanently. A confirmation dialog shows each time. | `true` |
 | `font_size` | The size of the font in points, in window mode and in the viewer. A whole number from 4 to 100. `TUIFILE_FONT_SIZE` has priority in window mode. | 15 |
 
 When the config has `theme`, the theme menu does not change the theme
