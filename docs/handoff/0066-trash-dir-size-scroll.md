@@ -13,6 +13,7 @@ Do three requests of the user:
 - `0adc31b` config: Add the key trash to make F8 delete permanently
 - `51d651b` panel: Show the size of a directory after a mark
 - `6f73915` panel: Scroll a long name under the pointer
+- `f107403` panel: Calculate the directory size only with Space
 
 ## State
 
@@ -21,7 +22,7 @@ Do three requests of the user:
   links.
 - `tuifile`: with `trash = false`, the action `trash` opens the delete
   dialog. The confirmation dialog shows each time.
-- `tuifile`: `toggle_mark` on a local directory starts a background
+- `tuifile`: `toggle_mark_size` (Space) on a local directory starts a background
   task. The event `DirSize` gives the size to the tab. The tab forgets
   the sizes when its location changes.
 - `tuifile`: `MouseKind::Move` from the terminal and the window. The

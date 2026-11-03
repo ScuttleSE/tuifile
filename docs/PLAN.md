@@ -204,6 +204,7 @@ The config can use these action names:
 quit cursor_up cursor_down page_up page_down cursor_home
 cursor_end open parent switch_panel toggle_hidden sort_by_name
 sort_by_extension sort_by_size sort_by_time refresh toggle_mark
+toggle_mark_size
 invert_marks mark_all mark_pattern unmark_pattern copy move
 rename make_dir trash delete show_jobs edit view theme_menu
 new_tab close_tab next_tab prev_tab swap_panels open_in_other
