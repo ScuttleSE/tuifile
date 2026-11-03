@@ -1,5 +1,7 @@
 //! Drawing. These functions only read the state.
 
+use std::time::Duration;
+
 use crate::menu::{
     AssocMenu, ConnectMenu, DIR_MENU_WIDTH, DirMenu, DirMenuKind, MenuLayout, OpenMenu, ThemeMenu,
 };
@@ -172,7 +174,19 @@ fn draw_screen(frame: &mut Frame, app: &App) {
         if app.preview.on && id != app.active {
             draw_preview(frame, rect, &app.preview, app.icons, t);
         } else {
-            draw_panel(frame, rect, &app.panels[id], id == app.active, app.icons, t);
+            let hover = app
+                .hover
+                .filter(|h| h.panel == id)
+                .map(|h| (h.row, h.since.elapsed()));
+            draw_panel(
+                frame,
+                rect,
+                &app.panels[id],
+                id == app.active,
+                app.icons,
+                hover,
+                t,
+            );
         }
     }
     draw_status(frame, areas.status, app);
@@ -1839,7 +1853,15 @@ fn panel_title(tab: &crate::panel::Tab) -> String {
     title
 }
 
-fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, icons: bool, t: &Theme) {
+fn draw_panel(
+    frame: &mut Frame,
+    rect: Rect,
+    panel: &Panel,
+    active: bool,
+    icons: bool,
+    hover: Option<(usize, Duration)>,
+    t: &Theme,
+) {
     let tab = panel.tab();
     let border = if active { t.accent } else { t.panel_inactive };
     let title_width = usize::from(rect.width.saturating_sub(4));
@@ -1923,6 +1945,7 @@ fn draw_panel(frame: &mut Frame, rect: Rect, panel: &Panel, active: bool, icons:
                     Row::Entry(e) => tab.dir_size(e.name()),
                     Row::Parent => None,
                 },
+                hover.filter(|h| h.0 == i).map(|h| h.1),
             ))
         })
         .collect();
@@ -2065,6 +2088,7 @@ fn header_line(width: usize, order: SortOrder, t: &Theme) -> Line<'static> {
     Line::from(spans)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn row_line(
     row: Row<'_>,
     width: usize,
@@ -2073,6 +2097,7 @@ fn row_line(
     marked: bool,
     icons: bool,
     dir_size: Option<Option<u64>>,
+    marquee: Option<Duration>,
 ) -> Line<'static> {
     let cols = Columns::new(width);
     let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
@@ -2105,7 +2130,10 @@ fn row_line(
             (name, ext, size, date_text(e), entry_style(e, t))
         }
     };
-    let mut text = fit(&name, name_width);
+    let mut text = match marquee {
+        Some(elapsed) if name.width() > name_width => scroll_text(&name, name_width, elapsed),
+        _ => fit(&name, name_width),
+    };
     if show_ext {
         text.push(' ');
         text.push_str(&fit(&ext, EXT_WIDTH));
@@ -2138,6 +2166,47 @@ fn row_line(
         line = line.style(c);
     }
     line
+}
+
+/// The time between two steps of the scroll of a long name.
+pub const MARQUEE_STEP: Duration = Duration::from_millis(150);
+/// The time before a long name starts to scroll.
+const MARQUEE_PAUSE: Duration = Duration::from_millis(500);
+/// The spaces between the end and the start of a scrolled name.
+const MARQUEE_GAP: &str = "   ";
+
+/// True when the name of `e` is too long for the name column of a list
+/// with `width` cells.
+pub fn name_overflows(e: &Entry, width: usize, icons: bool) -> bool {
+    let cols = Columns::new(width);
+    let name_width = if icons && cols.name > ICON_WIDTH {
+        cols.name - ICON_WIDTH
+    } else {
+        cols.name
+    };
+    let full = safe_name(&e.name().to_string_lossy()).into_owned();
+    split_name(e, full).0.width() > name_width
+}
+
+/// Show `width` cells of `s`. The text moves one character to the left
+/// for each [`MARQUEE_STEP`] after [`MARQUEE_PAUSE`]. The text repeats.
+fn scroll_text(s: &str, width: usize, elapsed: Duration) -> String {
+    let s = safe_name(s);
+    let chars: Vec<char> = s.chars().chain(MARQUEE_GAP.chars()).collect();
+    let step = elapsed.saturating_sub(MARQUEE_PAUSE).as_millis() / MARQUEE_STEP.as_millis();
+    let start = usize::try_from(step % chars.len() as u128).unwrap_or(0);
+    let mut out = String::new();
+    let mut used = 0;
+    for &c in chars.iter().cycle().skip(start) {
+        let w = c.width().unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
+    out
 }
 
 /// The columns of an icon and the space after it.
@@ -2288,6 +2357,23 @@ fn fit_left(s: &str, width: usize) -> String {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scroll_text_moves_after_the_pause() {
+        let ms = Duration::from_millis;
+        assert_eq!(scroll_text("abcdef", 4, ms(0)), "abcd");
+        assert_eq!(scroll_text("abcdef", 4, ms(400)), "abcd");
+        assert_eq!(scroll_text("abcdef", 4, ms(500 + 150)), "bcde");
+        assert_eq!(scroll_text("abcdef", 4, ms(500 + 4 * 150)), "ef  ");
+        assert_eq!(scroll_text("abcdef", 4, ms(500 + 7 * 150)), "  ab");
+        assert_eq!(scroll_text("abcdef", 4, ms(500 + 9 * 150)), "abcd");
+    }
+
+    #[test]
+    fn scroll_text_keeps_the_width_with_wide_characters() {
+        let s = scroll_text("日本語の名前", 5, Duration::ZERO);
+        assert_eq!(s.width(), 5);
+    }
 
     #[test]
     fn secret_input_shows_stars() {
@@ -2534,7 +2620,7 @@ mod safe_tests {
             0,
             0o644,
         );
-        let line = row_line(Row::Entry(&e), 60, &t, None, false, false, None);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, false, None, None);
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("a·[31m"));
         assert!(!text.chars().any(tuifile_core::display::is_unsafe));
@@ -2551,8 +2637,8 @@ mod safe_tests {
             0,
             0o644,
         );
-        let plain = row_line(Row::Entry(&e), 60, &t, None, false, false, None);
-        let line = row_line(Row::Entry(&e), 60, &t, None, false, true, None);
+        let plain = row_line(Row::Entry(&e), 60, &t, None, false, false, None, None);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, true, None, None);
         assert_eq!(line.width(), plain.width());
         assert_eq!(line.spans[0].content, "\u{e7a8} ");
         assert_eq!(

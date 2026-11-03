@@ -374,6 +374,7 @@ code as an action, as a key does.
 | Click on a title of the menu bar | Open the menu. See "Menu bar". |
 | Click on a dialog button | Push the button. |
 | Drag with the left button | Drag the entries. See "Drag and drop". |
+| Pointer on a long name | After 0.5 seconds, the full name scrolls in its column. It moves one character each 150 ms. |
 
 ## Drag and drop
 

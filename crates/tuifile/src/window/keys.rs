@@ -27,6 +27,8 @@ pub struct MouseState {
     pub right: Option<(u16, u16)>,
     /// The cell of the last left button input while the button is down.
     pub left: Option<(u16, u16)>,
+    /// The cell of the pointer at the last move without a button down.
+    pub hover: Option<(u16, u16)>,
 }
 
 /// Convert the mouse events of one frame to mouse inputs.
@@ -94,6 +96,14 @@ pub fn mouse_inputs(
                             row: at.1,
                         });
                     }
+                }
+                if state.left.is_none() && state.right.is_none() && state.hover != Some(at) {
+                    state.hover = Some(at);
+                    out.push(MouseInput {
+                        kind: MouseKind::Move,
+                        col: at.0,
+                        row: at.1,
+                    });
                 }
             }
             Event::MouseWheel { unit, delta, .. } => {
@@ -410,7 +420,8 @@ mod tests {
             [
                 (MouseKind::Right, 0),
                 (MouseKind::RightDrag, 1),
-                (MouseKind::RightUp, 1)
+                (MouseKind::RightUp, 1),
+                (MouseKind::Move, 2)
             ]
         );
 
@@ -444,6 +455,7 @@ mod tests {
                 (MouseKind::Left, 0, 0),
                 (MouseKind::LeftDrag, 1, 1),
                 (MouseKind::LeftUp, 1, 1),
+                (MouseKind::Move, 0, 2),
                 (MouseKind::Left, 0, 0),
             ]
         );

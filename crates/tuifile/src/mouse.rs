@@ -40,6 +40,8 @@ pub enum MouseKind {
     WheelUp,
     /// The user turned the wheel one step down.
     WheelDown,
+    /// The pointer moved to a different cell without a button down.
+    Move,
 }
 
 /// A mouse input at a character cell.
@@ -65,6 +67,7 @@ impl MouseInput {
             MouseEventKind::Up(MouseButton::Left) => MouseKind::LeftUp,
             MouseEventKind::ScrollUp => MouseKind::WheelUp,
             MouseEventKind::ScrollDown => MouseKind::WheelDown,
+            MouseEventKind::Moved => MouseKind::Move,
             _ => return None,
         };
         Some(Self {
@@ -124,6 +127,18 @@ pub struct MarkDrag {
     pub row: usize,
 }
 
+/// The row under the pointer and the time when the pointer came to it.
+/// A long name in this row scrolls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hover {
+    /// The panel.
+    pub panel: usize,
+    /// The row in the panel.
+    pub row: usize,
+    /// The time when the pointer came to the row.
+    pub since: Instant,
+}
+
 /// The state of a drag of entries with the left button.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EntryDrag {
@@ -175,7 +190,11 @@ pub fn action(areas: &Areas, tabs: [&Tab; 2], input: MouseInput, double: bool) -
         (MouseKind::Left | MouseKind::Right, None) => Some(Action::ActivatePanel(panel)),
         // The app keeps the state of a drag. See `MarkDrag` and `EntryDrag`.
         (
-            MouseKind::RightDrag | MouseKind::RightUp | MouseKind::LeftDrag | MouseKind::LeftUp,
+            MouseKind::RightDrag
+            | MouseKind::RightUp
+            | MouseKind::LeftDrag
+            | MouseKind::LeftUp
+            | MouseKind::Move,
             _,
         ) => None,
     }
@@ -287,6 +306,9 @@ mod tests {
             kind: MouseEventKind::Moved,
             ..e
         };
-        assert_eq!(MouseInput::from_crossterm(e), None);
+        assert_eq!(
+            MouseInput::from_crossterm(e),
+            Some(at(MouseKind::Move, 4, 7))
+        );
     }
 }

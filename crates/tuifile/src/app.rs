@@ -613,6 +613,8 @@ pub struct App {
     filter_keys: Keymap,
     clicks: ClickTracker,
     mark_drag: Option<mouse::MarkDrag>,
+    /// The row under the pointer. A long name in it scrolls.
+    pub hover: Option<mouse::Hover>,
     /// The drag of entries with the left button.
     entry_drag: Option<mouse::EntryDrag>,
     quit_pending: bool,
@@ -723,6 +725,7 @@ impl App {
             screen: Rect::new(0, 0, 80, 24),
             clicks: ClickTracker::default(),
             mark_drag: None,
+            hover: None,
             entry_drag: None,
             terminal_mode: false,
             command: TextInput::default(),
@@ -3787,6 +3790,29 @@ impl App {
     }
 
     /// Change the state for a mouse input. `now` is the time of the input.
+    /// True when the pointer is on a name that is too long for its column.
+    fn marquee_active(&self) -> bool {
+        let Some(h) = self.hover else {
+            return false;
+        };
+        if self.viewer.is_some() || self.help.is_some() || self.multi_rename.is_some() {
+            return false;
+        }
+        let Some(areas) = ui::Areas::new(self.screen) else {
+            return false;
+        };
+        if self.preview.on && h.panel != self.active {
+            return false;
+        }
+        let tab = self.panels[h.panel].tab();
+        match tab.row(h.row) {
+            Some(crate::panel::Row::Entry(e)) => {
+                ui::name_overflows(e, usize::from(areas.lists[h.panel].width), self.icons)
+            }
+            _ => false,
+        }
+    }
+
     fn handle_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
         if m.kind == MouseKind::Left {
             // A new push of the button ends an old drag.
@@ -3920,6 +3946,19 @@ impl App {
             }
             return;
         }
+        if m.kind == MouseKind::Move {
+            let tabs = [self.panels[0].tab(), self.panels[1].tab()];
+            let target = mouse::row_target(&areas, tabs, m);
+            if target != self.hover.map(|h| (h.panel, h.row)) {
+                self.hover = target.map(|(panel, row)| mouse::Hover {
+                    panel,
+                    row,
+                    since: now,
+                });
+                self.dirty = true;
+            }
+            return;
+        }
         let double = m.kind == MouseKind::Left && self.clicks.click(m.col, m.row, now);
         if self.handle_entry_drag(m) {
             return;
@@ -3999,6 +4038,9 @@ impl App {
                 // While a job runs, wake for the delay of the progress dialog.
                 () = tokio::time::sleep(crate::ops::PROGRESS_DELAY / 2),
                     if self.jobs.running().is_some() => self.dirty = true,
+                // While the pointer is on a long name, wake for the next step of the scroll.
+                () = tokio::time::sleep(ui::MARQUEE_STEP),
+                    if self.marquee_active() => self.dirty = true,
             }
             if let Some(ext) = self.external.take() {
                 // A graphical editor has its own window. It does not get the terminal.
@@ -4467,6 +4509,34 @@ mod tests {
                 .map(|e| e.name().to_owned()),
             Some("a.zip".into())
         );
+    }
+
+    #[tokio::test]
+    async fn pointer_on_a_long_name_starts_the_scroll() {
+        use crate::mouse::{MouseInput, MouseKind};
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(dir.path().join("a")).expect("mkdir");
+        std::fs::create_dir(dir.path().join("b".repeat(80))).expect("mkdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let at = |row| MouseInput {
+            kind: MouseKind::Move,
+            col: 3,
+            row,
+        };
+        let t = std::time::Instant::now();
+        // Line 4 is "a", line 5 is the long name.
+        app.handle_mouse(at(4), t);
+        assert_eq!(app.hover.map(|h| h.row), Some(1));
+        assert!(!app.marquee_active());
+        app.handle_mouse(at(5), t);
+        assert_eq!(app.hover.map(|h| h.row), Some(2));
+        assert!(app.marquee_active());
+        app.handle_mouse(at(25), t);
+        assert_eq!(app.hover, None);
+        assert!(!app.marquee_active());
     }
 
     #[tokio::test]
