@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use tuifile_core::ops::{
     ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, Progress, TEMP_PREFIX,
-    run_delete, run_transfer,
+    run_delete, run_transfer, run_transfer_by_copy,
 };
 
 type OnProgress = Box<dyn FnMut(&Progress)>;
@@ -187,14 +187,13 @@ fn unreadable_file_skip_keeps_source_directory_on_move() {
     fs::set_permissions(s.join("sub/b.bin"), fs::Permissions::from_mode(0o0)).unwrap();
     let t = d.path().join("dst");
     fs::create_dir(&t).unwrap();
-    // The move goes through the copy because the target directory exists.
     fs::create_dir(t.join("src")).unwrap();
     let mut h = Script {
         on_conflict: vec![ConflictChoice::Overwrite],
         on_error: vec![ErrorChoice::Skip],
         ..Default::default()
     };
-    let r = run_transfer(
+    let r = run_transfer_by_copy(
         std::slice::from_ref(&s),
         &t,
         move_opts(),
@@ -340,6 +339,17 @@ fn run(
     run_transfer(sources, dest, opts, &Control::new(), h)
 }
 
+/// Run a move through the copy path. In one file system, a normal move
+/// uses `rename` and does not copy.
+fn run_by_copy(
+    sources: &[PathBuf],
+    dest: &Path,
+    opts: Options,
+    h: &mut Script,
+) -> tuifile_core::ops::Report {
+    run_transfer_by_copy(sources, dest, opts, &Control::new(), h)
+}
+
 // A8: the target directory is in the source through a link.
 #[test]
 fn copy_and_move_into_itself_through_a_link_are_refused() {
@@ -480,7 +490,7 @@ fn write_error_in_a_move_keeps_the_source() {
         on_error: vec![ErrorChoice::SkipAll],
         ..Default::default()
     };
-    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    let r = run_by_copy(std::slice::from_ref(&s), &t, move_opts(), &mut h);
     fs::set_permissions(t.join("src/sub"), fs::Permissions::from_mode(0o700)).unwrap();
     assert!(!r.stopped, "{:?}", h.errors);
     assert!(!h.errors.is_empty());
@@ -514,7 +524,7 @@ fn source_replaced_after_its_copy_is_not_removed() {
         })),
         ..Default::default()
     };
-    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    let r = run_by_copy(std::slice::from_ref(&s), &t, move_opts(), &mut h);
     assert!(!r.stopped, "{:?}", h.errors);
     assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
     assert!(h.errors[0].contains("changed"), "{:?}", h.errors);
@@ -548,7 +558,7 @@ fn move_does_not_remove_through_a_replaced_directory() {
         })),
         ..Default::default()
     };
-    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    let r = run_by_copy(std::slice::from_ref(&s), &t, move_opts(), &mut h);
     assert!(!r.stopped, "{:?}", h.errors);
     assert!(!h.errors.is_empty());
     assert_eq!(fs::read(out.join("b.bin")).unwrap(), b"precious");
@@ -602,4 +612,103 @@ fn conflict_choice_for_all_applies_in_merged_directories() {
         assert_eq!(fs::read(t.join("src/sub/deep/c")).unwrap(), c);
         assert_eq!(fs::read(t.join("src/sub/b.bin")).unwrap().len(), 100_000);
     }
+}
+
+// A13: a move that merges directories in one file system uses `rename`.
+#[test]
+fn move_merge_in_one_file_system_does_not_copy() {
+    use std::os::unix::fs::MetadataExt;
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let t = d.path().join("dst");
+    fs::create_dir_all(t.join("src/sub")).unwrap();
+    fs::write(t.join("src/a.txt"), b"old").unwrap();
+    fs::write(t.join("src/keep"), b"keep").unwrap();
+    let ino_a = fs::metadata(s.join("a.txt")).unwrap().ino();
+    let ino_deep = fs::metadata(s.join("sub/deep")).unwrap().ino();
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite, ConflictChoice::Overwrite],
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert!(h.errors.is_empty(), "{:?}", h.errors);
+    assert_eq!(h.conflicts.len(), 2, "{:?}", h.conflicts);
+    assert!(!s.exists());
+    assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(t.join("src/keep")).unwrap(), b"keep");
+    assert_eq!(fs::metadata(t.join("src/a.txt")).unwrap().ino(), ino_a);
+    assert_eq!(
+        fs::metadata(t.join("src/sub/deep")).unwrap().ino(),
+        ino_deep
+    );
+    assert_eq!(fs::read(t.join("src/sub/b.bin")).unwrap().len(), 100_000);
+    no_temp_files(d.path());
+}
+
+// A14: a skipped file in a merge keeps the file and its source directory.
+#[test]
+fn move_merge_skip_keeps_the_source() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let t = d.path().join("dst");
+    fs::create_dir_all(t.join("src")).unwrap();
+    fs::write(t.join("src/a.txt"), b"old").unwrap();
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite, ConflictChoice::Skip],
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"old");
+    assert!(t.join("src/sub/deep/c").exists());
+    assert!(!s.join("sub").exists());
+}
+
+// A15: a file and a directory with the same name in a merge is an error.
+#[test]
+fn move_merge_file_onto_directory_is_an_error() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let t = d.path().join("dst");
+    fs::create_dir_all(t.join("src/a.txt")).unwrap();
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::OverwriteAll],
+        on_error: vec![ErrorChoice::Skip],
+        ..Default::default()
+    };
+    let r = run(std::slice::from_ref(&s), &t, move_opts(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+    assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
+    assert!(t.join("src/a.txt").is_dir());
+    assert!(t.join("src/sub/b.bin").exists());
+}
+
+// A16: a stop in a merge keeps each entry in the source or in the target.
+#[test]
+fn stopped_move_merge_keeps_all_data() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let t = d.path().join("dst");
+    fs::create_dir_all(t.join("src/sub")).unwrap();
+    let ctl = Control::new();
+    let ctl2 = ctl.clone();
+    let b = s.join("sub");
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        on_progress: Some(Box::new(move |p: &Progress| {
+            if p.current == b {
+                ctl2.stop();
+            }
+        })),
+        ..Default::default()
+    };
+    let r = run_transfer(std::slice::from_ref(&s), &t, move_opts(), &ctl, &mut h);
+    assert!(r.stopped);
+    assert!(!s.join("a.txt").exists());
+    assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(s.join("sub/b.bin")).unwrap().len(), 100_000);
+    assert_eq!(fs::read(s.join("sub/deep/c")).unwrap(), b"c");
 }

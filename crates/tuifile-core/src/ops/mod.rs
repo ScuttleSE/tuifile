@@ -32,7 +32,8 @@ pub use pack::{PackFormat, run_pack};
 pub use plan::{Item, ItemKind, Plan, scan};
 pub use remove::run_delete;
 pub use run::{
-    ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space, run_transfer,
+    ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space,
+    run_transfer, run_transfer_by_copy,
 };
 pub use trash::move_to_trash;
 pub use upload::{run_download, run_upload, run_vfs_delete};
@@ -83,6 +84,9 @@ pub enum OpError {
     Special(PathBuf),
     /// The target exists.
     Exists(PathBuf),
+    /// In a merge, the source and the target have the same name but a
+    /// different type, for example a file and a directory.
+    TypeConflict(PathBuf),
     /// The archive format cannot store the entry, for example a link in a 7z archive.
     Unsupported { what: &'static str, path: PathBuf },
 }
@@ -124,6 +128,11 @@ impl fmt::Display for OpError {
             }
             OpError::Special(p) => write!(f, "Cannot copy a special file: {}", p.display()),
             OpError::Exists(p) => write!(f, "The target exists: {}", p.display()),
+            OpError::TypeConflict(p) => write!(
+                f,
+                "Cannot merge a file and a directory with the same name: {}",
+                p.display()
+            ),
             OpError::Unsupported { what, path } => write!(
                 f,
                 "Cannot store {what} in this archive format: {}",

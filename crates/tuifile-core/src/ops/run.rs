@@ -269,6 +269,31 @@ pub fn run_transfer(
     ctl: &Control,
     handler: &mut dyn Handler,
 ) -> Report {
+    transfer_with(sources, dest_dir, opts, ctl, handler, true)
+}
+
+/// Do the same work as [`run_transfer`], but do not use `rename` for a
+/// move. Each move goes through the copy. The tests use this function to
+/// check the copy path in one file system.
+#[doc(hidden)]
+pub fn run_transfer_by_copy(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    opts: Options,
+    ctl: &Control,
+    handler: &mut dyn Handler,
+) -> Report {
+    transfer_with(sources, dest_dir, opts, ctl, handler, false)
+}
+
+fn transfer_with(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    opts: Options,
+    ctl: &Control,
+    handler: &mut dyn Handler,
+    rename: bool,
+) -> Report {
     let mut r = Runner {
         opts,
         ctl,
@@ -277,13 +302,18 @@ pub fn run_transfer(
         progress: Progress::default(),
         report: Report::default(),
     };
-    if transfer(&mut r, sources, dest_dir).is_err() {
+    if transfer(&mut r, sources, dest_dir, rename).is_err() {
         r.report.stopped = true;
     }
     r.report
 }
 
-fn transfer(r: &mut Runner<'_>, sources: &[PathBuf], dest_dir: &Path) -> Result<(), Stop> {
+fn transfer(
+    r: &mut Runner<'_>,
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    rename: bool,
+) -> Result<(), Stop> {
     loop {
         match fs::metadata(dest_dir) {
             Ok(m) if m.is_dir() => break,
@@ -300,7 +330,7 @@ fn transfer(r: &mut Runner<'_>, sources: &[PathBuf], dest_dir: &Path) -> Result<
             },
         }
     }
-    let sources = if r.opts.mode == Mode::Move {
+    let sources = if r.opts.mode == Mode::Move && rename {
         move_by_rename(r, sources, dest_dir)?
     } else {
         sources.to_vec()
@@ -373,62 +403,155 @@ fn move_by_rename(
             continue;
         };
         let dst = dest_dir.join(name);
-        r.progress.current = src.clone();
-        r.h.progress(&r.progress);
-        let mut need_copy = false;
-        let done = r.attempt(src, &dst, |r, replace| {
-            let meta = fs::symlink_metadata(src).map_err(OpError::io("read", src))?;
-            if let Ok(t) = fs::symlink_metadata(&dst) {
-                if (t.dev(), t.ino()) == (meta.dev(), meta.ino()) {
-                    return Err(OpError::SameFile(src.clone()));
-                }
-                if replace && (t.is_dir() || meta.is_dir()) {
-                    // `rename` cannot merge directories. A copy merges them.
-                    need_copy = true;
-                    return Ok(());
-                }
-            }
-            if meta.is_dir() && super::plan::is_inside(dest_dir, src) {
-                return Err(OpError::IntoItself {
-                    src: src.clone(),
-                    dst: dest_dir.to_path_buf(),
-                });
-            }
-            if r.ctl.is_stopped() {
-                return Err(OpError::Stopped);
-            }
-            let flags = if replace {
-                RenameFlags::empty()
-            } else {
-                RenameFlags::NOREPLACE
-            };
-            match rustix::fs::renameat_with(CWD, src, CWD, &dst, flags) {
-                Ok(()) => Ok(()),
-                Err(Errno::XDEV) => {
-                    need_copy = true;
-                    Ok(())
-                }
-                Err(Errno::EXIST) => Err(OpError::Exists(dst.clone())),
-                Err(Errno::INVAL | Errno::NOSYS) if !replace => {
-                    super::copy::rename_fallback(src, &dst)
-                }
-                Err(e) => Err(OpError::io("move", src)(e)),
-            }
-        })?;
-        if need_copy {
-            rest.push(src.clone());
-        } else if done {
-            moved = true;
-            r.report.done += 1;
-            if let Some(parent) = src.parent() {
-                let _ = sync_dir(parent);
-            }
+        match rename_one(r, src, &dst, dest_dir, false)? {
+            Renamed::Done => moved = true,
+            Renamed::NeedCopy => rest.push(src.clone()),
+            Renamed::Skipped => {}
         }
     }
     if moved {
         let _ = sync_dir(dest_dir);
     }
     Ok(rest)
+}
+
+/// The result of [`rename_one`].
+enum Renamed {
+    Done,
+    Skipped,
+    NeedCopy,
+}
+
+/// Move `src` to `dst` with `rename`.
+///
+/// When `dst` is a directory on the same device as the source directory,
+/// an overwrite merges the two directories with `rename` of each entry.
+/// It does not copy data. `nested` is true for an entry in a merge. Such
+/// an entry cannot go to the copy path, thus it gives an error.
+fn rename_one(
+    r: &mut Runner<'_>,
+    src: &Path,
+    dst: &Path,
+    dest_dir: &Path,
+    nested: bool,
+) -> Result<Renamed, Stop> {
+    r.progress.current = src.to_path_buf();
+    r.h.progress(&r.progress);
+    let mut need_copy = false;
+    let mut merge = false;
+    let done = r.attempt(src, dst, |r, replace| {
+        if r.ctl.is_stopped() {
+            return Err(OpError::Stopped);
+        }
+        let meta = fs::symlink_metadata(src).map_err(OpError::io("read", src))?;
+        if meta.is_dir() && super::plan::is_inside(dest_dir, src) {
+            return Err(OpError::IntoItself {
+                src: src.to_path_buf(),
+                dst: dest_dir.to_path_buf(),
+            });
+        }
+        if let Ok(t) = fs::symlink_metadata(dst) {
+            if (t.dev(), t.ino()) == (meta.dev(), meta.ino()) {
+                // In a merge, the parents are different directories. Thus
+                // `dst` is a hard link of the file, and it keeps the data.
+                if nested && !meta.is_dir() {
+                    if !replace {
+                        return Err(OpError::Exists(dst.to_path_buf()));
+                    }
+                    // Check again just before the removal. Another program
+                    // can change `dst` after the first check.
+                    let now = fs::symlink_metadata(dst).map_err(OpError::io("read", dst))?;
+                    if (now.dev(), now.ino()) != (meta.dev(), meta.ino()) {
+                        return Err(OpError::Exists(dst.to_path_buf()));
+                    }
+                    return fs::remove_file(src).map_err(OpError::io("remove", src));
+                }
+                return Err(OpError::SameFile(src.to_path_buf()));
+            }
+            // In a merge, the user already accepted the merge of the parent.
+            // Thus a merge of a subdirectory does not ask again.
+            if (replace || nested) && t.is_dir() && meta.is_dir() && t.dev() == meta.dev() {
+                merge = true;
+                return Ok(());
+            }
+            if replace && (t.is_dir() || meta.is_dir()) {
+                if nested {
+                    return Err(OpError::TypeConflict(src.to_path_buf()));
+                }
+                // `rename` cannot merge directories. A copy merges them.
+                need_copy = true;
+                return Ok(());
+            }
+        }
+        let flags = if replace {
+            RenameFlags::empty()
+        } else {
+            RenameFlags::NOREPLACE
+        };
+        match rustix::fs::renameat_with(CWD, src, CWD, dst, flags) {
+            Ok(()) => Ok(()),
+            Err(Errno::XDEV) if !nested => {
+                need_copy = true;
+                Ok(())
+            }
+            Err(Errno::EXIST) => Err(OpError::Exists(dst.to_path_buf())),
+            Err(Errno::INVAL | Errno::NOSYS) if !replace => super::copy::rename_fallback(src, dst),
+            Err(e) => Err(OpError::io("move", src)(e)),
+        }
+    })?;
+    if need_copy {
+        return Ok(Renamed::NeedCopy);
+    }
+    if !done {
+        return Ok(Renamed::Skipped);
+    }
+    if merge && !merge_dir(r, src, dst)? {
+        return Ok(Renamed::Skipped);
+    }
+    // In a merge, `merge_dir` calls `fsync` one time for each directory.
+    // The report counts only the items that the user selected.
+    if !nested {
+        r.report.done += 1;
+        if let Some(parent) = src.parent() {
+            let _ = sync_dir(parent);
+        }
+    }
+    Ok(Renamed::Done)
+}
+
+/// Move each entry of the directory `src` into the directory `dst` with
+/// `rename`. Remove `src` when it is empty. Return true when all entries
+/// moved.
+fn merge_dir(r: &mut Runner<'_>, src: &Path, dst: &Path) -> Result<bool, Stop> {
+    let mut names = Vec::new();
+    let read = r.attempt(src, dst, |_, _| {
+        names = fs::read_dir(src)
+            .and_then(|d| d.map(|e| e.map(|e| e.file_name())).collect())
+            .map_err(OpError::io("read", src))?;
+        Ok(())
+    })?;
+    if !read {
+        return Ok(false);
+    }
+    names.sort();
+    let mut complete = true;
+    for name in names {
+        let child = src.join(&name);
+        let target = dst.join(&name);
+        if !matches!(rename_one(r, &child, &target, dst, true)?, Renamed::Done) {
+            complete = false;
+        }
+    }
+    let _ = sync_dir(dst);
+    let _ = sync_dir(src);
+    if !complete {
+        return Ok(false);
+    }
+    // `remove_dir` removes only an empty directory. An entry that another
+    // program adds keeps the directory.
+    r.attempt(src, dst, |_, _| {
+        fs::remove_dir(src).map_err(OpError::io("remove", src))
+    })
 }
 
 fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), Stop> {
