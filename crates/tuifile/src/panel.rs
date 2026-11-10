@@ -138,6 +138,23 @@ struct Incoming {
     history_pos: Option<usize>,
 }
 
+/// The new entries of a reload of the same directory. The tab shows
+/// them only when the read and the sort are complete.
+#[derive(Debug, Default)]
+struct Staged {
+    entries: Vec<Entry>,
+    show_hidden: bool,
+}
+
+/// The new entries of a reload that a sort job sorts now.
+#[derive(Debug)]
+struct StagedSort {
+    entries: Arc<Vec<Entry>>,
+    cache: Arc<SortCache>,
+    select: Option<OsString>,
+    select_row: Option<usize>,
+}
+
 /// The largest number of directories in the history of a tab.
 pub const HISTORY_MAX: usize = 100;
 
@@ -173,6 +190,8 @@ pub struct Tab {
     clear_pending: bool,
     incoming: Option<Incoming>,
     pending: Vec<Entry>,
+    staged: Option<Staged>,
+    staged_sort: Option<StagedSort>,
     sort_seq: u64,
     sort_in_flight: bool,
     sort_dirty: bool,
@@ -213,6 +232,8 @@ impl Tab {
             clear_pending: false,
             incoming: None,
             pending: Vec::new(),
+            staged: None,
+            staged_sort: None,
             sort_seq: 0,
             sort_in_flight: false,
             sort_dirty: false,
@@ -506,6 +527,7 @@ impl Tab {
         self.incoming = None;
         self.load_started = Some(Instant::now());
         self.first_batch_seen = false;
+        self.staged = None;
         if keep_old {
             self.clear_pending = true;
         } else {
@@ -610,18 +632,18 @@ impl Tab {
 
     /// Start a new read of the same directory. Return the generation number.
     ///
+    /// The tab shows the old entries until the read and the sort are
+    /// complete. Then it shows all new entries in one step. Thus the
+    /// list does not change its order while the read runs.
+    ///
     /// The tab puts the cursor on `select` when the entry exists.
     pub fn reload(&mut self, select: Option<OsString>) -> u64 {
-        let marked: HashSet<OsString> = self
-            .marked_entries()
-            .iter()
-            .map(|e| e.name().to_os_string())
-            .collect();
         let row = self.cursor;
         let generation = self.begin_load(true);
+        self.clear_pending = false;
+        self.staged = Some(Staged::default());
         self.select_row = select.as_ref().map(|_| row);
         self.select_name = select;
-        self.restore_marks = (!marked.is_empty()).then_some(marked);
         generation
     }
 
@@ -672,6 +694,11 @@ impl Tab {
         if generation != self.generation {
             return false;
         }
+        if let Some(staged) = &mut self.staged {
+            staged.entries.extend(batch);
+            staged.show_hidden = show_hidden;
+            return true;
+        }
         self.flush_clear();
         if !self.first_batch_seen {
             self.first_batch_seen = true;
@@ -700,9 +727,13 @@ impl Tab {
         if generation != self.generation {
             return false;
         }
+        let staged = self.staged.take();
         self.flush_clear();
         self.loading = false;
         self.abort = None;
+        if let Some(staged) = staged {
+            self.finish_staged(staged);
+        }
         self.select_name = None;
         self.select_row = None;
         self.restore_marks = None;
@@ -725,6 +756,9 @@ impl Tab {
     pub fn fail_load(&mut self, generation: u64, message: String) -> LoadFail {
         if generation != self.generation {
             return LoadFail::Stale;
+        }
+        if self.staged.take().is_some() {
+            self.clear_pending = true;
         }
         self.loading = false;
         self.abort = None;
@@ -778,6 +812,14 @@ impl Tab {
             return false;
         }
         self.sort_in_flight = false;
+        if let Some(s) = self.staged_sort.take() {
+            self.swap_in(s.entries, s.cache, view, s.select, s.select_row);
+            if self.sort_dirty {
+                self.sort_dirty = false;
+                self.request_sort(show_hidden);
+            }
+            return true;
+        }
         if !self.pending.is_empty() {
             debug_assert_eq!(Arc::strong_count(&self.entries), 1);
             let pending = std::mem::take(&mut self.pending);
@@ -1032,6 +1074,89 @@ impl Tab {
         self.sort_dirty = false;
         self.job = None;
         self.pending.clear();
+        self.staged_sort = None;
+    }
+
+    /// Sort the entries of a complete reload. A small list goes to the
+    /// screen at once. A large list goes to the screen after its sort job.
+    fn finish_staged(&mut self, staged: Staged) {
+        let mut cache = SortCache::default();
+        cache.push_batch(&staged.entries);
+        let entries = Arc::new(staged.entries);
+        let cache = Arc::new(cache);
+        let select = self.select_name.take();
+        let select_row = self.select_row.take();
+        if entries.len() < SYNC_SORT_LIMIT {
+            let view = build_view(&entries, &cache, self.order, staged.show_hidden);
+            self.swap_in(entries, cache, view, select, select_row);
+            return;
+        }
+        // A sort of the old entries can run. Its result is not necessary now.
+        self.sort_seq += 1;
+        self.sort_in_flight = true;
+        self.sort_dirty = false;
+        self.job = Some(SortJob {
+            generation: self.generation,
+            sort_seq: self.sort_seq,
+            entries: Arc::clone(&entries),
+            cache: Arc::clone(&cache),
+            order: self.order,
+            show_hidden: staged.show_hidden,
+        });
+        self.staged_sort = Some(StagedSort {
+            entries,
+            cache,
+            select,
+            select_row,
+        });
+    }
+
+    /// Replace all entries with the sorted entries of a reload. The
+    /// marks and the cursor stay on the same names when they exist.
+    fn swap_in(
+        &mut self,
+        entries: Arc<Vec<Entry>>,
+        cache: Arc<SortCache>,
+        view: Vec<u32>,
+        select: Option<OsString>,
+        select_row: Option<usize>,
+    ) {
+        let on_parent = select.is_none() && self.cursor == 0 && self.has_parent();
+        let keep = select.or_else(|| self.cursor_entry().map(|e| e.name().to_os_string()));
+        let marked: HashSet<OsString> = self
+            .marked_entries()
+            .iter()
+            .map(|e| e.name().to_os_string())
+            .collect();
+        self.all_stats = Stats::default();
+        self.hidden_stats = Stats::default();
+        self.marked_stats = Stats::default();
+        self.marks.clear();
+        for e in entries.iter() {
+            self.all_stats.add(e);
+            if e.is_hidden() {
+                self.hidden_stats.add(e);
+            }
+            let on = marked.contains(e.name());
+            self.marks.push(on);
+            if on {
+                self.marked_stats.add(e);
+            }
+        }
+        self.entries = entries;
+        self.cache = cache;
+        self.base = view;
+        self.view = if self.filter.trim().is_empty() {
+            self.base.clone()
+        } else {
+            filter_indices(&self.entries, &self.base, &self.filter)
+        };
+        let row = select_row.unwrap_or(self.cursor);
+        self.select_name = keep.clone().filter(|_| !on_parent);
+        self.select_row = Some(row);
+        self.place_cursor(keep, on_parent);
+        self.select_name = None;
+        self.select_row = None;
     }
 
     fn clear_entries(&mut self) {
@@ -1741,6 +1866,61 @@ mod tests {
         t.apply_batch(g, vec![file("a", 1)], false);
         t.finish_load(g);
         assert_eq!(cursor_name(&t), "a");
+    }
+
+    #[test]
+    fn reload_shows_the_new_entries_in_one_step() {
+        let mut t = tab_at("/x", vec![file("a", 1), file("c", 1)]);
+        t.set_cursor(2);
+        t.toggle_mark_cursor();
+        t.set_cursor(2);
+        let g = t.reload(None);
+        assert!(t.apply_batch(g, vec![file("d", 1), file("c", 1)], false));
+        assert!(t.apply_batch(g, vec![file("b", 1)], false));
+        // The old list stays until the read is complete.
+        assert_eq!(names(&t), ["..", "a", "c"]);
+        assert_eq!(cursor_name(&t), "c");
+        t.finish_load(g);
+        assert_eq!(names(&t), ["..", "b", "c", "d"]);
+        assert_eq!(cursor_name(&t), "c");
+        let marked: Vec<_> = t.marked_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(marked, ["c"]);
+        assert_eq!(t.entry_count(), 3);
+    }
+
+    #[test]
+    fn large_reload_shows_the_new_entries_after_the_sort() {
+        let mut t = Tab::new(Location::local("/"));
+        let g = t.begin_load(false);
+        t.apply_batch(g, many(SYNC_SORT_LIMIT + 10), false);
+        t.finish_load(g);
+        t.run_sort_jobs(false);
+        t.set_cursor(5);
+        let name = cursor_name(&t);
+        let g = t.reload(None);
+        t.apply_batch(g, many(SYNC_SORT_LIMIT + 20), false);
+        assert!(t.take_sort_job().is_none());
+        assert_eq!(t.entry_count(), SYNC_SORT_LIMIT + 10);
+        t.finish_load(g);
+        // The old list stays until the sort job is complete.
+        assert_eq!(t.entry_count(), SYNC_SORT_LIMIT + 10);
+        t.run_sort_jobs(false);
+        assert_eq!(t.entry_count(), SYNC_SORT_LIMIT + 20);
+        assert_eq!(cursor_name(&t), name);
+        assert!(!t.is_sorting());
+    }
+
+    #[test]
+    fn failed_reload_drops_the_staged_entries() {
+        let mut t = tab_at("/x", vec![file("a", 1)]);
+        let g = t.reload(None);
+        t.apply_batch(g, vec![file("z", 1)], false);
+        assert_eq!(t.fail_load(g, "denied".into()), LoadFail::Shown);
+        assert_eq!(t.entry_count(), 0);
+        let g = t.reload(None);
+        t.apply_batch(g, vec![file("a", 1)], false);
+        t.finish_load(g);
+        assert_eq!(names(&t), ["..", "a"]);
     }
 
     #[test]
