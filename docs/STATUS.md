@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. UAT 17 is open. Next step: the user does UAT 17. |
-| Latest handoff | `docs/handoff/0066-trash-dir-size-scroll.md` |
+| Current milestone | None. UAT 17 and UAT 18 are open. Next step: the user does UAT 17 and UAT 18. |
+| Latest handoff | `docs/handoff/0067-refresh-in-one-step.md` |
 
 ## Milestones
 
@@ -249,3 +249,4 @@ to 2.6.
 | 15 | Issue 2 | Approved |
 | 16 | Help screen and icon colors | Approved |
 | 17 | Key trash, directory sizes, long names | Open |
+| 18 | Refresh in one step | Open |
