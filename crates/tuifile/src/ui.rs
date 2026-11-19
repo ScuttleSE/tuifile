@@ -2471,8 +2471,8 @@ mod tests {
 
     fn app_with_entries() -> App {
         let (mut app, _rx) = App::new("/tmp".into());
-        for id in 0..2 {
-            let tab = app.panels[id].tab_mut();
+        for panel in &mut app.panels {
+            let tab = panel.tab_mut();
             let g = tab.begin_load(false);
             let batch: Vec<Entry> = (0..100)
                 .map(|i| {
