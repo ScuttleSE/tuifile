@@ -446,6 +446,22 @@ impl RenameAreas {
         })
     }
 
+    /// The text area of a wide text field of the multi-rename dialog:
+    /// the name pattern, search or replace. The area starts at the first
+    /// cell of the text.
+    pub fn text_area(&self, focus: usize) -> Option<Rect> {
+        let row = match focus {
+            mr::FOCUS_PATTERN => 0,
+            mr::FOCUS_SEARCH => 1,
+            mr::FOCUS_REPLACE => 2,
+            _ => return None,
+        };
+        let f = self.fields[row];
+        let x = f.x + RENAME_LABEL_WIDTH + 1;
+        let width = self.inner.width.saturating_sub(RENAME_LABEL_WIDTH + 2);
+        Some(Rect::new(x, f.y, width, 1))
+    }
+
     /// The focus index of the field or the button at a cell.
     pub fn focus_at(&self, col: u16, row: u16) -> Option<usize> {
         let x = col.checked_sub(self.inner.x)?;
@@ -722,6 +738,9 @@ pub struct DialogLayout {
     pub wrapped: Vec<String>,
     /// The area of each button. A button that does not fit has an empty area.
     pub buttons: Vec<Rect>,
+    /// The text area of the input line, or of each field of a form. The
+    /// area starts at the first cell of the text.
+    pub inputs: Vec<Rect>,
 }
 
 impl DialogLayout {
@@ -766,11 +785,33 @@ impl DialogLayout {
             });
             x += w + 2;
         }
+        let text_x = inner.x + 1;
+        let text_w = inner.width.saturating_sub(2);
+        let first = (wrapped.len() + usize::from(d.gauge.is_some())) as u16;
+        let rows: Vec<u16> = if d.input.is_some() {
+            vec![first]
+        } else {
+            (0..d.fields.len() as u16)
+                .map(|i| first + 2 * i + 1)
+                .collect()
+        };
+        let inputs = rows
+            .into_iter()
+            .map(|r| Rect::new(text_x, inner.y + r, text_w, 1).intersection(inner))
+            .collect();
         Self {
             rect,
             wrapped,
             buttons,
+            inputs,
         }
+    }
+
+    /// The index of the input at a cell: 0 for the input line, or the
+    /// index of a field of a form.
+    pub fn input_at(&self, col: u16, row: u16) -> Option<usize> {
+        let pos = ratatui::layout::Position::new(col, row);
+        self.inputs.iter().position(|r| r.contains(pos))
     }
 
     /// The index of the button at a cell.
@@ -1276,6 +1317,51 @@ fn gauge_line(fraction: f64, width: usize, t: &Theme) -> Line<'static> {
     ])
 }
 
+/// The characters that an input line shows: the text, or `*` for each
+/// character of a secret text.
+fn input_chars(input: &crate::dialog::TextInput, secret: bool) -> Vec<char> {
+    if secret {
+        vec!['*'; input.text().chars().count()]
+    } else {
+        input.text().chars().collect()
+    }
+}
+
+/// The index of the first visible character of an input line. The
+/// cursor must be visible in `width` cells.
+fn input_scroll(chars: &[char], cursor: usize, width: usize) -> usize {
+    let cursor = cursor.min(chars.len());
+    let mut start = 0;
+    let mut used: usize = chars[..cursor].iter().map(|c| c.width().unwrap_or(0)).sum();
+    while used + 1 > width && start < cursor {
+        used -= chars[start].width().unwrap_or(0);
+        start += 1;
+    }
+    start
+}
+
+/// The character position in an input line at a column. The column
+/// counts from the first cell of the text. A column after the text
+/// gives the end of the text.
+pub fn input_position(
+    input: &crate::dialog::TextInput,
+    secret: bool,
+    width: usize,
+    column: usize,
+) -> usize {
+    let chars = input_chars(input, secret);
+    let start = input_scroll(&chars, input.cursor(), width);
+    let mut used = 0;
+    for (i, c) in chars.iter().enumerate().skip(start) {
+        let w = c.width().unwrap_or(0);
+        if column < used + w.max(1) {
+            return i;
+        }
+        used += w;
+    }
+    chars.len()
+}
+
 fn input_line(
     input: &crate::dialog::TextInput,
     width: usize,
@@ -1284,38 +1370,48 @@ fn input_line(
     secret: bool,
 ) -> Line<'static> {
     let field = Style::default().fg(t.fg).bg(t.border);
-    let chars: Vec<char> = if secret {
-        vec!['*'; input.text().chars().count()]
-    } else {
-        input.text().chars().collect()
-    };
-    let cursor = input.cursor();
-    // Scroll the text so that the cursor is visible.
-    let mut start = 0;
-    let mut used: usize = chars[..cursor].iter().map(|c| c.width().unwrap_or(0)).sum();
-    while used + 1 > width && start < cursor {
-        used -= chars[start].width().unwrap_or(0);
-        start += 1;
+    let selected = Style::default()
+        .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
+        .bg(t.accent);
+    let chars = input_chars(input, secret);
+    let cursor = input.cursor().min(chars.len());
+    let selection = input.selection();
+    let start = input_scroll(&chars, cursor, width);
+    let mut spans: Vec<Span<'static>> = vec![Span::raw(" ")];
+    let mut text = String::new();
+    let mut style = field;
+    let mut used = 0;
+    for i in start..=chars.len() {
+        let c = match chars.get(i) {
+            Some(&c) => c,
+            None if i == cursor => ' ',
+            None => break,
+        };
+        let w = c.width().unwrap_or(0);
+        if used + w > width {
+            break;
+        }
+        let s = if focused && i == cursor {
+            field.add_modifier(Modifier::REVERSED)
+        } else if selection.is_some_and(|(a, b)| (a..b).contains(&i)) {
+            selected
+        } else {
+            field
+        };
+        if s != style && !text.is_empty() {
+            spans.push(Span::styled(std::mem::take(&mut text), style));
+        }
+        style = s;
+        text.push(c);
+        used += w;
     }
-    let before: String = chars[start..cursor].iter().collect();
-    let at = chars.get(cursor).map_or(" ".to_string(), |c| c.to_string());
-    let after: String = chars
-        .get(cursor + 1..)
-        .map_or_else(String::new, |s| s.iter().collect());
-    let rest = width.saturating_sub(used + at.width());
-    Line::from(vec![
-        Span::raw(" "),
-        Span::styled(before, field),
-        Span::styled(
-            at,
-            if focused {
-                field.add_modifier(Modifier::REVERSED)
-            } else {
-                field
-            },
-        ),
-        Span::styled(fit(&after, rest), field),
-    ])
+    if !text.is_empty() {
+        spans.push(Span::styled(text, style));
+    }
+    if used < width {
+        spans.push(Span::styled(" ".repeat(width - used), field));
+    }
+    Line::from(spans)
 }
 
 fn buttons_line(d: &Dialog, width: usize, t: &Theme) -> Line<'static> {
@@ -2373,6 +2469,31 @@ mod tests {
     fn scroll_text_keeps_the_width_with_wide_characters() {
         let s = scroll_text("日本語の名前", 5, Duration::ZERO);
         assert_eq!(s.width(), 5);
+    }
+
+    #[test]
+    fn input_position_maps_columns_to_characters() {
+        let input = crate::dialog::TextInput::new("a漢b");
+        let at = |col| input_position(&input, false, 20, col);
+        assert_eq!(
+            [at(0), at(1), at(2), at(3), at(4), at(9)],
+            [0, 1, 1, 2, 3, 3]
+        );
+        // The cursor at the end scrolls a long text to the left.
+        let long = crate::dialog::TextInput::new("0123456789");
+        assert_eq!(input_position(&long, false, 5, 0), 6);
+    }
+
+    #[test]
+    fn input_line_shows_the_selection() {
+        let t = Theme::phosphor();
+        let mut input = crate::dialog::TextInput::new("abcd");
+        input.set_cursor(1, false);
+        input.set_cursor(3, true);
+        let line = input_line(&input, 6, &t, true, false);
+        let texts: Vec<&str> = line.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(texts, [" ", "a", "bc", "d", "  "]);
+        assert_eq!(line.spans[2].style.bg, Some(t.accent));
     }
 
     #[test]

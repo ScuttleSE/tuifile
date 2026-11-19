@@ -6,7 +6,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use crate::{
     action::{Action, FilterAction},
-    dialog::DialogAction,
+    dialog::{DialogAction, EditAction},
     help::HelpAction,
     menu::MenuAction,
     menubar::MenuBarAction,
@@ -167,6 +167,46 @@ pub fn text_char(event: &KeyEvent) -> Option<char> {
     }
 }
 
+/// The keys of the text selection: Shift with an arrow key, Home or End.
+const SELECT_KEYS: [(KeyCode, EditAction); 4] = [
+    (KeyCode::Left, EditAction::SelectLeft),
+    (KeyCode::Right, EditAction::SelectRight),
+    (KeyCode::Home, EditAction::SelectHome),
+    (KeyCode::End, EditAction::SelectEnd),
+];
+
+/// The keys of the text clipboard that do not use a letter: Ctrl+Insert,
+/// Shift+Delete and Shift+Insert.
+const CLIP_KEYS: [(KeyCode, KeyModifiers, EditAction); 3] = [
+    (KeyCode::Insert, KeyModifiers::CONTROL, EditAction::Copy),
+    (KeyCode::Delete, KeyModifiers::SHIFT, EditAction::Cut),
+    (KeyCode::Insert, KeyModifiers::SHIFT, EditAction::Paste),
+];
+
+/// The keys of the text clipboard with a letter: Ctrl+A, Ctrl+C,
+/// Ctrl+X and Ctrl+V.
+const LETTER_CLIP_KEYS: [(char, EditAction); 4] = [
+    ('a', EditAction::SelectAll),
+    ('c', EditAction::Copy),
+    ('x', EditAction::Cut),
+    ('v', EditAction::Paste),
+];
+
+/// All the edit keys of a text input in a dialog.
+fn text_edit_keys() -> Vec<(KeyChord, EditAction)> {
+    let mut keys: Vec<(KeyChord, EditAction)> = SELECT_KEYS
+        .iter()
+        .map(|&(c, a)| (KeyChord::new(c, KeyModifiers::SHIFT), a))
+        .collect();
+    keys.extend(CLIP_KEYS.iter().map(|&(c, m, a)| (KeyChord::new(c, m), a)));
+    keys.extend(
+        LETTER_CLIP_KEYS
+            .iter()
+            .map(|&(c, a)| (KeyChord::new(KeyCode::Char(c), KeyModifiers::CONTROL), a)),
+    );
+    keys
+}
+
 /// A map from key chords to actions.
 #[derive(Debug, Clone, Default)]
 pub struct Keymap {
@@ -319,6 +359,9 @@ impl Keymap {
                 KeyChord::new(code, modifiers),
                 Action::MultiRenameDialog(action),
             );
+        }
+        for (chord, e) in text_edit_keys() {
+            k.bind(chord, Action::MultiRenameDialog(RenameAction::Edit(e)));
         }
         k
     }
@@ -478,6 +521,9 @@ impl Keymap {
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), Action::Dialog(action));
         }
+        for (chord, e) in text_edit_keys() {
+            k.bind(chord, Action::Dialog(DialogAction::Edit(e)));
+        }
         k
     }
 
@@ -505,6 +551,19 @@ impl Keymap {
         ];
         for (code, action) in table {
             k.bind(KeyChord::new(code, none), Action::CommandLine(action));
+        }
+        // Ctrl+A, Ctrl+C, Ctrl+X and Ctrl+V stay with the files.
+        for (code, e) in SELECT_KEYS {
+            k.bind(
+                KeyChord::new(code, KeyModifiers::SHIFT),
+                Action::CommandLine(DialogAction::Edit(e)),
+            );
+        }
+        for (code, modifiers, e) in CLIP_KEYS {
+            k.bind(
+                KeyChord::new(code, modifiers),
+                Action::CommandLine(DialogAction::Edit(e)),
+            );
         }
         k
     }
@@ -703,7 +762,13 @@ mod tests {
             act(KeyCode::Esc, none),
             Some(Action::MultiRenameDialog(RenameAction::Close))
         );
-        assert_eq!(act(KeyCode::Char('x'), KeyModifiers::CONTROL), None);
+        assert_eq!(
+            act(KeyCode::Char('x'), KeyModifiers::CONTROL),
+            Some(Action::MultiRenameDialog(RenameAction::Edit(
+                EditAction::Cut
+            )))
+        );
+        assert_eq!(act(KeyCode::Char('b'), KeyModifiers::CONTROL), None);
     }
 
     #[test]
@@ -820,9 +885,43 @@ mod tests {
             k.dialog_action(&key(KeyCode::Char('A'), KeyModifiers::SHIFT)),
             Some(Action::Dialog(DialogAction::Char('A')))
         );
+        let edit = |code, m| k.dialog_action(&key(code, m));
+        let ctrl = KeyModifiers::CONTROL;
+        let shift = KeyModifiers::SHIFT;
+        let table = [
+            (KeyCode::Char('a'), ctrl, EditAction::SelectAll),
+            (KeyCode::Char('c'), ctrl, EditAction::Copy),
+            (KeyCode::Char('x'), ctrl, EditAction::Cut),
+            (KeyCode::Char('v'), ctrl, EditAction::Paste),
+            (KeyCode::Insert, ctrl, EditAction::Copy),
+            (KeyCode::Delete, shift, EditAction::Cut),
+            (KeyCode::Insert, shift, EditAction::Paste),
+            (KeyCode::Left, shift, EditAction::SelectLeft),
+            (KeyCode::Right, shift, EditAction::SelectRight),
+            (KeyCode::Home, shift, EditAction::SelectHome),
+            (KeyCode::End, shift, EditAction::SelectEnd),
+        ];
+        for (code, m, e) in table {
+            assert_eq!(edit(code, m), Some(Action::Dialog(DialogAction::Edit(e))));
+        }
+        assert_eq!(edit(KeyCode::Char('b'), ctrl), None);
+    }
+
+    #[test]
+    fn command_line_keeps_ctrl_letters_for_files() {
+        let k = Keymap::command_line();
+        let act = |code, m| k.action(&key(code, m));
+        assert_eq!(act(KeyCode::Char('c'), KeyModifiers::CONTROL), None);
+        assert_eq!(act(KeyCode::Char('v'), KeyModifiers::CONTROL), None);
         assert_eq!(
-            k.dialog_action(&key(KeyCode::Char('a'), KeyModifiers::CONTROL)),
-            None
+            act(KeyCode::Insert, KeyModifiers::SHIFT),
+            Some(Action::CommandLine(DialogAction::Edit(EditAction::Paste)))
+        );
+        assert_eq!(
+            act(KeyCode::Left, KeyModifiers::SHIFT),
+            Some(Action::CommandLine(DialogAction::Edit(
+                EditAction::SelectLeft
+            )))
         );
     }
 

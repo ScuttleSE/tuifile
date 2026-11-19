@@ -59,6 +59,11 @@ fn read(mime: paste::MimeType<'_>) -> Result<Option<String>, String> {
     }
 }
 
+/// Read text from the clipboard. An empty clipboard gives `None`.
+pub fn paste_text() -> Result<Option<String>, String> {
+    read(paste::MimeType::Text)
+}
+
 /// Read files from the clipboard. The function tries the formats of
 /// file managers first, then plain text with one path on each line.
 pub fn paste_files() -> Result<ClipFiles, String> {
@@ -105,6 +110,7 @@ mod tests {
             .unwrap_err();
             assert!(err.starts_with("Cannot use the clipboard"), "{err}");
             assert!(paste_files().is_err());
+            assert!(paste_text().is_err());
             return;
         }
         let dir = tempfile::tempdir().unwrap();

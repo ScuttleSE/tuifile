@@ -194,11 +194,53 @@ pub enum Purpose {
 }
 
 /// A line of text that the user can edit.
+///
+/// The selection is the text between the anchor and the cursor.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TextInput {
     text: String,
     /// The cursor position in characters.
     cursor: usize,
+    /// The other end of the selection in characters, if a selection exists.
+    anchor: Option<usize>,
+}
+
+/// An edit of a text input: a change of the selection or a clipboard
+/// operation. The app does the clipboard operations.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EditAction {
+    /// Extend the selection one character to the left.
+    SelectLeft,
+    /// Extend the selection one character to the right.
+    SelectRight,
+    /// Extend the selection to the start.
+    SelectHome,
+    /// Extend the selection to the end.
+    SelectEnd,
+    /// Select all text.
+    SelectAll,
+    /// Copy the selected text to the clipboard.
+    Copy,
+    /// Copy the selected text to the clipboard and remove it.
+    Cut,
+    /// Put the text of the clipboard at the cursor.
+    Paste,
+}
+
+impl EditAction {
+    /// A short description of the action for the help screen.
+    pub fn description(&self) -> &'static str {
+        match self {
+            Self::SelectLeft => "Extend the text selection to the left.",
+            Self::SelectRight => "Extend the text selection to the right.",
+            Self::SelectHome => "Extend the text selection to the start.",
+            Self::SelectEnd => "Extend the text selection to the end.",
+            Self::SelectAll => "Select all the text.",
+            Self::Copy => "Copy the selected text. Without a selection, copy all the text.",
+            Self::Cut => "Cut the selected text. Without a selection, cut all the text.",
+            Self::Paste => "Paste the text of the clipboard.",
+        }
+    }
 }
 
 impl TextInput {
@@ -206,7 +248,11 @@ impl TextInput {
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();
         let cursor = text.chars().count();
-        Self { text, cursor }
+        Self {
+            text,
+            cursor,
+            anchor: None,
+        }
     }
 
     /// The text.
@@ -219,6 +265,10 @@ impl TextInput {
         self.cursor
     }
 
+    fn len(&self) -> usize {
+        self.text.chars().count()
+    }
+
     fn byte_index(&self, chars: usize) -> usize {
         self.text
             .char_indices()
@@ -226,15 +276,99 @@ impl TextInput {
             .map_or(self.text.len(), |(i, _)| i)
     }
 
-    /// Put a character at the cursor.
+    /// The selected range in characters: start and end. An empty
+    /// selection gives `None`.
+    pub fn selection(&self) -> Option<(usize, usize)> {
+        let a = self.anchor?;
+        (a != self.cursor).then(|| (a.min(self.cursor), a.max(self.cursor)))
+    }
+
+    /// The selected text, if a selection exists.
+    pub fn selected_text(&self) -> Option<&str> {
+        let (a, b) = self.selection()?;
+        Some(&self.text[self.byte_index(a)..self.byte_index(b)])
+    }
+
+    /// Remove the selected text. The result is true when text was removed.
+    pub fn delete_selection(&mut self) -> bool {
+        let Some((a, b)) = self.selection() else {
+            self.anchor = None;
+            return false;
+        };
+        let (start, end) = (self.byte_index(a), self.byte_index(b));
+        self.text.replace_range(start..end, "");
+        self.cursor = a;
+        self.anchor = None;
+        true
+    }
+
+    /// Select all text. The cursor goes to the end.
+    pub fn select_all(&mut self) {
+        self.anchor = Some(0);
+        self.cursor = self.len();
+    }
+
+    /// Move the cursor to a position. With `select`, the selection
+    /// extends to the position.
+    pub fn set_cursor(&mut self, pos: usize, select: bool) {
+        if select {
+            self.anchor.get_or_insert(self.cursor);
+        } else {
+            self.anchor = None;
+        }
+        self.cursor = pos.min(self.len());
+    }
+
+    /// Select the word at a position. A word is a sequence of characters
+    /// without a space.
+    pub fn select_word(&mut self, pos: usize) {
+        let chars: Vec<char> = self.text.chars().collect();
+        let pos = pos.min(chars.len().saturating_sub(1));
+        let Some(&c) = chars.get(pos) else {
+            return;
+        };
+        let space = c.is_whitespace();
+        let same = |i: usize| chars[i].is_whitespace() == space;
+        let mut start = pos;
+        while start > 0 && same(start - 1) {
+            start -= 1;
+        }
+        let mut end = pos + 1;
+        while end < chars.len() && same(end) {
+            end += 1;
+        }
+        self.anchor = Some(start);
+        self.cursor = end;
+    }
+
+    /// Put a character at the cursor. The character replaces the selection.
     pub fn insert(&mut self, c: char) {
+        self.delete_selection();
         let i = self.byte_index(self.cursor);
         self.text.insert(i, c);
         self.cursor += 1;
     }
 
-    /// Remove the character before the cursor.
+    /// Put a text at the cursor. The text replaces the selection. Line
+    /// breaks at the end are removed. Other line breaks and control
+    /// characters become spaces.
+    pub fn insert_str(&mut self, text: &str) {
+        self.delete_selection();
+        let clean: String = text
+            .trim_end_matches(['\r', '\n'])
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect();
+        let i = self.byte_index(self.cursor);
+        self.text.insert_str(i, &clean);
+        self.cursor += clean.chars().count();
+    }
+
+    /// Remove the character before the cursor, or the selection.
     pub fn backspace(&mut self) {
+        if self.delete_selection() {
+            return;
+        }
         if self.cursor > 0 {
             self.cursor -= 1;
             let i = self.byte_index(self.cursor);
@@ -242,28 +376,53 @@ impl TextInput {
         }
     }
 
-    /// Remove the character at the cursor.
+    /// Remove the character at the cursor, or the selection.
     pub fn delete(&mut self) {
-        if self.cursor < self.text.chars().count() {
+        if self.delete_selection() {
+            return;
+        }
+        if self.cursor < self.len() {
             let i = self.byte_index(self.cursor);
             self.text.remove(i);
         }
     }
 
-    /// Move the cursor by `delta` characters.
+    /// Move the cursor by `delta` characters. A selection is removed.
+    /// The cursor goes to the start or the end of the selection.
     pub fn move_cursor(&mut self, delta: isize) {
-        let len = self.text.chars().count();
-        self.cursor = self.cursor.saturating_add_signed(delta).min(len);
+        if let Some((a, b)) = self.selection() {
+            self.anchor = None;
+            self.cursor = if delta < 0 { a } else { b };
+            return;
+        }
+        self.anchor = None;
+        self.cursor = self.cursor.saturating_add_signed(delta).min(self.len());
     }
 
-    /// Move the cursor to the start or to the end.
+    /// Move the cursor to the start or to the end. A selection is removed.
     pub fn home_end(&mut self, end: bool) {
-        self.cursor = if end { self.text.chars().count() } else { 0 };
+        self.anchor = None;
+        self.cursor = if end { self.len() } else { 0 };
+    }
+
+    /// Change the selection for an edit action. The clipboard actions
+    /// do nothing here.
+    pub fn select(&mut self, action: EditAction) {
+        let len = self.len();
+        match action {
+            EditAction::SelectLeft => self.set_cursor(self.cursor.saturating_sub(1), true),
+            EditAction::SelectRight => self.set_cursor(self.cursor + 1, true),
+            EditAction::SelectHome => self.set_cursor(0, true),
+            EditAction::SelectEnd => self.set_cursor(len, true),
+            EditAction::SelectAll => self.select_all(),
+            EditAction::Copy | EditAction::Cut | EditAction::Paste => {}
+        }
     }
 
     /// Select the name without the extension: put the cursor before the last dot.
     pub fn cursor_before_extension(&mut self) {
         if let Some(dot) = self.text.rfind('.').filter(|&i| i > 0) {
+            self.anchor = None;
             self.cursor = self.text[..dot].chars().count();
         }
     }
@@ -490,6 +649,11 @@ impl Dialog {
                 return Outcome::Pushed(k);
             }
             DialogAction::Push(_) => {}
+            DialogAction::Edit(e) => {
+                if let Some(i) = field {
+                    self.fields[i].input.select(e);
+                }
+            }
             DialogAction::Char(c) => match field {
                 Some(i) => self.fields[i].input.insert(c),
                 None => {
@@ -502,6 +666,23 @@ impl Dialog {
             },
         }
         Outcome::Open
+    }
+
+    /// The input line or the field that has the focus, if one exists.
+    pub fn focused_input_mut(&mut self) -> Option<&mut TextInput> {
+        match self.focused_field() {
+            Some(i) if !self.fields.is_empty() => Some(&mut self.fields[i].input),
+            _ if !self.fields.is_empty() => None,
+            _ => self.input.as_mut(),
+        }
+    }
+
+    /// True when the drawing must hide the text of the focused input.
+    pub fn focused_input_secret(&self) -> bool {
+        match self.focused_field() {
+            Some(i) if !self.fields.is_empty() => self.fields[i].secret,
+            _ => self.secret,
+        }
     }
 
     /// The text of the input line. A dialog without input gives "".
@@ -548,6 +729,11 @@ impl Dialog {
                 return Outcome::Pushed(k);
             }
             DialogAction::Push(_) => {}
+            DialogAction::Edit(e) => {
+                if let Some(i) = &mut self.input {
+                    i.select(e);
+                }
+            }
             DialogAction::Char(c) => match &mut self.input {
                 Some(i) => i.insert(c),
                 None => {
@@ -590,6 +776,8 @@ pub enum DialogAction {
     Char(char),
     /// Push the button with this index. A mouse click gives it.
     Push(usize),
+    /// Change the text selection, or use the clipboard.
+    Edit(EditAction),
 }
 
 impl DialogAction {
@@ -608,6 +796,7 @@ impl DialogAction {
             Self::Delete => "Remove the character at the text cursor.",
             Self::Char(_) => "Add a character to the text.",
             Self::Push(_) => "Push a button of the dialog.",
+            Self::Edit(e) => e.description(),
         }
     }
 }
@@ -615,6 +804,68 @@ impl DialogAction {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn selection_extends_and_replaces() {
+        let mut i = TextInput::new("hello.txt");
+        i.home_end(false);
+        for _ in 0..5 {
+            i.select(EditAction::SelectRight);
+        }
+        assert_eq!(i.selected_text(), Some("hello"));
+        i.insert('X');
+        assert_eq!(i.text(), "X.txt");
+        assert_eq!(i.selection(), None);
+        i.select(EditAction::SelectEnd);
+        assert_eq!(i.selected_text(), Some(".txt"));
+        i.backspace();
+        assert_eq!(i.text(), "X");
+    }
+
+    #[test]
+    fn move_collapses_the_selection() {
+        let mut i = TextInput::new("abcdef");
+        i.select(EditAction::SelectLeft);
+        i.select(EditAction::SelectLeft);
+        i.move_cursor(-1);
+        assert_eq!((i.cursor(), i.selection()), (4, None));
+        i.select_all();
+        i.move_cursor(1);
+        assert_eq!((i.cursor(), i.selection()), (6, None));
+    }
+
+    #[test]
+    fn insert_str_cleans_line_breaks() {
+        let mut i = TextInput::new("ab");
+        i.set_cursor(1, false);
+        i.insert_str("x\ny\tz\r\n");
+        assert_eq!(i.text(), "ax y zb");
+        assert_eq!(i.cursor(), 6);
+        i.select_all();
+        i.insert_str("ü");
+        assert_eq!(i.text(), "ü");
+    }
+
+    #[test]
+    fn select_word_stops_at_spaces() {
+        let mut i = TextInput::new("my file.txt  x");
+        i.select_word(5);
+        assert_eq!(i.selected_text(), Some("file.txt"));
+        i.select_word(11);
+        assert_eq!(i.selected_text(), Some("  "));
+        let mut empty = TextInput::default();
+        empty.select_word(3);
+        assert_eq!(empty.selection(), None);
+    }
+
+    #[test]
+    fn dialog_edit_selects_in_the_focused_field() {
+        let mut d = find_form();
+        d.handle(DialogAction::Edit(EditAction::SelectAll));
+        let all = d.fields[0].input.text().to_string();
+        assert_eq!(d.fields[0].input.selected_text(), Some(all.as_str()));
+        assert_eq!(d.fields[1].input.selection(), None);
+    }
 
     #[test]
     fn secret_input_keeps_the_text() {

@@ -38,8 +38,8 @@ use crate::{
     compare::{self, CompareRun},
     dialog::{
         COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS,
-        FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TRANSFER_BUTTONS,
-        TextInput, Tone,
+        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose,
+        TRANSFER_BUTTONS, TextInput, Tone,
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
@@ -190,6 +190,11 @@ pub enum AppEvent {
     Notice {
         /// The message.
         message: (String, Severity),
+    },
+    /// The clipboard gave a text for a text input, or an error.
+    PastedText {
+        /// The text, `None` for an empty clipboard, or the text of the error.
+        result: Result<Option<String>, String>,
     },
     /// The clipboard gave files, or an error.
     Pasted {
@@ -342,6 +347,10 @@ pub enum Input {
     },
     /// The user asked to close the program, for example with the close button.
     Close,
+    /// The terminal pasted a text, for example after Ctrl+Shift+V.
+    /// A text input gets the text. Without a text input, the text is a
+    /// drop of files.
+    Paste(String),
     /// The user dropped files on the program.
     Drop {
         /// The place of the drop.
@@ -360,14 +369,7 @@ impl Input {
             Event::Key(key) => Some(Self::Key(key)),
             Event::Resize(cols, rows) => Some(Self::Resize { cols, rows }),
             Event::Mouse(m) => MouseInput::from_crossterm(m).map(Self::Mouse),
-            // A terminal pastes the paths of files that the user drops on it.
-            Event::Paste(text) => {
-                tuifile_core::clipfiles::parse_dropped_text(&text).map(|paths| Self::Drop {
-                    target: DropTarget::ActivePanel,
-                    paths,
-                    mode: Mode::Copy,
-                })
-            }
+            Event::Paste(text) => Some(Self::Paste(text)),
             _ => None,
         }
     }
@@ -592,6 +594,11 @@ pub struct App {
     pub terminal_mode: bool,
     /// The text of the command line.
     pub command: TextInput,
+    /// The last text that the user copied from a text input. A paste
+    /// uses it when the system clipboard is not available.
+    text_clip: Option<String>,
+    /// The index of the dialog input where a mouse drag selects text.
+    text_drag: Option<usize>,
     command_keys: Keymap,
     /// An external program that the event loop must run.
     pub external: Option<External>,
@@ -729,6 +736,8 @@ impl App {
             entry_drag: None,
             terminal_mode: false,
             command: TextInput::default(),
+            text_clip: None,
+            text_drag: None,
             command_keys: Keymap::command_line(),
             external: None,
             programs: Programs::default(),
@@ -1307,8 +1316,144 @@ impl App {
             DialogAction::Backspace => c.backspace(),
             DialogAction::Delete => c.delete(),
             DialogAction::Char(ch) => c.insert(ch),
+            DialogAction::Edit(e) => {
+                c.select(e);
+                self.clip_edit(e);
+            }
             DialogAction::NextButton | DialogAction::PrevButton | DialogAction::Push(_) => {}
         }
+    }
+
+    /// The text input that gets the keys, and true when its text is
+    /// secret. Without a text input, the result is `None`.
+    fn focused_text_input(&mut self) -> Option<(&mut TextInput, bool)> {
+        if !self.dialogs.is_empty() {
+            let d = self.dialogs.last_mut()?;
+            let secret = d.focused_input_secret();
+            return d.focused_input_mut().map(|i| (i, secret));
+        }
+        if self.progress_visible() {
+            return None;
+        }
+        if let Some(m) = &mut self.multi_rename {
+            return m.focused_input_mut().map(|i| (i, false));
+        }
+        let overlay = self.help.is_some()
+            || self.menu_bar.is_some()
+            || self.theme_menu.is_some()
+            || self.dir_menu.is_some()
+            || self.connect_menu.is_some()
+            || self.open_menu.is_some()
+            || self.assoc_menu.is_some()
+            || self.viewer.is_some()
+            || self.panels[self.active].tab().filter_open();
+        (!overlay).then_some((&mut self.command, false))
+    }
+
+    /// Calculate the new names of the multi-rename dialog after a change
+    /// of a field.
+    fn text_input_changed(&mut self) {
+        if self.dialogs.is_empty()
+            && let Some(m) = &mut self.multi_rename
+        {
+            m.recompute();
+        }
+        self.dirty = true;
+    }
+
+    /// Do the clipboard part of an edit action in the focused text input.
+    /// Copy and cut use the selection, or all the text without a
+    /// selection. A paste reads the clipboard in a blocking task.
+    fn clip_edit(&mut self, e: EditAction) {
+        match e {
+            EditAction::Copy | EditAction::Cut => {
+                let Some((input, secret)) = self.focused_text_input() else {
+                    return;
+                };
+                if secret {
+                    self.status_message =
+                        Some(("You cannot copy a secret text".into(), Severity::Error));
+                    return;
+                }
+                if input.selection().is_none() {
+                    input.select_all();
+                }
+                let text = input.selected_text().unwrap_or_default().to_string();
+                if e == EditAction::Cut {
+                    input.delete_selection();
+                    self.text_input_changed();
+                }
+                if text.is_empty() {
+                    return;
+                }
+                self.text_clip = Some(text.clone());
+                let message = if e == EditAction::Cut {
+                    "Cut the text to the clipboard"
+                } else {
+                    "Copied the text to the clipboard"
+                };
+                // The tests must not change the clipboard of the user.
+                if cfg!(not(test)) {
+                    self.clipboard_task(move || {
+                        clipboard::copy_text(text).map(|()| message.into())
+                    });
+                }
+            }
+            EditAction::Paste => {
+                let tx = self.tx.clone();
+                tokio::task::spawn_blocking(move || {
+                    let result = clipboard::paste_text();
+                    let _ = tx.send(AppEvent::PastedText { result });
+                });
+            }
+            EditAction::SelectLeft
+            | EditAction::SelectRight
+            | EditAction::SelectHome
+            | EditAction::SelectEnd
+            | EditAction::SelectAll => {}
+        }
+    }
+
+    /// Put the text of the clipboard in the focused text input. When the
+    /// system clipboard is not available, the last copied text is used.
+    fn pasted_text(&mut self, result: Result<Option<String>, String>) {
+        let text = match result {
+            Ok(Some(t)) => t,
+            Ok(None) => match self.text_clip.clone() {
+                Some(t) => t,
+                None => return,
+            },
+            Err(e) => match self.text_clip.clone() {
+                Some(t) => t,
+                None => {
+                    self.status_message = Some((e, Severity::Error));
+                    return;
+                }
+            },
+        };
+        self.insert_text(&text);
+    }
+
+    /// Put a text at the cursor of the focused text input.
+    fn insert_text(&mut self, text: &str) {
+        if let Some((input, _)) = self.focused_text_input() {
+            input.insert_str(text);
+            self.text_input_changed();
+        }
+    }
+
+    /// Use a text that the terminal pasted. A dialog or a command line
+    /// with text gets the text. Otherwise, paths of files are a drop and
+    /// other text goes to the command line.
+    fn terminal_paste(&mut self, text: &str) {
+        let editing = !self.dialogs.is_empty()
+            || self.multi_rename.is_some()
+            || !self.command.text().is_empty();
+        if !editing && let Some(paths) = tuifile_core::clipfiles::parse_dropped_text(text) {
+            self.handle_drop(DropTarget::ActivePanel, paths, Mode::Copy);
+            return;
+        }
+        self.insert_text(text);
     }
 
     /// Run a command of the command line in the directory of the active panel.
@@ -2327,6 +2472,10 @@ impl App {
                     self.start_multi_rename();
                 }
             }
+            RenameAction::Edit(e) => {
+                m.handle(action, rows);
+                self.clip_edit(e);
+            }
             other => m.handle(other, rows),
         }
     }
@@ -2354,6 +2503,10 @@ impl App {
 
     /// Change the state for a mouse input in the multi-rename dialog.
     fn handle_rename_mouse(&mut self, m: MouseInput) {
+        if self.rename_text_mouse(m) {
+            self.dirty = true;
+            return;
+        }
         let action = match m.kind {
             MouseKind::WheelUp => Some(RenameAction::Scroll(-mouse::WHEEL_ROWS)),
             MouseKind::WheelDown => Some(RenameAction::Scroll(mouse::WHEEL_ROWS)),
@@ -2381,6 +2534,59 @@ impl App {
             self.handle_multi_rename_action(a);
         }
         self.dirty = true;
+    }
+
+    /// Put the text cursor of a wide field of the multi-rename dialog at
+    /// a click, or extend the selection with a drag. The result is true
+    /// when the mouse input was in a text.
+    fn rename_text_mouse(&mut self, m: MouseInput) -> bool {
+        let Some(areas) = ui::RenameAreas::new(self.screen) else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        let Some(r) = &mut self.multi_rename else {
+            return false;
+        };
+        let (focus, select) = match m.kind {
+            MouseKind::LeftUp => return self.text_drag.take().is_some(),
+            MouseKind::LeftDrag => match self.text_drag {
+                Some(f) => (f, true),
+                None => return false,
+            },
+            MouseKind::Left => {
+                let pos = ratatui::layout::Position::new(m.col, m.row);
+                let hit = [
+                    crate::multi_rename::FOCUS_PATTERN,
+                    crate::multi_rename::FOCUS_SEARCH,
+                    crate::multi_rename::FOCUS_REPLACE,
+                ]
+                .into_iter()
+                .find(|&f| areas.text_area(f).is_some_and(|a| a.contains(pos)));
+                match hit {
+                    Some(f) => (f, false),
+                    None => return false,
+                }
+            }
+            _ => return false,
+        };
+        let Some(area) = areas.text_area(focus) else {
+            return false;
+        };
+        r.focus = focus;
+        let Some(input) = r.focused_input_mut() else {
+            return false;
+        };
+        let column = usize::from(m.col.saturating_sub(area.x));
+        let pos = ui::input_position(input, false, usize::from(area.width), column);
+        if select {
+            input.set_cursor(pos, true);
+        } else if self.clicks.click(m.col, m.row, now) {
+            input.select_word(pos);
+        } else {
+            input.set_cursor(pos, false);
+        }
+        self.text_drag = Some(focus);
+        true
     }
 
     /// The size of the text area of the terminal viewer: columns and rows.
@@ -2531,6 +2737,7 @@ impl App {
             AppEvent::ConfigChanged => self.read_config(),
             AppEvent::ConfigLoaded { result } => self.reload_config(result),
             AppEvent::Pasted { result } => self.pasted(result),
+            AppEvent::PastedText { result } => self.pasted_text(result),
             AppEvent::Prompt(prompt) => self.add_prompt(prompt),
             AppEvent::Connected {
                 key,
@@ -2663,6 +2870,13 @@ impl App {
 
     /// Change the state for a dialog action.
     fn handle_dialog_action(&mut self, action: DialogAction) {
+        if let DialogAction::Edit(e) = action {
+            if let Some(top) = self.dialogs.last_mut() {
+                top.handle(action);
+                self.clip_edit(e);
+            }
+            return;
+        }
         if let Some(top) = self.dialogs.last_mut() {
             let outcome = top.handle(action);
             let button = match outcome {
@@ -3570,6 +3784,7 @@ impl App {
                 self.request_quit();
                 self.dirty = true;
             }
+            Input::Paste(text) => self.terminal_paste(&text),
             Input::Drop {
                 target,
                 paths,
@@ -3814,12 +4029,76 @@ impl App {
         }
     }
 
+    /// Put the text cursor of a dialog input at a click. A double click
+    /// selects a word. A click in a field of a form moves the focus to it.
+    fn click_dialog_text(
+        &mut self,
+        layout: &ui::DialogLayout,
+        index: usize,
+        col: u16,
+        double: bool,
+    ) {
+        let Some(area) = layout.inputs.get(index).copied() else {
+            return;
+        };
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        if !d.fields.is_empty() {
+            d.focus = index;
+        }
+        let secret = d.focused_input_secret();
+        let Some(input) = d.focused_input_mut() else {
+            return;
+        };
+        let column = usize::from(col.saturating_sub(area.x));
+        let pos = ui::input_position(input, secret, usize::from(area.width), column);
+        if double {
+            input.select_word(pos);
+        } else {
+            input.set_cursor(pos, false);
+        }
+        self.text_drag = Some(index);
+        self.dirty = true;
+    }
+
+    /// Extend the text selection of a dialog input to the mouse.
+    fn drag_dialog_text(&mut self, m: MouseInput) {
+        let Some(index) = self.text_drag else {
+            return;
+        };
+        let Some(d) = self.dialogs.last_mut() else {
+            return;
+        };
+        let layout = ui::DialogLayout::new(self.screen, d);
+        let Some(area) = layout.inputs.get(index).copied() else {
+            return;
+        };
+        let secret = d.focused_input_secret();
+        let Some(input) = d.focused_input_mut() else {
+            return;
+        };
+        let column = usize::from(m.col.saturating_sub(area.x));
+        let pos = ui::input_position(input, secret, usize::from(area.width), column);
+        input.set_cursor(pos, true);
+        self.dirty = true;
+    }
+
     fn handle_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
         if m.kind == MouseKind::Left {
             // A new push of the button ends an old drag.
             self.entry_drag = None;
+            self.text_drag = None;
         }
         if !self.dialogs.is_empty() || self.progress_visible() {
+            if m.kind == MouseKind::LeftUp {
+                self.text_drag = None;
+                return;
+            }
+            if m.kind == MouseKind::LeftDrag {
+                self.drag_dialog_text(m);
+                return;
+            }
             if m.kind != MouseKind::Left {
                 return;
             }
@@ -3831,6 +4110,11 @@ impl App {
                 }
                 (None, None) => return,
             };
+            if let Some(i) = layout.input_at(m.col, m.row) {
+                let double = self.clicks.click(m.col, m.row, now);
+                self.click_dialog_text(&layout, i, m.col, double);
+                return;
+            }
             if let Some(i) = layout.button_at(m.col, m.row) {
                 self.status_message = None;
                 self.handle_dialog_action(DialogAction::Push(i));
@@ -4096,17 +4380,63 @@ mod tests {
     }
 
     #[test]
-    fn paste_of_paths_is_a_drop() {
+    fn terminal_paste_of_paths_is_a_drop() {
         let input = Input::from_crossterm(Event::Paste("'/a b' /c".into()));
-        assert_eq!(
-            input,
-            Some(Input::Drop {
-                target: DropTarget::ActivePanel,
-                paths: vec![PathBuf::from("/a b"), PathBuf::from("/c")],
-                mode: Mode::Copy,
-            })
-        );
-        assert_eq!(Input::from_crossterm(Event::Paste("ls -l".into())), None);
+        assert_eq!(input, Some(Input::Paste("'/a b' /c".into())));
+        let (mut app, _rx) = App::new(PathBuf::from("/"));
+        app.handle_input(Input::Paste("ls -l".into()));
+        assert_eq!(app.command.text(), "ls -l");
+    }
+
+    #[test]
+    fn terminal_paste_goes_to_the_dialog_input() {
+        let (mut app, _rx) = App::new(PathBuf::from("/"));
+        app.open_dialog(Dialog::input(
+            "Rename",
+            "New name:",
+            "a.txt",
+            Purpose::Rename {
+                from: PathBuf::from("/a.txt"),
+            },
+        ));
+        app.handle_input(Input::Paste("/b c\n".into()));
+        assert_eq!(app.dialogs.last().map(Dialog::text), Some("a.txt/b c"));
+        assert_eq!(app.command.text(), "");
+    }
+
+    #[test]
+    fn copy_and_paste_between_dialogs_without_a_clipboard() {
+        let (mut app, _rx) = App::new(PathBuf::from("/"));
+        let rename = |name: &str| {
+            Dialog::input(
+                "Rename",
+                "New name:",
+                name,
+                Purpose::Rename {
+                    from: PathBuf::from("/x"),
+                },
+            )
+        };
+        app.open_dialog(rename("first.txt"));
+        app.handle_dialog_action(DialogAction::Edit(EditAction::Copy));
+        assert_eq!(app.text_clip.as_deref(), Some("first.txt"));
+        app.dialogs.clear();
+        app.open_dialog(rename("second.txt"));
+        app.handle_dialog_action(DialogAction::Edit(EditAction::SelectAll));
+        app.pasted_text(Err("Cannot use the clipboard".into()));
+        assert_eq!(app.dialogs.last().map(Dialog::text), Some("first.txt"));
+    }
+
+    #[test]
+    fn secret_text_is_not_copied() {
+        let (mut app, _rx) = App::new(PathBuf::from("/"));
+        let mut d = Dialog::secret_input("Password", "Password:", Purpose::Secret);
+        if let Some(i) = d.focused_input_mut() {
+            i.insert_str("hunter2");
+        }
+        app.open_dialog(d);
+        app.handle_dialog_action(DialogAction::Edit(EditAction::Copy));
+        assert_eq!(app.text_clip, None);
     }
 
     #[test]

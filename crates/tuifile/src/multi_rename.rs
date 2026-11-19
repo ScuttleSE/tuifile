@@ -9,7 +9,7 @@ use std::{collections::HashSet, ffi::OsString, path::PathBuf};
 
 use tuifile_core::rename::{Case, Options, PlannedName, Problem, RenameInput, plan};
 
-use crate::dialog::TextInput;
+use crate::dialog::{EditAction, TextInput};
 
 /// The field of the name pattern.
 pub const FOCUS_PATTERN: usize = 0;
@@ -70,6 +70,8 @@ pub enum RenameAction {
     Close,
     /// Move the focus to a field or a button. A click gives it.
     Focus(usize),
+    /// Change the text selection, or use the clipboard.
+    Edit(EditAction),
 }
 
 /// The state of the multi-rename dialog.
@@ -237,6 +239,11 @@ impl MultiRename {
         }
     }
 
+    /// The text input that has the focus, if a field has it.
+    pub fn focused_input_mut(&mut self) -> Option<&mut TextInput> {
+        self.input_mut(self.focus)
+    }
+
     fn input_mut(&mut self, focus: usize) -> Option<&mut TextInput> {
         match focus {
             FOCUS_PATTERN => Some(&mut self.pattern),
@@ -315,6 +322,11 @@ impl MultiRename {
             RenameAction::Char(c) => self.write(c),
             RenameAction::Backspace => self.edit(TextInput::backspace),
             RenameAction::Delete => self.edit(TextInput::delete),
+            RenameAction::Edit(e) => {
+                if let Some(i) = self.input_mut(self.focus) {
+                    i.select(e);
+                }
+            }
             RenameAction::Confirm | RenameAction::Close => {}
         }
     }
@@ -388,6 +400,7 @@ impl RenameAction {
             Self::Confirm => "Rename the files.",
             Self::Close => "Close the dialog without a rename.",
             Self::Focus(_) => "Go to a field.",
+            Self::Edit(e) => e.description(),
         }
     }
 }

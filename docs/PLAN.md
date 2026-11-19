@@ -847,6 +847,32 @@ compositor must support the protocol `ext-data-control` or
 formats. Then it opens the copy or move dialog. Thus the rules in
 "Integrity of files" apply.
 
+### Text inputs
+
+The text inputs of all dialogs have a text selection and the text
+clipboard. These keys apply in a dialog:
+
+| Key | Function |
+|---|---|
+| Shift+Left, Shift+Right | Extend the selection by one character. |
+| Shift+Home, Shift+End | Extend the selection to the start or to the end. |
+| Ctrl+A | Select all the text. |
+| Ctrl+C, Ctrl+Insert | Copy the selection. Without a selection, copy all the text. |
+| Ctrl+X, Shift+Delete | Cut the selection. Without a selection, cut all the text. |
+| Ctrl+V, Shift+Insert | Paste the text of the clipboard. |
+
+A click puts the text cursor at the mouse. A drag selects text. A
+double click selects a word. A typed character or a paste replaces the
+selection.
+
+The command line has the same keys, but not Ctrl+A, Ctrl+C, Ctrl+X and
+Ctrl+V. These keys stay with the entries of the panel.
+
+The program keeps the last copied text. A paste uses this text when
+the Wayland clipboard is not available, for example over SSH. In
+terminal mode, a paste of the terminal goes into the text input. A
+paste of paths without a text input is a drop of files.
+
 ### Follow mode and focused mode
 
 F9 starts or stops follow mode. In follow mode, the viewer shows the
