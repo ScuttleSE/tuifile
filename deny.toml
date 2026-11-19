@@ -16,6 +16,7 @@ ignore = [
     { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained. It is a macro crate that runs at build time." },
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained. The viewer reads fonts with it." },
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml is unmaintained. The viewer reads YAML with it." },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained. tuifile and the SFTP and FTP crates use it to show times." },
 ]
 
 [licenses]
