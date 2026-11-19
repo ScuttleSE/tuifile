@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. UAT 17 and UAT 18 are open. Next step: the user does UAT 17 and UAT 18. |
-| Latest handoff | `docs/handoff/0067-refresh-in-one-step.md` |
+| Current milestone | None. UAT 17, UAT 18 and UAT 19 are open. Next step: the user does UAT 17, UAT 18 and UAT 19. |
+| Latest handoff | `docs/handoff/0068-text-selection-clipboard.md` |
 
 ## Milestones
 

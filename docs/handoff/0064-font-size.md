@@ -56,4 +56,4 @@ user agrees, add the warning to `Config::parse` with a test.
 - `crates/tuifile-core/src/config.rs`: the key and the check.
 - `crates/tuifile/src/window/mod.rs`: the font size of the window.
 - `crates/tuifile-view/src/views.rs`: the font size of the viewer.
-- `docs/handoff/0063-uat-15-approved.md`: the other open problems.
+- `docs/handoff/archive/0063-uat-15-approved.md`: the other open problems.
