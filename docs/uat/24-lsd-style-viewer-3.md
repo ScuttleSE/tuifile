@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 19. lsd style, file colors and viewer, part 3 |
 | Commit | `461fd05` and the changes |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -72,7 +72,7 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-<The user writes other notes here.>
+The user approved the UAT. The user did not answer Q1 to Q4. Thus the current behavior stays.
 
 ## Changes from this UAT
 

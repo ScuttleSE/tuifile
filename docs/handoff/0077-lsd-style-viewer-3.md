@@ -46,9 +46,9 @@ Alt+Left). The modules are `encodings.rs` and `neighbor.rs`.
 
 ## Next step
 
-Do UAT 24 with the user. Write each problem in the section "Changes
-from this UAT" and fix it. When the user approves, milestone 19 is
-complete. Then start milestone 20.
+The user approved UAT 24. Milestone 19 is complete. Start milestone 20:
+write its steps in `docs/STATUS.md`. Read "Single-instance mode and
+command line options" in `docs/BACKLOG.md`.
 
 ## Files to read
 

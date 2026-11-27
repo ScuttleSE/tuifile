@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 19. Next step: UAT 24. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 20. Next step: write the steps of milestone 20. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0077-lsd-style-viewer-3.md` |
 
 ## Milestones
@@ -28,7 +28,7 @@
 | 16 | Complete |
 | 17 | Complete |
 | 18 | Complete |
-| 19 | Started |
+| 19 | Complete |
 | 20 | Planned |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20.
@@ -45,7 +45,7 @@ in `docs/PLAN.md` before each step.
 | 19.2 | `tuifile-core`: the owner of an entry, the file groups, `[panel]`, `[[file_group]]`, `[column_colors]` and the Git status. Tests. | Complete |
 | 19.3 | `tuifile`: the lsd style in the panels, the file colors and the Git status job. Tests. | Complete |
 | 19.4 | `tuifile-view`: the encoding menu, the line numbers, the rotation and the next file. Tests. | Complete |
-| UAT 24 | The user tests milestone 19. `docs/uat/24-lsd-style-viewer-3.md`. | Open |
+| UAT 24 | The user tests milestone 19. `docs/uat/24-lsd-style-viewer-3.md`. Changes C1 and C2 are done. | Approved |
 
 ## Steps of milestone 18
 
@@ -345,4 +345,4 @@ to 2.6.
 | 21 | 16 | Approved |
 | 22 | 17 | Approved |
 | 23 | 18 | Approved |
-| 24 | 19 | Open |
+| 24 | 19 | Approved |
