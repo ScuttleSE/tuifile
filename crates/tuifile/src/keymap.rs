@@ -206,8 +206,35 @@ fn text_edit_keys() -> Vec<(KeyChord, EditAction)> {
             .iter()
             .map(|&(c, a)| (KeyChord::new(KeyCode::Char(c), KeyModifiers::CONTROL), a)),
     );
+    keys.extend(WORD_KEYS.iter().map(|&(c, m, a)| (KeyChord::new(c, m), a)));
     keys
 }
+
+/// The keys that move the text cursor by words or remove words.
+const WORD_KEYS: [(KeyCode, KeyModifiers, EditAction); 6] = [
+    (KeyCode::Left, KeyModifiers::CONTROL, EditAction::WordLeft),
+    (KeyCode::Right, KeyModifiers::CONTROL, EditAction::WordRight),
+    (
+        KeyCode::Left,
+        KeyModifiers::CONTROL.union(KeyModifiers::SHIFT),
+        EditAction::SelectWordLeft,
+    ),
+    (
+        KeyCode::Right,
+        KeyModifiers::CONTROL.union(KeyModifiers::SHIFT),
+        EditAction::SelectWordRight,
+    ),
+    (
+        KeyCode::Backspace,
+        KeyModifiers::CONTROL,
+        EditAction::DeleteWordLeft,
+    ),
+    (
+        KeyCode::Delete,
+        KeyModifiers::CONTROL,
+        EditAction::DeleteWordRight,
+    ),
+];
 
 /// A map from key chords to actions.
 #[derive(Debug, Clone, Default)]

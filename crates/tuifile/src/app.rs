@@ -715,6 +715,7 @@ pub struct App {
     /// The inline rename of the cursor entry, if one is active.
     pub inline_rename: Option<InlineRename>,
     inline_rename_keys: Keymap,
+    inline_drag: bool,
     rename_keys: Keymap,
     compare: Option<CompareRun>,
     compare_serial: u64,
@@ -867,6 +868,7 @@ impl App {
             inline_rename: None,
             rename_keys: Keymap::multi_rename(),
             inline_rename_keys: Keymap::inline_rename(),
+            inline_drag: false,
             compare: None,
             compare_serial: 0,
             filter_keys: Keymap::quick_filter(),
@@ -1759,7 +1761,13 @@ impl App {
             | EditAction::SelectRight
             | EditAction::SelectHome
             | EditAction::SelectEnd
-            | EditAction::SelectAll => {}
+            | EditAction::SelectAll
+            | EditAction::WordLeft
+            | EditAction::WordRight
+            | EditAction::SelectWordLeft
+            | EditAction::SelectWordRight
+            | EditAction::DeleteWordLeft
+            | EditAction::DeleteWordRight => {}
         }
     }
 
@@ -5146,10 +5154,73 @@ impl App {
         self.dirty = true;
     }
 
+    /// The text cells of the inline rename on the screen.
+    fn inline_rename_area(&self) -> Option<Rect> {
+        let ir = self.inline_rename.as_ref()?;
+        let areas = ui::Areas::new(self.screen)?;
+        let list = *areas.lists.get(ir.panel)?;
+        ui::inline_rename_cell(list, self.panels[ir.panel].tab(), &self.panel_view())
+    }
+
+    /// Give a mouse input to the inline rename. A click in the name cell
+    /// moves the text cursor, a double click selects a word and a drag
+    /// selects text. A click outside the cell stops the rename. Return
+    /// true when the inline rename used the input.
+    fn mouse_inline_rename(&mut self, m: MouseInput, now: std::time::Instant) -> bool {
+        let area = self.inline_rename_area();
+        let inside = area.is_some_and(|a| a.contains(ratatui::layout::Position::new(m.col, m.row)));
+        match m.kind {
+            MouseKind::Left if inside => {
+                let double = self.clicks.click(m.col, m.row, now);
+                self.inline_text_at(m.col, |input, pos| {
+                    if double {
+                        input.select_word(pos);
+                    } else {
+                        input.set_cursor(pos, false);
+                    }
+                });
+                self.inline_drag = true;
+                true
+            }
+            MouseKind::LeftDrag if self.inline_drag => {
+                self.inline_text_at(m.col, |input, pos| input.set_cursor(pos, true));
+                true
+            }
+            MouseKind::LeftUp if self.inline_drag => {
+                self.inline_drag = false;
+                true
+            }
+            MouseKind::Left | MouseKind::Right => {
+                self.inline_rename = None;
+                self.inline_drag = false;
+                false
+            }
+            _ => false,
+        }
+    }
+
+    /// Call `f` with the text input of the inline rename and the text
+    /// position at the screen column `col`.
+    fn inline_text_at(&mut self, col: u16, f: impl FnOnce(&mut TextInput, usize)) {
+        let Some(area) = self.inline_rename_area() else {
+            return;
+        };
+        let Some(input) = self
+            .inline_rename
+            .as_mut()
+            .and_then(|ir| ir.dialog.input.as_mut())
+        else {
+            return;
+        };
+        let column = usize::from(col.saturating_sub(area.x));
+        let pos = ui::input_position(input, false, usize::from(area.width), column);
+        f(input, pos);
+    }
+
     fn handle_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
-        if self.inline_rename.is_some() && matches!(m.kind, MouseKind::Left | MouseKind::Right) {
-            self.inline_rename = None;
+        if self.inline_rename.is_some() && self.mouse_inline_rename(m, now) {
             self.dirty = true;
+            return;
         }
         if m.kind == MouseKind::Left {
             // A new push of the button ends an old drag.
@@ -8656,6 +8727,47 @@ mod tests {
         assert!(app.jobs.is_idle());
         assert!(dir.path().join("a.txt").is_file());
         assert!(!dir.path().join("ax.txt").exists());
+    }
+
+    #[tokio::test]
+    async fn inline_rename_edits_like_a_text_field() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let (_dir, mut app, _rx) = inline_app(&["my-file.txt"]).await;
+        app.handle_input(key(KeyCode::F(2)));
+        let cursor = |app: &App| {
+            let i = app
+                .inline_rename
+                .as_ref()
+                .and_then(|r| r.dialog.input.as_ref());
+            i.map(|i| (i.cursor(), i.selected_text().map(str::to_string)))
+        };
+        app.handle_input(key(KeyCode::End));
+        assert_eq!(cursor(&app), Some((11, None)));
+        app.handle_input(key(KeyCode::Home));
+        assert_eq!(cursor(&app), Some((0, None)));
+        let ctrl = |code| Input::Key(KeyEvent::new(code, KeyModifiers::CONTROL));
+        app.handle_input(ctrl(KeyCode::Right));
+        assert_eq!(cursor(&app), Some((2, None)));
+        app.handle_input(Input::Key(KeyEvent::new(
+            KeyCode::Right,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        )));
+        assert_eq!(cursor(&app), Some((7, Some("-file".to_string()))));
+        assert!(app.inline_rename.is_some());
+
+        let area = app.inline_rename_area().expect("area");
+        let now = std::time::Instant::now();
+        let mouse = |kind, col| MouseInput {
+            kind,
+            col,
+            row: area.y,
+        };
+        app.handle_mouse(mouse(MouseKind::Left, area.x + 3), now);
+        assert_eq!(cursor(&app), Some((3, None)));
+        app.handle_mouse(mouse(MouseKind::LeftDrag, area.x + 7), now);
+        app.handle_mouse(mouse(MouseKind::LeftUp, area.x + 7), now);
+        assert_eq!(cursor(&app), Some((7, Some("file".to_string()))));
+        assert!(app.inline_rename.is_some());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -43,6 +43,8 @@ Do each test. Write OK or a note in the column "Result".
 | 15 | Push F2. Push Down. Then push F2 and click on a different row. | Each time, the rename stops and the name does not change. | |
 | 16 | Push F2. Type the name of a different entry in the directory. Push Enter. | The same error as in the old rename dialog shows. No file changes. | |
 | 17 | Push F2 on a long name. Push End and Home. | The text scrolls so that the text cursor is always visible. | |
+| 17a | Push F2 on `my-file.txt`. Push Ctrl+Left, Ctrl+Right, Ctrl+Shift+Left and Ctrl+Backspace. | The text cursor moves one word at a time. The dot and the dash separate words. Ctrl+Shift+Left selects a word. Ctrl+Backspace removes a word. | |
+| 17b | Push F2. Click in the name. Drag the mouse over a part of the name. Double click a word. | The click moves the text cursor. The drag selects the text. The double click selects the word. The rename does not stop. | |
 | 18 | Set `style = "lsd"` in `[panel]` in the config. Push F2. | The text input covers only the name column. | |
 | 19 | Write `"ctrl+r" = "rename_dialog"` in `[keys]`. Push Ctrl+R. | The old rename dialog opens. Esc closes it. | |
 | 20 | Do tests 7 and 12 in window mode (without `--terminal`). | The behavior is the same. The window does not come to the front. This is a known limit. | |
@@ -71,4 +73,5 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+- C1: The inline rename must operate as a usual text field: Ctrl+arrow
+  keys, Home, End and text selection with the mouse. Done.

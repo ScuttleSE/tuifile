@@ -2446,22 +2446,32 @@ fn draw_panel(
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
     if let Some(input) = rename
-        && (tab.scroll()..end).contains(&tab.cursor())
+        && let Some(cell) = inline_rename_cell(body, tab, view)
     {
-        let (offset, w) = name_cell(view, width);
-        let y = body.y + u16::try_from(tab.cursor() - tab.scroll()).unwrap_or(0);
-        let cell = Rect::new(
-            body.x + u16::try_from(offset).unwrap_or(0),
-            y,
-            u16::try_from(w).unwrap_or(0),
-            1,
-        );
+        let w = usize::from(cell.width);
         let mut line = input_line(input, w, t, true, false);
         // The first span is the space in front of a dialog input.
         line.spans.remove(0);
         let line = Line::from(line.spans);
         frame.render_widget(Paragraph::new(line), cell);
     }
+}
+
+/// The screen cells of the inline rename in the list `body` of a tab.
+/// `None` when the cursor row is not visible.
+pub fn inline_rename_cell(body: Rect, tab: &crate::panel::Tab, view: &PanelView) -> Option<Rect> {
+    let rows = usize::from(body.height);
+    let row = tab.cursor().checked_sub(tab.scroll())?;
+    if row >= rows {
+        return None;
+    }
+    let (offset, w) = name_cell(view, usize::from(body.width));
+    Some(Rect::new(
+        body.x + u16::try_from(offset).ok()?,
+        body.y + u16::try_from(row).ok()?,
+        u16::try_from(w).ok()?,
+        1,
+    ))
 }
 
 /// The start and the width of the cells that the inline rename uses in a

@@ -307,6 +307,18 @@ pub enum EditAction {
     SelectEnd,
     /// Select all text.
     SelectAll,
+    /// Move the cursor to the start of the word on the left.
+    WordLeft,
+    /// Move the cursor to the end of the word on the right.
+    WordRight,
+    /// Extend the selection to the start of the word on the left.
+    SelectWordLeft,
+    /// Extend the selection to the end of the word on the right.
+    SelectWordRight,
+    /// Remove the text to the start of the word on the left.
+    DeleteWordLeft,
+    /// Remove the text to the end of the word on the right.
+    DeleteWordRight,
     /// Copy the selected text to the clipboard.
     Copy,
     /// Copy the selected text to the clipboard and remove it.
@@ -324,6 +336,12 @@ impl EditAction {
             Self::SelectHome => "Extend the text selection to the start.",
             Self::SelectEnd => "Extend the text selection to the end.",
             Self::SelectAll => "Select all the text.",
+            Self::WordLeft => "Move the text cursor one word to the left.",
+            Self::WordRight => "Move the text cursor one word to the right.",
+            Self::SelectWordLeft => "Extend the text selection one word to the left.",
+            Self::SelectWordRight => "Extend the text selection one word to the right.",
+            Self::DeleteWordLeft => "Remove the word before the text cursor.",
+            Self::DeleteWordRight => "Remove the word after the text cursor.",
             Self::Copy => "Copy the selected text. Without a selection, copy all the text.",
             Self::Cut => "Cut the selected text. Without a selection, cut all the text.",
             Self::Paste => "Paste the text of the clipboard.",
@@ -503,8 +521,58 @@ impl TextInput {
             EditAction::SelectHome => self.set_cursor(0, true),
             EditAction::SelectEnd => self.set_cursor(len, true),
             EditAction::SelectAll => self.select_all(),
+            EditAction::WordLeft => {
+                let pos = self.word_left();
+                self.set_cursor(pos, false);
+            }
+            EditAction::WordRight => {
+                let pos = self.word_right();
+                self.set_cursor(pos, false);
+            }
+            EditAction::SelectWordLeft => self.set_cursor(self.word_left(), true),
+            EditAction::SelectWordRight => self.set_cursor(self.word_right(), true),
+            EditAction::DeleteWordLeft => {
+                if !self.delete_selection() {
+                    self.set_cursor(self.word_left(), true);
+                    self.delete_selection();
+                }
+            }
+            EditAction::DeleteWordRight => {
+                if !self.delete_selection() {
+                    self.set_cursor(self.word_right(), true);
+                    self.delete_selection();
+                }
+            }
             EditAction::Copy | EditAction::Cut | EditAction::Paste => {}
         }
+    }
+
+    /// The start of the word on the left of the cursor. A word is a
+    /// sequence of letters and digits. Other characters, for example a
+    /// dot, a dash or a space, separate words.
+    fn word_left(&self) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut i = self.cursor.min(chars.len());
+        while i > 0 && !chars[i - 1].is_alphanumeric() {
+            i -= 1;
+        }
+        while i > 0 && chars[i - 1].is_alphanumeric() {
+            i -= 1;
+        }
+        i
+    }
+
+    /// The end of the word on the right of the cursor.
+    fn word_right(&self) -> usize {
+        let chars: Vec<char> = self.text.chars().collect();
+        let mut i = self.cursor.min(chars.len());
+        while i < chars.len() && !chars[i].is_alphanumeric() {
+            i += 1;
+        }
+        while i < chars.len() && chars[i].is_alphanumeric() {
+            i += 1;
+        }
+        i
     }
 
     /// Select the name without the extension: put the cursor before the last dot.
@@ -1046,6 +1114,33 @@ impl DialogAction {
             Self::Push(_) => "Push a button of the dialog.",
             Self::Edit(e) => e.description(),
         }
+    }
+}
+
+#[cfg(test)]
+mod word_tests {
+    use super::*;
+
+    #[test]
+    fn word_moves_and_deletes() {
+        let mut i = TextInput::new("my-file name.txt");
+        i.select(EditAction::WordLeft);
+        assert_eq!(i.cursor(), 13);
+        i.select(EditAction::WordLeft);
+        assert_eq!(i.cursor(), 8);
+        i.select(EditAction::SelectWordLeft);
+        assert_eq!(i.selected_text(), Some("file "));
+        i.select(EditAction::WordRight);
+        assert_eq!(i.cursor(), 7);
+        i.select(EditAction::WordRight);
+        assert_eq!(i.cursor(), 12);
+        i.select(EditAction::DeleteWordLeft);
+        assert_eq!(i.text(), "my-file .txt");
+        i.home_end(false);
+        i.select(EditAction::DeleteWordRight);
+        assert_eq!(i.text(), "-file .txt");
+        i.select(EditAction::SelectWordRight);
+        assert_eq!(i.selected_text(), Some("-file"));
     }
 }
 

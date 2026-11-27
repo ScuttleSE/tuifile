@@ -326,6 +326,9 @@ impl MultiRename {
                 if let Some(i) = self.input_mut(self.focus) {
                     i.select(e);
                 }
+                if matches!(e, EditAction::DeleteWordLeft | EditAction::DeleteWordRight) {
+                    self.recompute();
+                }
             }
             RenameAction::Confirm | RenameAction::Close => {}
         }

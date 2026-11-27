@@ -2103,7 +2103,20 @@ of the cursor row becomes a text input. The text is the full name. The
 cursor of the text is before the extension.
 
 The keys of a text input apply. Enter renames the entry. Esc stops the
-rename. A click outside the name cell stops the rename. The rules of
+rename. A click outside the name cell stops the rename. A click in the
+name cell moves the text cursor. A double click selects a word. A drag
+selects text.
+
+All text inputs have these keys for words:
+
+| Key | Action |
+|---|---|
+| Ctrl+Left / Ctrl+Right | Move the text cursor one word. |
+| Ctrl+Shift+Left / Ctrl+Shift+Right | Extend the selection one word. |
+| Ctrl+Backspace / Ctrl+Delete | Remove the word before or after the text cursor. |
+
+A word is a sequence of letters and digits. Other characters, for
+example a dot or a dash, separate words. The rules of
 the rename dialog apply: the same checks, the same errors and the same
 job. On a remote VFS, the inline rename uses the remote rename.
 
