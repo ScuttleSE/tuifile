@@ -6946,6 +6946,11 @@ mod tests {
         );
         assert!(!app.git_wanted());
         reloaded(&mut app, "[panel]\nstyle = \"lsd\"\n");
+        assert!(!app.git_wanted());
+        reloaded(
+            &mut app,
+            "[panel]\nstyle = \"lsd\"\ncolumns = [\"git\", \"name\"]\n",
+        );
         assert!(app.git_wanted());
         reloaded(&mut app, "[panel]\ncolumns = [\"git\", \"name\"]\n");
         assert!(!app.git_wanted());
@@ -6979,7 +6984,10 @@ mod tests {
         }
         std::fs::write(d.join("a.txt"), "a").expect("write");
         let (mut app, mut rx) = App::new(d.to_path_buf());
-        reloaded(&mut app, "[panel]\nstyle = \"lsd\"\n");
+        reloaded(
+            &mut app,
+            "[panel]\nstyle = \"lsd\"\ncolumns = [\"git\", \"name\"]\n",
+        );
         app.start();
         settle(&mut app, &mut rx).await;
         for _ in 0..100 {

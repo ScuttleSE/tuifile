@@ -146,12 +146,14 @@ pub enum DateFormat {
 }
 
 /// The section `[panel]` of the config.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PanelConfig {
     /// The panel style.
     pub style: PanelStyle,
-    /// The columns of the lsd style, in order. It has `Name` one time.
+    /// The extra columns of the lsd style, in order. An empty list
+    /// keeps the classic columns. A list that is not empty has `Name`
+    /// one time.
     pub columns: Vec<Column>,
     /// The format of the permissions.
     pub permissions: PermissionsFormat,
@@ -165,16 +167,11 @@ pub struct PanelConfig {
     pub file_colors: Option<bool>,
 }
 
-impl Default for PanelConfig {
-    fn default() -> Self {
-        Self {
-            style: PanelStyle::default(),
-            columns: Column::ALL.to_vec(),
-            permissions: PermissionsFormat::default(),
-            size: SizeFormat::default(),
-            date: DateFormat::default(),
-            file_colors: None,
-        }
+impl PanelConfig {
+    /// True when the panels show the columns of the key `columns`.
+    /// Else the panels show the classic columns.
+    pub fn has_columns(&self) -> bool {
+        self.style == PanelStyle::Lsd && !self.columns.is_empty()
     }
 }
 
@@ -487,6 +484,9 @@ impl Config {
     }
 
     fn validate_panel(&self) -> Result<(), String> {
+        if self.panel.columns.is_empty() {
+            return self.validate_groups();
+        }
         let names = self
             .panel
             .columns
@@ -498,6 +498,10 @@ impl Config {
                 "[panel] columns: the list must contain \"name\" one time, not {names} times"
             ));
         }
+        self.validate_groups()
+    }
+
+    fn validate_groups(&self) -> Result<(), String> {
         for g in &self.file_groups {
             let bad = |e: String| format!("[[file_group]] \"{}\": {e}", g.name);
             if g.name.trim().is_empty() {
@@ -768,7 +772,8 @@ pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "
 
 # The panel style: "classic" or "lsd". The other keys apply to "lsd".
 # [panel]
-# style = "lsd"
+# style = "lsd"          # the lsd colors in the classic columns
+# Optional: the columns of "lsd -l". Without this key, the columns do not change.
 # columns = ["permissions", "user", "group", "size", "date", "git", "name"]
 # permissions = "text"   # or "octal"
 # size = "short"         # or "bytes"
@@ -822,7 +827,8 @@ mod tests {
     fn panel_defaults_and_values() {
         let c = Config::parse("").unwrap();
         assert_eq!(c.panel, PanelConfig::default());
-        assert_eq!(c.panel.columns, Column::ALL.to_vec());
+        assert!(c.panel.columns.is_empty());
+        assert!(!c.panel.has_columns());
         assert_eq!(c.panel_style(), PanelStyle::Classic);
         assert!(!c.file_colors());
         let c = Config::parse(
@@ -846,7 +852,7 @@ mod tests {
         let bad = |t: &str| Config::parse(t).unwrap_err();
         assert!(bad("[panel]\ncolumns = [\"size\"]").contains("name"));
         assert!(bad("[panel]\ncolumns = [\"name\", \"name\"]").contains("name"));
-        assert!(bad("[panel]\ncolumns = []").contains("name"));
+        assert!(Config::parse("[panel]\ncolumns = []").is_ok());
         assert!(bad("[panel]\ncolumns = [\"name\", \"owner\"]").contains("owner"));
         assert!(bad("[panel]\nstyle = \"fancy\"").contains("fancy"));
         assert!(bad("[panel]\ndate = \"never\"").contains("never"));

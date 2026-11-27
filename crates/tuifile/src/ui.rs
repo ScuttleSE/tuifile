@@ -1183,7 +1183,7 @@ pub fn function_key_at(col: u16, width: u16) -> Option<u8> {
 /// The space between two columns gives `None`. In the lsd style, only the
 /// columns `size`, `date` and `name` have a sort key.
 pub fn column_at(col: u16, width: u16, cfg: &PanelConfig) -> Option<SortKey> {
-    if cfg.style == PanelStyle::Lsd {
+    if cfg.has_columns() {
         return lsd::column_at(cfg, usize::from(col), usize::from(width));
     }
     let cols = Columns::new(usize::from(width));
@@ -2548,7 +2548,7 @@ impl Columns {
 }
 
 fn header_line(width: usize, order: SortOrder, t: &Theme, view: &PanelView) -> Line<'static> {
-    if view.config.style == PanelStyle::Lsd {
+    if view.config.has_columns() {
         return lsd_header_line(width, order, t, view.config);
     }
     let cols = Columns::new(width);
@@ -2593,7 +2593,7 @@ fn row_line(
     marquee: Option<Duration>,
     git: Option<GitStatus>,
 ) -> Line<'static> {
-    if view.config.style == PanelStyle::Lsd {
+    if view.config.has_columns() {
         let state = RowState {
             cursor,
             marked,
@@ -2643,14 +2643,6 @@ fn row_line(
         text.push(' ');
         text.push_str(&fit(&ext, EXT_WIDTH));
     }
-    if show_size {
-        text.push(' ');
-        text.push_str(&fit_right(&size, SIZE_WIDTH));
-    }
-    if show_date {
-        text.push(' ');
-        text.push_str(&fit(&date, DATE_WIDTH));
-    }
     let mut line_style = style;
     if marked {
         line_style = line_style.fg(t.marked).add_modifier(Modifier::BOLD);
@@ -2658,7 +2650,20 @@ fn row_line(
     if let Some(c) = cursor {
         line_style = line_style.patch(c);
     }
-    let mut spans = Vec::with_capacity(2);
+    // The lsd style colors the size and the date. A mark keeps one color.
+    let lsd_colors = match row {
+        Row::Entry(e) if view.config.style == PanelStyle::Lsd && !marked => {
+            let (_, size_color) = lsd_size(e, view.config, dir_size);
+            let age = DateAge::of(e.mtime(), std::time::SystemTime::now()).color();
+            Some((
+                line_style.fg(t.column_color(size_color)),
+                line_style.fg(t.column_color(age)),
+            ))
+        }
+        _ => None,
+    };
+    let (size_style, date_style) = lsd_colors.unwrap_or((line_style, line_style));
+    let mut spans = Vec::with_capacity(4);
     if let Some(i) = icon.filter(|_| name_width < cols.name) {
         spans.push(Span::styled(
             format!("{} ", i.glyph),
@@ -2666,6 +2671,14 @@ fn row_line(
         ));
     }
     spans.push(Span::styled(text, line_style));
+    if show_size {
+        spans.push(Span::styled(" ", line_style));
+        spans.push(Span::styled(fit_right(&size, SIZE_WIDTH), size_style));
+    }
+    if show_date {
+        spans.push(Span::styled(" ", line_style));
+        spans.push(Span::styled(fit(&date, DATE_WIDTH), date_style));
+    }
     let mut line = Line::from(spans);
     if let Some(c) = cursor {
         line = line.style(c);
@@ -2949,7 +2962,7 @@ const MARQUEE_GAP: &str = "   ";
 /// True when the name of `e` is too long for the name column of a list
 /// with `width` cells.
 pub fn name_overflows(e: &Entry, width: usize, icons: bool, cfg: &PanelConfig) -> bool {
-    if cfg.style == PanelStyle::Lsd {
+    if cfg.has_columns() {
         let w = lsd::name_width(cfg, width);
         let w = if icons && w > ICON_WIDTH {
             w - ICON_WIDTH

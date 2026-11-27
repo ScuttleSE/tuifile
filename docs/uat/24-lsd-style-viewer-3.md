@@ -3,7 +3,7 @@
 | Subject | Value |
 |---|---|
 | Milestone | 19. lsd style, file colors and viewer, part 3 |
-| Commit | `1dac4a3` |
+| Commit | `461fd05` and the changes |
 | Result | Open |
 
 The result is one of these values: Open, Approved, Changes necessary.
@@ -29,7 +29,8 @@ Do each test. Write OK or a note in the column "Result".
 
 | No. | Do this | Expected result | Result |
 |---|---|---|---|
-| 1 | Look at the panel in `/tmp/tuifile-git`. | The columns are permissions, user, group, size, date, Git status and name. The header shows the names of the columns. The parent row `..` shows only the name. | |
+| 1 | Look at the panel in `/tmp/tuifile-git`. | The columns are Name, Ext, Size and Date, as in the classic style. The sizes have the size colors. The dates of the new files have the color of "less than one hour". The names have the colors of their file groups. | |
+| 1a | Add `columns = ["permissions", "user", "group", "size", "date", "git", "name"]` to `[panel]`. Save. Use this list in tests 2 to 7. | The columns are permissions, user, group, size, date, Git status and name. The parent row `..` shows only the name. | |
 | 2 | Look at the permissions. | `r` has the OK color, `w` the Warn color, `x` the Crit color and `-` a dim color. | |
 | 3 | Look at the Git column, approximately one second after the read. | `changed.txt` shows `-M`. `new.md` shows `-N`. `kept.txt` shows `--`. | |
 | 4 | Look at `broken`. | The row shows `broken -> /nonexistent`. The name and the target are red (Crit). | |
@@ -75,4 +76,6 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+| No. | Change | State |
+|---|---|---|
+| C1 | The lsd style keeps the classic columns. It changes only the colors and the icons. The key `columns` adds the columns of `lsd -l`. | Done |

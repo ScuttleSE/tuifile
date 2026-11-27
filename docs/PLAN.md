@@ -915,19 +915,25 @@ icons.
 
 The section `[panel]` of the config selects the panel style. The
 classic style has the columns Name, Ext, Size and Date. The lsd style
-shows the columns of `lsd -l`. lsd is a version of `ls` with colors
-and icons. It has the Apache 2.0 license.
+uses the colors of lsd. lsd is a version of `ls` with colors and icons.
+It has the Apache 2.0 license.
+
+The lsd style keeps the columns of the classic style. It changes only
+the colors. The size uses the size colors, the date uses the date
+colors and the name uses the file colors. See "Columns of the lsd
+style". The key `columns` adds the columns of `lsd -l`. Without this
+key, the columns do not change.
 
 | Key | Value | Default |
 |---|---|---|
 | `style` | `"classic"` or `"lsd"`. | `"classic"` |
-| `columns` | The columns of the lsd style, in order. The names are `permissions`, `user`, `group`, `size`, `date`, `git` and `name`. | All seven, in this order. |
+| `columns` | The columns of `lsd -l` in the lsd style, in order. The names are `permissions`, `user`, `group`, `size`, `date`, `git` and `name`. | No list. The classic columns. |
 | `permissions` | `"text"`, for example `rwxr-xr-x`, or `"octal"`, for example `0755`. | `"text"` |
 | `size` | `"short"`, for example `4.2K`, or `"bytes"`, for example `4,301`. | `"short"` |
 | `date` | `"absolute"`, for example `2026-11-27 14:05`, or `"relative"`, for example `2 hours ago`. | `"absolute"` |
 | `file_colors` | `true` or `false`. See "File colors". | `true` for lsd, `false` for classic. |
 
-The list of `columns` must contain `name` one time. An unknown column
+A list of `columns` that is not empty must contain `name` one time. An unknown column
 name is a config error. The key `columns` and the keys `permissions`,
 `size` and `date` apply only to the lsd style. A reload of the config
 changes the style immediately.
@@ -972,7 +978,8 @@ knows shows as a number.
 
 ### Git status
 
-The program finds the Git repository of the directory of a local tab.
+The column `git` shows only when the key `columns` contains it. The
+program finds the Git repository of the directory of a local tab.
 A job reads the status in a background task with the crate `gix`. The
 panel shows the column `git` when the job is complete. The job runs
 again after each read of the directory. A directory outside a

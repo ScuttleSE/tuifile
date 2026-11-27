@@ -128,6 +128,7 @@ mod tests {
     fn wide_list_keeps_all_columns() {
         let c = PanelConfig {
             style: PanelStyle::Lsd,
+            columns: Column::ALL.to_vec(),
             ..PanelConfig::default()
         };
         let slots = layout(&c, 100);
