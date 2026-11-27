@@ -7259,7 +7259,12 @@ mod tests {
     async fn the_git_job_shows_the_status_of_a_repository() {
         let dir = tempfile::tempdir().expect("tempdir");
         let d = dir.path();
+        // The Git hook sets GIT_DIR. Without this, the test changes the
+        // repository of the project.
         let init = std::process::Command::new("git")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .arg("init")
             .arg("-q")
             .arg(d)

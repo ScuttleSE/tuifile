@@ -273,7 +273,12 @@ mod tests {
     use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) -> bool {
+        // The Git hook sets GIT_DIR. Without this, the test changes the
+        // repository of the project.
         Command::new("git")
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
             .args(["-c", "user.name=t", "-c", "user.email=t@t"])
             .args([
                 "-c",
