@@ -33,7 +33,7 @@ pub use mask::{KEEP_NAME, MaskError, NameMask, valid_target_name};
 pub use multi_rename::{RENAME_SUFFIX, run_multi_rename};
 pub use pack::{PackFormat, run_pack};
 pub use plan::{Item, ItemKind, Plan, ScanOptions, check_targets, scan, scan_with, target_name};
-pub use remove::run_delete;
+pub use remove::{run_delete, run_secure_delete};
 pub use run::{
     ConflictChoice, CopyOptions, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space,
     run_transfer, run_transfer_by_copy,
@@ -116,6 +116,12 @@ pub enum OpError {
     ChecksumMismatch(PathBuf),
     /// The source file changed during the job.
     SourceChanged(PathBuf),
+    /// A secure delete cannot write over a file with more than one hard
+    /// link. The other names keep the data.
+    HardLinks(PathBuf),
+    /// A secure delete cannot write over a file on a copy-on-write file
+    /// system. `fs` is the name of the file system.
+    CopyOnWrite { path: PathBuf, fs: &'static str },
 }
 
 impl OpError {
@@ -198,6 +204,18 @@ impl fmt::Display for OpError {
             OpError::SourceChanged(p) => {
                 write!(f, "The file {} changed during the job", p.display())
             }
+            OpError::HardLinks(p) => write!(
+                f,
+                "The file {} has more than one hard link. Secure delete cannot remove its data. \
+                 Use Delete",
+                p.display()
+            ),
+            OpError::CopyOnWrite { path, fs } => write!(
+                f,
+                "The file {} is on {fs}, a copy-on-write file system. An overwrite does not \
+                 reach the old data. Use Delete",
+                path.display()
+            ),
         }
     }
 }

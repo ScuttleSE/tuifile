@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 
 use tuifile_core::ops::{
     ConflictChoice, Control, CopyOptions, ErrorChoice, Handler, Keep, Mode, NameMask, OpError,
-    Options, Progress, TEMP_PREFIX, run_delete, run_transfer, run_transfer_by_copy,
+    Options, Progress, TEMP_PREFIX, run_delete, run_secure_delete, run_transfer,
+    run_transfer_by_copy,
 };
 
 type OnProgress = Box<dyn FnMut(&Progress)>;
@@ -962,4 +963,189 @@ fn move_never_follows_links() {
     assert!(!r.stopped, "{:?}", h.errors);
     assert!(fs::symlink_metadata(t.join("link")).unwrap().is_symlink());
     assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
+}
+
+/// True when `dir` is on a copy-on-write file system. A secure delete
+/// gives an error there, thus the tests do nothing.
+#[allow(clippy::unnecessary_cast)]
+fn on_cow(dir: &Path) -> bool {
+    let t = rustix::fs::statfs(dir).unwrap().f_type as u64 & 0xffff_ffff;
+    [0x9123_683e, 0x2fc1_2fc1, 0xca45_1a4e, 0xf2f5_2010, 0x3434].contains(&t)
+}
+
+/// Open `path` for read. The open file keeps the inode after the unlink.
+fn hold(path: &Path) -> fs::File {
+    fs::File::open(path).unwrap()
+}
+
+fn contents(f: &mut fs::File) -> Vec<u8> {
+    use std::io::{Read, Seek};
+    f.rewind().unwrap();
+    let mut v = Vec::new();
+    f.read_to_end(&mut v).unwrap();
+    v
+}
+
+#[test]
+fn secure_delete_writes_zeros_before_unlink() {
+    let d = tempfile::tempdir().unwrap();
+    if on_cow(d.path()) {
+        return;
+    }
+    let f = d.path().join("secret");
+    fs::write(&f, vec![0xaau8; 3_000_000]).unwrap();
+    let mut held = hold(&f);
+    let mut h = Script::default();
+    let r = run_secure_delete(std::slice::from_ref(&f), 3, &Control::new(), &mut h);
+    assert!(!r.stopped);
+    assert_eq!(r.done, 1);
+    assert!(!f.exists());
+    let v = contents(&mut held);
+    assert_eq!(v.len(), 3_000_000);
+    assert!(v.iter().all(|&b| b == 0));
+    assert_eq!(h.last.bytes_total, 9_000_000);
+    assert_eq!(h.last.bytes_done, 9_000_000);
+}
+
+#[test]
+fn secure_delete_writes_random_data_before_the_last_pass() {
+    let d = tempfile::tempdir().unwrap();
+    if on_cow(d.path()) {
+        return;
+    }
+    let f = d.path().join("secret");
+    fs::write(&f, vec![0u8; 2_500_000]).unwrap();
+    let held = std::rc::Rc::new(std::cell::RefCell::new(hold(&f)));
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let (held2, seen2) = (held.clone(), seen.clone());
+    let mut h = Script {
+        // At the end of pass 1 of 2, the file has random data.
+        on_progress: Some(Box::new(move |p: &Progress| {
+            if p.bytes_done == 2_500_000 && seen2.borrow().is_none() {
+                *seen2.borrow_mut() = Some(contents(&mut held2.borrow_mut()));
+            }
+        })),
+        ..Default::default()
+    };
+    let r = run_secure_delete(std::slice::from_ref(&f), 2, &Control::new(), &mut h);
+    assert!(!r.stopped);
+    let first = seen.borrow_mut().take().unwrap();
+    let zeros = first.iter().filter(|&&b| b == 0).count();
+    assert!(zeros < first.len() / 100, "pass 1 is not random");
+    assert!(contents(&mut held.borrow_mut()).iter().all(|&b| b == 0));
+}
+
+#[test]
+fn secure_delete_does_not_follow_links() {
+    let d = tempfile::tempdir().unwrap();
+    if on_cow(d.path()) {
+        return;
+    }
+    let keep = d.path().join("keep");
+    fs::write(&keep, b"precious").unwrap();
+    let s = d.path().join("tree");
+    fs::create_dir(&s).unwrap();
+    fs::create_dir(d.path().join("keepdir")).unwrap();
+    fs::write(d.path().join("keepdir/x"), b"x").unwrap();
+    symlink(&keep, s.join("link")).unwrap();
+    symlink(d.path().join("keepdir"), s.join("dirlink")).unwrap();
+    let top = d.path().join("toplink");
+    symlink(&keep, &top).unwrap();
+    let mut h = Script::default();
+    let r = run_secure_delete(&[s.clone(), top.clone()], 1, &Control::new(), &mut h);
+    assert!(!r.stopped);
+    assert!(!s.exists());
+    assert!(fs::symlink_metadata(&top).is_err());
+    assert_eq!(fs::read(&keep).unwrap(), b"precious");
+    assert_eq!(fs::read(d.path().join("keepdir/x")).unwrap(), b"x");
+}
+
+#[test]
+fn secure_delete_recurses_into_directories() {
+    let d = tempfile::tempdir().unwrap();
+    if on_cow(d.path()) {
+        return;
+    }
+    let s = tree(d.path());
+    fs::remove_file(s.join("sub/link")).unwrap();
+    let mut held = [
+        hold(&s.join("a.txt")),
+        hold(&s.join("sub/b.bin")),
+        hold(&s.join("sub/deep/c")),
+    ];
+    let mut h = Script::default();
+    let r = run_secure_delete(std::slice::from_ref(&s), 1, &Control::new(), &mut h);
+    assert!(!r.stopped);
+    assert!(!s.exists());
+    for f in &mut held {
+        let v = contents(f);
+        assert!(!v.is_empty());
+        assert!(v.iter().all(|&b| b == 0));
+    }
+    assert_eq!(h.last.files_done, h.last.files_total);
+    assert_eq!(h.last.bytes_done, 5 + 100_000 + 1);
+}
+
+#[test]
+fn secure_delete_stop_keeps_the_file() {
+    let d = tempfile::tempdir().unwrap();
+    if on_cow(d.path()) {
+        return;
+    }
+    let f = d.path().join("big");
+    let g = d.path().join("next");
+    fs::write(&f, vec![7u8; 4_000_000]).unwrap();
+    fs::write(&g, b"next").unwrap();
+    let ctl = Control::new();
+    let stop = ctl.clone();
+    let mut h = Script {
+        on_progress: Some(Box::new(move |p: &Progress| {
+            if p.bytes_done > 0 {
+                stop.stop();
+            }
+        })),
+        ..Default::default()
+    };
+    let r = run_secure_delete(&[f.clone(), g.clone()], 1, &ctl, &mut h);
+    assert!(r.stopped);
+    assert!(f.exists());
+    assert_eq!(fs::read(&g).unwrap(), b"next");
+    assert!(h.last.bytes_done < 4_000_000);
+}
+
+#[test]
+fn secure_delete_refuses_hard_links() {
+    let d = tempfile::tempdir().unwrap();
+    if on_cow(d.path()) {
+        return;
+    }
+    let f = d.path().join("f");
+    let other = d.path().join("other");
+    fs::write(&f, b"shared").unwrap();
+    fs::hard_link(&f, &other).unwrap();
+    let mut h = Script {
+        on_error: vec![ErrorChoice::Skip],
+        ..Default::default()
+    };
+    let r = run_secure_delete(std::slice::from_ref(&f), 1, &Control::new(), &mut h);
+    assert!(!r.stopped);
+    assert_eq!(r.skipped, 1);
+    assert!(h.errors[0].contains("hard link"), "{:?}", h.errors);
+    assert_eq!(fs::read(&f).unwrap(), b"shared");
+    assert_eq!(fs::read(&other).unwrap(), b"shared");
+}
+
+#[test]
+fn secure_delete_pass_count_sets_the_bytes() {
+    let d = tempfile::tempdir().unwrap();
+    if on_cow(d.path()) {
+        return;
+    }
+    let f = d.path().join("f");
+    fs::write(&f, vec![1u8; 1000]).unwrap();
+    let mut h = Script::default();
+    let r = run_secure_delete(std::slice::from_ref(&f), 7, &Control::new(), &mut h);
+    assert_eq!(r.done, 1);
+    assert_eq!(h.last.bytes_total, 7000);
+    assert_eq!(h.last.bytes_done, 7000);
 }

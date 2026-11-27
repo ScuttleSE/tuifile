@@ -23,6 +23,9 @@ struct Deleter<'a> {
     skip_all: bool,
     progress: Progress,
     report: Report,
+    /// The number of overwrite passes before each unlink of a regular
+    /// file. 0 is a normal delete.
+    passes: u32,
 }
 
 struct Stop;
@@ -54,17 +57,31 @@ fn is_dir_at<Fd: AsFd>(parent: Fd, name: &OsStr) -> Result<bool, Errno> {
     Ok(FileType::from_raw_mode(st.st_mode) == FileType::Directory)
 }
 
-/// Count the entries for the progress data. Errors count as 1.
-fn count<Fd: AsFd>(parent: Fd, name: &OsStr, ctl: &Control) -> usize {
-    if ctl.is_stopped() || !is_dir_at(&parent, name).unwrap_or(false) {
-        return 1;
+/// Count the entries and the bytes of the regular files for the
+/// progress data. Errors count as 1 entry and 0 bytes.
+fn count<Fd: AsFd>(parent: Fd, name: &OsStr, ctl: &Control) -> (usize, u64) {
+    if ctl.is_stopped() {
+        return (1, 0);
+    }
+    let Ok(st) = rfs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) else {
+        return (1, 0);
+    };
+    match FileType::from_raw_mode(st.st_mode) {
+        FileType::Directory => {}
+        FileType::RegularFile => return (1, u64::try_from(st.st_size).unwrap_or(0)),
+        _ => return (1, 0),
     }
     let Ok(dir) = open_dir(&parent, name) else {
-        return 1;
+        return (1, 0);
     };
-    1 + list(&dir)
-        .map(|names| names.iter().map(|n| count(&dir, n, ctl)).sum())
-        .unwrap_or(0)
+    list(&dir)
+        .map(|names| {
+            names
+                .iter()
+                .map(|n| count(&dir, n, ctl))
+                .fold((1, 0), |a, b| (a.0 + b.0, a.1 + b.1))
+        })
+        .unwrap_or((1, 0))
 }
 
 impl Deleter<'_> {
@@ -146,6 +163,10 @@ impl Deleter<'_> {
                 }
             }
         }
+        if !is_dir && self.passes > 0 && !self.wipe(parent, name, path)? {
+            self.progress.files_done += 1;
+            return Ok(false);
+        }
         let flags = if is_dir {
             AtFlags::REMOVEDIR
         } else {
@@ -159,6 +180,141 @@ impl Deleter<'_> {
             self.report.done += 1;
         }
         Ok(ok)
+    }
+}
+
+/// The size of the buffer of an overwrite pass.
+const WIPE_CHUNK: usize = 1 << 20;
+
+const WIPE_FLAGS: OFlags = OFlags::WRONLY
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::NONBLOCK)
+    .union(OFlags::NOCTTY)
+    .union(OFlags::CLOEXEC);
+
+/// The name of a copy-on-write or log-structured file system with the
+/// magic number `magic` from `statfs`. An overwrite on such a file
+/// system writes new blocks and keeps the old blocks.
+fn copy_on_write_fs(magic: u64) -> Option<&'static str> {
+    match magic & 0xffff_ffff {
+        0x9123_683e => Some("btrfs"),
+        0x2fc1_2fc1 => Some("zfs"),
+        0xca45_1a4e => Some("bcachefs"),
+        0xf2f5_2010 => Some("f2fs"),
+        0x3434 => Some("nilfs2"),
+        _ => None,
+    }
+}
+
+/// Fill `key` with random bytes from the kernel.
+fn random_key(key: &mut [u8; 32]) -> Result<(), Errno> {
+    let mut done = 0;
+    while done < key.len() {
+        done += rustix::rand::getrandom(&mut key[done..], rustix::rand::GetRandomFlags::empty())?;
+    }
+    Ok(())
+}
+
+impl Deleter<'_> {
+    /// Write over the contents of the regular file `name` before the
+    /// unlink. Return true when the unlink can start.
+    fn wipe(&mut self, parent: &OwnedFd, name: &OsStr, path: &Path) -> Result<bool, Stop> {
+        loop {
+            if self.ctl.is_stopped() {
+                return Err(Stop);
+            }
+            let before = self.progress.bytes_done;
+            let e = match self.wipe_once(parent, name, path) {
+                Ok(true) => return Ok(true),
+                Ok(false) => return Err(Stop),
+                Err(e) => e,
+            };
+            self.progress.bytes_done = before;
+            let choice = if self.skip_all {
+                ErrorChoice::Skip
+            } else {
+                self.h.error(&e)
+            };
+            match choice {
+                ErrorChoice::Retry => {}
+                ErrorChoice::Skip => {
+                    self.report.skipped += 1;
+                    return Ok(false);
+                }
+                ErrorChoice::SkipAll => {
+                    self.skip_all = true;
+                    self.report.skipped += 1;
+                    return Ok(false);
+                }
+                ErrorChoice::Stop => return Err(Stop),
+            }
+        }
+    }
+
+    /// Do all passes on one file. Return false when the user stopped.
+    fn wipe_once(&mut self, parent: &OwnedFd, name: &OsStr, path: &Path) -> Result<bool, OpError> {
+        let st = rfs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(OpError::io("read", path))?;
+        if FileType::from_raw_mode(st.st_mode) != FileType::RegularFile {
+            // A link, a device or a pipe has no contents to write over.
+            return Ok(true);
+        }
+        let fd = rfs::openat(parent, name, WIPE_FLAGS, FileMode::empty())
+            .map_err(OpError::io("open", path))?;
+        let fst = rfs::fstat(&fd).map_err(OpError::io("read", path))?;
+        if FileType::from_raw_mode(fst.st_mode) != FileType::RegularFile
+            || (fst.st_dev, fst.st_ino) != (st.st_dev, st.st_ino)
+        {
+            return Err(OpError::SourceChanged(path.to_path_buf()));
+        }
+        if fst.st_nlink > 1 {
+            return Err(OpError::HardLinks(path.to_path_buf()));
+        }
+        let sfs = rfs::fstatfs(&fd).map_err(OpError::io("read", path))?;
+        #[allow(clippy::unnecessary_cast)] // The type of f_type changes with the target.
+        if let Some(fs) = copy_on_write_fs(sfs.f_type as u64) {
+            return Err(OpError::CopyOnWrite {
+                path: path.to_path_buf(),
+                fs,
+            });
+        }
+        let size = u64::try_from(fst.st_size).unwrap_or(0);
+        let mut buf = vec![0u8; WIPE_CHUNK];
+        for pass in 1..=self.passes {
+            let mut random = if pass < self.passes {
+                let mut key = [0u8; 32];
+                random_key(&mut key).map_err(OpError::io("read random data for", path))?;
+                Some(blake3::Hasher::new_keyed(&key).finalize_xof())
+            } else {
+                buf.fill(0);
+                None
+            };
+            let mut off = 0u64;
+            while off < size {
+                if self.ctl.is_stopped() {
+                    return Ok(false);
+                }
+                let n = usize::try_from(size - off).map_or(WIPE_CHUNK, |r| r.min(WIPE_CHUNK));
+                let chunk = &mut buf[..n];
+                if let Some(x) = &mut random {
+                    x.fill(chunk);
+                }
+                let mut done = 0;
+                while done < n {
+                    let w = rustix::io::pwrite(&fd, &chunk[done..], off + done as u64)
+                        .map_err(OpError::io("write", path))?;
+                    if w == 0 {
+                        return Err(OpError::io("write", path)(Errno::NOSPC));
+                    }
+                    done += w;
+                }
+                off += n as u64;
+                self.progress.bytes_done += n as u64;
+                self.h.progress(&self.progress);
+            }
+            rfs::fsync(&fd).map_err(OpError::io("write", path))?;
+        }
+        Ok(true)
     }
 }
 
@@ -204,12 +360,36 @@ pub(super) fn remove_rel(
 ///
 /// A directory stays when the job cannot delete an entry in it.
 pub fn run_delete(paths: &[PathBuf], ctl: &Control, handler: &mut dyn Handler) -> Report {
+    delete_all(paths, 0, ctl, handler)
+}
+
+/// Delete `paths` permanently with a secure delete. The job writes
+/// over the contents of each regular file `passes` times before it
+/// removes the file. The last pass writes zeros. The other passes write
+/// random data. The job calls `fsync` after each pass.
+///
+/// The job does not follow symbolic links. It removes a link, but it
+/// does not write to the target of the link. It removes other special
+/// files without a write. A file with more than one hard link or a file
+/// on a copy-on-write file system gives an error. A value of 0 for
+/// `passes` is a normal delete.
+pub fn run_secure_delete(
+    paths: &[PathBuf],
+    passes: u32,
+    ctl: &Control,
+    handler: &mut dyn Handler,
+) -> Report {
+    delete_all(paths, passes, ctl, handler)
+}
+
+fn delete_all(paths: &[PathBuf], passes: u32, ctl: &Control, handler: &mut dyn Handler) -> Report {
     let mut d = Deleter {
         ctl,
         h: handler,
         skip_all: false,
         progress: Progress::default(),
         report: Report::default(),
+        passes,
     };
     let split = |p: &PathBuf| -> Option<(PathBuf, OsString)> {
         let name = p.file_name()?.to_os_string();
@@ -219,14 +399,14 @@ pub fn run_delete(paths: &[PathBuf], ctl: &Control, handler: &mut dyn Handler) -
         };
         Some((parent, name))
     };
-    d.progress.files_total = paths
-        .iter()
-        .filter_map(split)
-        .map(|(parent, name)| match open_dir(CWD, parent.as_os_str()) {
+    for (parent, name) in paths.iter().filter_map(split) {
+        let (files, bytes) = match open_dir(CWD, parent.as_os_str()) {
             Ok(fd) => count(&fd, &name, ctl),
-            Err(_) => 1,
-        })
-        .sum();
+            Err(_) => (1, 0),
+        };
+        d.progress.files_total += files;
+        d.progress.bytes_total += bytes.saturating_mul(u64::from(passes));
+    }
     let mut parents = std::collections::BTreeSet::new();
     for p in paths {
         let Some((parent, name)) = split(p) else {
@@ -253,4 +433,18 @@ pub fn run_delete(paths: &[PathBuf], ctl: &Control, handler: &mut dyn Handler) -
     }
     d.h.progress(&d.progress);
     d.report
+}
+
+#[cfg(test)]
+mod tests {
+    use super::copy_on_write_fs;
+
+    #[test]
+    fn copy_on_write_magic_numbers() {
+        assert_eq!(copy_on_write_fs(0x9123_683e), Some("btrfs"));
+        assert_eq!(copy_on_write_fs(0x2fc1_2fc1), Some("zfs"));
+        assert_eq!(copy_on_write_fs(0xffff_ffff_9123_683e), Some("btrfs"));
+        assert_eq!(copy_on_write_fs(0xef53), None);
+        assert_eq!(copy_on_write_fs(0x0102_1994), None);
+    }
 }
