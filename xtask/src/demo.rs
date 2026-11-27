@@ -275,6 +275,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     let audit = crate::demo_audit::make(root)?;
     let jobs = crate::demo16::make(root, (big_mib / 4).max(1))?;
     let sync = crate::demo17::make(root)?;
+    let search2 = crate::demo18::make(root)?;
 
     println!("Demo directory: {}", root.display());
     println!("Archives: {archives}");
@@ -288,6 +289,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
         .chain(audit)
         .chain(jobs)
         .chain(sync)
+        .chain(search2)
     {
         println!("{line}");
     }
@@ -443,6 +445,8 @@ mod tests {
         assert!(root.join("rename/IMG_0001.JPG").is_file());
         assert!(root.join("sync-left/left-only.txt").is_file());
         assert!(root.join("sync-right/clash").is_dir());
+        assert!(root.join("search2/inside.tar.gz").is_file());
+        assert!(root.join("search2/a/b/c/deep.txt").is_file());
         assert!(root.join("find/.hidden/secret.txt").is_file());
         assert!(fs::metadata(root.join("find/big/large.log")).unwrap().len() > 1 << 20);
         assert!(
