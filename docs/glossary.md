@@ -27,6 +27,8 @@ use". The tool `doclint` finds these words.
 | **job queue** | The part of the program that runs the jobs and sends progress data to the TUI. | |
 | **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
 | **temporary file** | A file with the name `.tuifile-<random>.part`. A job writes the data to it first. Then the job renames it to the final name. | |
+| **stash** | A virtual list of entries from different directories and VFS types. The user does commands on all the entries together. | |
+| **backlog** | The list of features for future milestones in `docs/BACKLOG.md`. | |
 | **pattern** | A text with wildcards, for example `*.txt`, that selects names. A `;` separates patterns. | "mask" |
 | **Nerd Font** | A font with many icon glyphs in the Unicode Private Use Area. tuifile uses it for the icons. | |
 | **icon** | A glyph of a Nerd Font in front of the name of an entry. It shows the type of the entry. | |
