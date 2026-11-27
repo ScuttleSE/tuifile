@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
+use tuifile_core::config::PanelConfig;
 
 use crate::{
     action::Action,
@@ -152,7 +153,13 @@ pub struct EntryDrag {
 /// Find the action of a mouse input on the panels.
 ///
 /// `double` is true when the input is the second click of a double click.
-pub fn action(areas: &Areas, tabs: [&Tab; 2], input: MouseInput, double: bool) -> Option<Action> {
+pub fn action(
+    areas: &Areas,
+    tabs: [&Tab; 2],
+    panel_config: &PanelConfig,
+    input: MouseInput,
+    double: bool,
+) -> Option<Action> {
     let pos = input.position();
     let click = matches!(input.kind, MouseKind::Left);
     if areas.keys.contains(pos) {
@@ -163,10 +170,12 @@ pub fn action(areas: &Areas, tabs: [&Tab; 2], input: MouseInput, double: bool) -
         && click
     {
         let h = areas.headers[panel];
-        return Some(match ui::column_at(input.col - h.x, h.width) {
-            Some(key) => Action::SortColumn { panel, key },
-            None => Action::ActivatePanel(panel),
-        });
+        return Some(
+            match ui::column_at(input.col - h.x, h.width, panel_config) {
+                Some(key) => Action::SortColumn { panel, key },
+                None => Action::ActivatePanel(panel),
+            },
+        );
     }
     let panel = areas.panels.iter().position(|r| r.contains(pos))?;
     let list = areas.lists[panel];
@@ -238,17 +247,47 @@ mod tests {
         let (left, right) = (tab(5), tab(50));
         let tabs = [&left, &right];
         // Line 3 is the first row of the list: the row "..".
-        let a = action(&areas, tabs, at(MouseKind::Left, 3, 3), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::Left, 3, 3),
+            false,
+        );
         assert_eq!(a, Some(Action::ClickRow { panel: 0, row: 0 }));
-        let a = action(&areas, tabs, at(MouseKind::Left, 60, 5), true);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::Left, 60, 5),
+            true,
+        );
         assert_eq!(a, Some(Action::OpenRow { panel: 1, row: 2 }));
-        let a = action(&areas, tabs, at(MouseKind::Right, 60, 6), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::Right, 60, 6),
+            false,
+        );
         assert_eq!(a, Some(Action::MarkRow { panel: 1, row: 3 }));
         // Below the last row of the left panel: only activate the panel.
-        let a = action(&areas, tabs, at(MouseKind::Left, 3, 20), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::Left, 3, 20),
+            false,
+        );
         assert_eq!(a, Some(Action::ActivatePanel(0)));
         // The header sorts. The space between two columns only activates the panel.
-        let a = action(&areas, tabs, at(MouseKind::Left, 3, 2), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::Left, 3, 2),
+            false,
+        );
         assert_eq!(
             a,
             Some(Action::SortColumn {
@@ -256,7 +295,13 @@ mod tests {
                 key: tuifile_core::SortKey::Name
             })
         );
-        let a = action(&areas, tabs, at(MouseKind::Left, 98, 2), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::Left, 98, 2),
+            false,
+        );
         assert_eq!(
             a,
             Some(Action::SortColumn {
@@ -265,15 +310,39 @@ mod tests {
             })
         );
         // The bar has 10 keys of 10 columns. Column 45 is F5.
-        let a = action(&areas, tabs, at(MouseKind::Left, 45, 29), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::Left, 45, 29),
+            false,
+        );
         assert_eq!(a, Some(Action::FunctionKey(5)));
-        let a = action(&areas, tabs, at(MouseKind::WheelUp, 45, 29), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::WheelUp, 45, 29),
+            false,
+        );
         assert_eq!(a, None);
-        let a = action(&areas, tabs, at(MouseKind::WheelDown, 70, 10), false);
+        let a = action(
+            &areas,
+            tabs,
+            &PanelConfig::default(),
+            at(MouseKind::WheelDown, 70, 10),
+            false,
+        );
         assert_eq!(a, Some(Action::Scroll { panel: 1, delta: 3 }));
         // The status bar is not a panel.
         assert_eq!(
-            action(&areas, tabs, at(MouseKind::Left, 3, 28), false),
+            action(
+                &areas,
+                tabs,
+                &PanelConfig::default(),
+                at(MouseKind::Left, 3, 28),
+                false
+            ),
             None
         );
     }

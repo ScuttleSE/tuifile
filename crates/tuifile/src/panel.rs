@@ -3,11 +3,13 @@
 use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
+    path::{Path, PathBuf},
     sync::Arc,
     time::Instant,
 };
 
 use tokio::task::AbortHandle;
+use tuifile_core::git::{DirStatusMap, GitStatus};
 use tuifile_core::{
     Entry, Location, SortCache, SortKey, SortOrder, find::FuzzyFilter, sort_indices,
 };
@@ -204,6 +206,7 @@ pub struct Tab {
     marked_stats: Stats,
     restore_marks: Option<HashSet<OsString>>,
     dir_sizes: HashMap<OsString, Option<u64>>,
+    git: Option<(PathBuf, DirStatusMap)>,
     history: Vec<Location>,
     history_pos: usize,
 }
@@ -246,9 +249,34 @@ impl Tab {
             marked_stats: Stats::default(),
             restore_marks: None,
             dir_sizes: HashMap::new(),
+            git: None,
             history: vec![location_clone],
             history_pos: 0,
         }
+    }
+
+    /// The Git status of the entry `name`. `None` when the status is not
+    /// known: no result yet, no repository, or a result for another
+    /// directory.
+    pub fn git_status(&self, name: &OsStr) -> Option<GitStatus> {
+        let (dir, map) = self.git.as_ref()?;
+        (*dir == self.location.path).then(|| map.get(name))
+    }
+
+    /// Store the Git status of the directory `dir`. `None` means that
+    /// `dir` is not in a repository. Return false and drop the result
+    /// when the tab is not local or shows another directory now.
+    pub fn set_git(&mut self, dir: &Path, status: Option<DirStatusMap>) -> bool {
+        if !self.location.is_local() || self.location.path != dir {
+            return false;
+        }
+        self.git = status.map(|m| (dir.to_path_buf(), m));
+        true
+    }
+
+    /// Forget the Git status.
+    pub fn clear_git(&mut self) {
+        self.git = None;
     }
 
     /// The calculated size of the directory `name`. `Some(None)` tells

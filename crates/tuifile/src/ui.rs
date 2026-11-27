@@ -1,6 +1,6 @@
 //! Drawing. These functions only read the state.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use crate::menu::{
     AssocMenu, ConnectMenu, DIR_MENU_WIDTH, DirMenu, DirMenuKind, MenuLayout, OpenMenu, ThemeMenu,
@@ -13,10 +13,16 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
-use tuifile_core::config::{Connection, PanelConfig};
+use tuifile_core::columns::{self, DateAge, SizeClass};
+use tuifile_core::config::{
+    Column, Connection, DateFormat, PanelConfig, PanelStyle, PermissionsFormat, SizeFormat,
+};
 use tuifile_core::display::safe_name;
 use tuifile_core::filegroup::{FileGroups, GroupColor, NameClass, name_class};
+use tuifile_core::git::GitStatus;
 use tuifile_core::icon;
+use tuifile_core::owner;
+use tuifile_core::theme::ColumnColor;
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -26,6 +32,7 @@ use crate::{
     dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
     help::{Help, HelpRow},
     joblist::JobList,
+    lsd,
     menubar::MENUS,
     multi_rename::{self as mr, MultiRename},
     ops::{JobInfo, JobState},
@@ -1173,8 +1180,12 @@ pub fn function_key_at(col: u16, width: u16) -> Option<u8> {
 
 /// The sort key of the column at column `col` of a header of `width` columns.
 ///
-/// The space between two columns gives `None`.
-pub fn column_at(col: u16, width: u16) -> Option<SortKey> {
+/// The space between two columns gives `None`. In the lsd style, only the
+/// columns `size`, `date` and `name` have a sort key.
+pub fn column_at(col: u16, width: u16, cfg: &PanelConfig) -> Option<SortKey> {
+    if cfg.style == PanelStyle::Lsd {
+        return lsd::column_at(cfg, usize::from(col), usize::from(width));
+    }
     let cols = Columns::new(usize::from(width));
     let col = usize::from(col);
     let mut start = 0;
@@ -2384,7 +2395,7 @@ fn draw_panel(
     let [header, body] =
         Layout::vertical([Constraint::Length(HEADER_LINES), Constraint::Min(0)]).areas(inner);
     frame.render_widget(
-        Paragraph::new(header_line(usize::from(inner.width), tab.order(), t)),
+        Paragraph::new(header_line(usize::from(inner.width), tab.order(), t, view)),
         header,
     );
     if let Some(err) = tab.error() {
@@ -2420,6 +2431,10 @@ fn draw_panel(
                     Row::Parent => None,
                 },
                 hover.filter(|h| h.0 == i).map(|h| h.1),
+                match row {
+                    Row::Entry(e) => tab.git_status(e.name()),
+                    Row::Parent => None,
+                },
             ))
         })
         .collect();
@@ -2532,7 +2547,10 @@ impl Columns {
     }
 }
 
-fn header_line(width: usize, order: SortOrder, t: &Theme) -> Line<'static> {
+fn header_line(width: usize, order: SortOrder, t: &Theme, view: &PanelView) -> Line<'static> {
+    if view.config.style == PanelStyle::Lsd {
+        return lsd_header_line(width, order, t, view.config);
+    }
     let cols = Columns::new(width);
     let muted = Style::default().fg(t.muted);
     let accent = Style::default().fg(t.accent);
@@ -2573,7 +2591,18 @@ fn row_line(
     view: &PanelView,
     dir_size: Option<Option<u64>>,
     marquee: Option<Duration>,
+    git: Option<GitStatus>,
 ) -> Line<'static> {
+    if view.config.style == PanelStyle::Lsd {
+        let state = RowState {
+            cursor,
+            marked,
+            dir_size,
+            marquee,
+            git,
+        };
+        return lsd_row_line(row, width, t, view, &state);
+    }
     let icons = view.icons;
     let cols = Columns::new(width);
     let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
@@ -2644,6 +2673,272 @@ fn row_line(
     line
 }
 
+/// The parts of a row that change often.
+struct RowState {
+    cursor: Option<Style>,
+    marked: bool,
+    dir_size: Option<Option<u64>>,
+    marquee: Option<Duration>,
+    git: Option<GitStatus>,
+}
+
+fn lsd_label(column: Column) -> &'static str {
+    match column {
+        Column::Permissions => "Perm",
+        Column::User => "User",
+        Column::Group => "Group",
+        Column::Size => "Size",
+        Column::Date => "Date",
+        Column::Git => "Git",
+        Column::Name => "Name",
+    }
+}
+
+fn lsd_header_line(width: usize, order: SortOrder, t: &Theme, cfg: &PanelConfig) -> Line<'static> {
+    let muted = Style::default().fg(t.muted);
+    let accent = Style::default().fg(t.accent);
+    let arrow = if order.descending { "↓" } else { "↑" };
+    let mut spans = Vec::new();
+    for (i, s) in lsd::layout(cfg, width).into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::styled(" ", muted));
+        }
+        let key = match s.column {
+            Column::Size => Some(SortKey::Size),
+            Column::Date => Some(SortKey::Time),
+            Column::Name => Some(SortKey::Name),
+            _ => None,
+        };
+        let label = lsd_label(s.column);
+        let mark = if key == Some(order.key) { arrow } else { "" };
+        let pad = s.width.saturating_sub(label.width() + mark.width());
+        let right = s.column == Column::Size;
+        if right {
+            spans.push(Span::styled(" ".repeat(pad), muted));
+        }
+        spans.push(Span::styled(truncate(label, s.width), muted));
+        spans.push(Span::styled(mark.to_string(), accent));
+        if !right {
+            spans.push(Span::styled(" ".repeat(pad), muted));
+        }
+    }
+    Line::from(spans)
+}
+
+/// The name of an entry and the target of a link, for example `lib -> /usr/lib`.
+fn lsd_name_text(e: &Entry) -> String {
+    let mut text = safe_name(&e.name().to_string_lossy()).into_owned();
+    if let Some(target) = e.link_target() {
+        text.push_str(" -> ");
+        text.push_str(&safe_name(&target.to_string_lossy()));
+    }
+    text
+}
+
+fn absolute_date(time: SystemTime) -> String {
+    let time: DateTime<Local> = time.into();
+    time.format("%Y-%m-%d %H:%M").to_string()
+}
+
+fn lsd_size(e: &Entry, cfg: &PanelConfig, dir_size: Option<Option<u64>>) -> (String, ColumnColor) {
+    let is_dir = e.kind() == EntryKind::Dir;
+    let bytes = match dir_size {
+        Some(Some(n)) => n,
+        Some(None) => return ("…".into(), ColumnColor::SizeNone),
+        None => e.size(),
+    };
+    let show_dir = is_dir && dir_size.is_none();
+    let text = if show_dir {
+        "-".to_string()
+    } else if cfg.size == SizeFormat::Bytes {
+        columns::size_bytes(bytes)
+    } else {
+        human_size(bytes)
+    };
+    (text, SizeClass::of(bytes, show_dir).color())
+}
+
+/// Cut the text pieces to `width` cells. Put `…` at the end of a cut
+/// text. Pad with spaces.
+fn fit_pieces(pieces: &[(String, Style)], width: usize) -> Vec<Span<'static>> {
+    let total: usize = pieces.iter().map(|p| p.0.width()).sum();
+    let mut out = Vec::new();
+    if total <= width {
+        out.extend(pieces.iter().map(|(s, st)| Span::styled(s.clone(), *st)));
+        out.push(Span::raw(" ".repeat(width - total)));
+        return out;
+    }
+    let budget = width.saturating_sub(1);
+    let mut used = 0;
+    let mut last = Style::default();
+    'pieces: for (text, style) in pieces {
+        let mut part = String::new();
+        for c in text.chars() {
+            let w = c.width().unwrap_or(0);
+            if used + w > budget {
+                if !part.is_empty() {
+                    out.push(Span::styled(part, *style));
+                }
+                last = *style;
+                break 'pieces;
+            }
+            part.push(c);
+            used += w;
+        }
+        last = *style;
+        out.push(Span::styled(part, *style));
+    }
+    if width > 0 {
+        out.push(Span::styled("…", last));
+        used += 1;
+    }
+    out.push(Span::raw(" ".repeat(width.saturating_sub(used))));
+    out
+}
+
+fn lsd_row_line(
+    row: Row<'_>,
+    width: usize,
+    t: &Theme,
+    view: &PanelView,
+    state: &RowState,
+) -> Line<'static> {
+    let cfg = view.config;
+    let now = SystemTime::now();
+    let cursor = state.cursor.unwrap_or_default();
+    let col = |c: ColumnColor| Style::default().fg(t.column_color(c)).patch(cursor);
+    let entry = match row {
+        Row::Entry(e) => Some(e),
+        Row::Parent => None,
+    };
+    let mut spans: Vec<Span<'static>> = Vec::new();
+    for (i, s) in lsd::layout(cfg, width).into_iter().enumerate() {
+        if i > 0 {
+            spans.push(Span::raw(" "));
+        }
+        let w = s.width;
+        let Some(e) = entry else {
+            if s.column == Column::Name {
+                let style = Style::default()
+                    .fg(t.dir)
+                    .add_modifier(Modifier::BOLD)
+                    .patch(cursor);
+                let icon = view.icons.then_some(icon::PARENT);
+                let tw = if icon.is_some() && w > ICON_WIDTH {
+                    w - ICON_WIDTH
+                } else {
+                    w
+                };
+                if let Some(i) = icon.filter(|_| tw < w) {
+                    spans.push(Span::styled(
+                        format!("{} ", i.glyph),
+                        icon_style(i, style, t),
+                    ));
+                }
+                spans.push(Span::styled(fit("..", tw), style));
+            } else {
+                spans.push(Span::raw(" ".repeat(w)));
+            }
+            continue;
+        };
+        match s.column {
+            Column::Permissions => match cfg.permissions {
+                PermissionsFormat::Text => {
+                    let text = columns::permissions_text(e.mode());
+                    for c in text.chars().take(w) {
+                        spans.push(Span::styled(
+                            c.to_string(),
+                            col(columns::permission_color(c)),
+                        ));
+                    }
+                }
+                PermissionsFormat::Octal => spans.push(Span::styled(
+                    fit(&columns::permissions_octal(e.mode()), w),
+                    col(ColumnColor::PermRead),
+                )),
+            },
+            Column::User => spans.push(Span::styled(
+                fit(&owner::user_label(e.uid()), w),
+                col(ColumnColor::User),
+            )),
+            Column::Group => spans.push(Span::styled(
+                fit(&owner::group_label(e.gid()), w),
+                col(ColumnColor::Group),
+            )),
+            Column::Size => {
+                let (text, color) = lsd_size(e, cfg, state.dir_size);
+                spans.push(Span::styled(fit_right(&text, w), col(color)));
+            }
+            Column::Date => {
+                let absolute = || absolute_date(e.mtime());
+                let text = match cfg.date {
+                    DateFormat::Absolute => absolute(),
+                    DateFormat::Relative => {
+                        columns::relative_date(e.mtime(), now).unwrap_or_else(absolute)
+                    }
+                };
+                let color = DateAge::of(e.mtime(), now).color();
+                spans.push(Span::styled(fit(&text, w), col(color)));
+            }
+            Column::Git => match state.git {
+                Some(g) => {
+                    let [a, b] = g.text();
+                    spans.push(Span::styled(a.to_string(), col(g.index.color())));
+                    spans.push(Span::styled(b.to_string(), col(g.worktree.color())));
+                }
+                None => spans.push(Span::raw("  ")),
+            },
+            Column::Name => {
+                let mut style = entry_style(e, t, view);
+                if state.marked {
+                    style = style.fg(t.marked).add_modifier(Modifier::BOLD);
+                }
+                let style = style.patch(cursor);
+                let icon = view.icons.then(|| icon::for_entry(e));
+                let tw = if icon.is_some() && w > ICON_WIDTH {
+                    w - ICON_WIDTH
+                } else {
+                    w
+                };
+                if let Some(i) = icon.filter(|_| tw < w) {
+                    spans.push(Span::styled(
+                        format!("{} ", i.glyph),
+                        icon_style(i, style, t),
+                    ));
+                }
+                let text = lsd_name_text(e);
+                match state.marquee {
+                    Some(elapsed) if text.width() > tw => {
+                        spans.push(Span::styled(scroll_text(&text, tw, elapsed), style));
+                    }
+                    _ => {
+                        let name = safe_name(&e.name().to_string_lossy()).into_owned();
+                        let mut pieces = vec![(name, style)];
+                        if let Some(target) = e.link_target() {
+                            let target_style = if e.is_broken_link() {
+                                col(ColumnColor::LinkBroken)
+                            } else {
+                                style
+                            };
+                            pieces.push((" -> ".to_string(), style));
+                            pieces.push((
+                                safe_name(&target.to_string_lossy()).into_owned(),
+                                target_style,
+                            ));
+                        }
+                        spans.extend(fit_pieces(&pieces, tw));
+                    }
+                }
+            }
+        }
+    }
+    let mut line = Line::from(spans);
+    if let Some(c) = state.cursor {
+        line = line.style(c);
+    }
+    line
+}
+
 /// The time between two steps of the scroll of a long name.
 pub const MARQUEE_STEP: Duration = Duration::from_millis(150);
 /// The time before a long name starts to scroll.
@@ -2653,7 +2948,16 @@ const MARQUEE_GAP: &str = "   ";
 
 /// True when the name of `e` is too long for the name column of a list
 /// with `width` cells.
-pub fn name_overflows(e: &Entry, width: usize, icons: bool) -> bool {
+pub fn name_overflows(e: &Entry, width: usize, icons: bool, cfg: &PanelConfig) -> bool {
+    if cfg.style == PanelStyle::Lsd {
+        let w = lsd::name_width(cfg, width);
+        let w = if icons && w > ICON_WIDTH {
+            w - ICON_WIDTH
+        } else {
+            w
+        };
+        return lsd_name_text(e).width() > w;
+    }
     let cols = Columns::new(width);
     let name_width = if icons && cols.name > ICON_WIDTH {
         cols.name - ICON_WIDTH
@@ -3207,10 +3511,101 @@ mod safe_tests {
             &view(&c, &g, false),
             None,
             None,
+            None,
         );
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("a·[31m"));
         assert!(!text.chars().any(tuifile_core::display::is_unsafe));
+    }
+
+    fn lsd_config(columns: &[Column]) -> PanelConfig {
+        PanelConfig {
+            style: PanelStyle::Lsd,
+            columns: columns.to_vec(),
+            ..PanelConfig::default()
+        }
+    }
+
+    fn text_of(line: &Line) -> String {
+        line.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    #[test]
+    fn lsd_row_shows_the_columns_and_the_link_target() {
+        let t = Theme::phosphor();
+        let e = Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new("lib")),
+            EntryKind::Symlink,
+            4300,
+            0,
+            0,
+            0o120777,
+        )
+        .with_link(
+            Some(Box::<std::ffi::OsStr>::from("/usr/lib".as_ref())),
+            true,
+        );
+        let c = lsd_config(&[Column::Permissions, Column::Size, Column::Git, Column::Name]);
+        let g = FileGroups::default();
+        let v = view(&c, &g, false);
+        let git = Some(GitStatus {
+            index: tuifile_core::git::GitState::Modified,
+            worktree: tuifile_core::git::GitState::Clean,
+        });
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, &v, None, None, git);
+        let text = text_of(&line);
+        assert_eq!(line.width(), 60);
+        assert!(text.starts_with("lrwxrwxrwx"));
+        assert!(text.contains("4.2K"));
+        assert!(text.contains("M-"));
+        assert!(text.contains("lib -> /usr/lib"));
+        let m = line.spans.iter().find(|s| s.content == "M").unwrap();
+        assert_eq!(m.style.fg, Some(t.column_color(ColumnColor::GitModified)));
+    }
+
+    #[test]
+    fn lsd_parent_row_shows_only_the_name() {
+        let t = Theme::phosphor();
+        let c = lsd_config(&[Column::Permissions, Column::Size, Column::Name]);
+        let g = FileGroups::default();
+        let line = row_line(
+            Row::Parent,
+            60,
+            &t,
+            None,
+            false,
+            &view(&c, &g, false),
+            None,
+            None,
+            None,
+        );
+        let text = text_of(&line);
+        assert_eq!(line.width(), 60);
+        assert_eq!(text.trim(), "..");
+    }
+
+    #[test]
+    fn lsd_name_overflow_uses_the_remaining_width() {
+        let c = lsd_config(&[Column::Permissions, Column::Name]);
+        let long = Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new("a_very_long_file_name.txt")),
+            EntryKind::File,
+            1,
+            0,
+            0,
+            0o644,
+        );
+        assert!(name_overflows(&long, 30, false, &c));
+        assert!(!name_overflows(&long, 60, false, &c));
+    }
+
+    #[test]
+    fn fit_pieces_cuts_with_an_ellipsis() {
+        let s = Style::default();
+        let spans = fit_pieces(&[("abcdef".into(), s), (" -> xyz".into(), s)], 8);
+        let text: String = spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "abcdef …");
+        assert_eq!(text.width(), 8);
     }
 
     #[test]
@@ -3226,9 +3621,9 @@ mod safe_tests {
         );
         let (c, g) = (PanelConfig::default(), FileGroups::default());
         let v = view(&c, &g, false);
-        let plain = row_line(Row::Entry(&e), 60, &t, None, false, &v, None, None);
+        let plain = row_line(Row::Entry(&e), 60, &t, None, false, &v, None, None, None);
         let v = view(&c, &g, true);
-        let line = row_line(Row::Entry(&e), 60, &t, None, false, &v, None, None);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, &v, None, None, None);
         assert_eq!(line.width(), plain.width());
         assert_eq!(line.spans[0].content, "\u{e7a8} ");
         assert_eq!(

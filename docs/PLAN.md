@@ -43,6 +43,7 @@ option `--terminal` shows them in a terminal. A second program,
 | `panel` | Panels, tabs, entries, the cursor, marks and sort orders. |
 | `ops` | The job queue. Copy, move, delete, extract and pack. |
 | `dialog` | The dialogs: confirm, input, conflict, progress and multi-rename. |
+| `lsd` | The layout of the columns of the lsd style and the sort key of a header click. |
 | `ui` | The drawing code. It reads the state. It does not change the state. |
 | `window` | Window mode: the Wayland window, the grid backend and the conversion of keys. |
 | `viewer` | The terminal viewer (F3). |

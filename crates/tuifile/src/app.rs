@@ -15,7 +15,7 @@ use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::compare::Method;
-use tuifile_core::config::{Config, Connection, PanelConfig, PanelStyle, Settings};
+use tuifile_core::config::{Column, Config, Connection, PanelConfig, PanelStyle, Settings};
 use tuifile_core::filegroup::FileGroups;
 use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
@@ -858,6 +858,20 @@ impl App {
         }
     }
 
+    /// Read the user and group names in a background task. The lsd
+    /// style needs them for the columns `user` and `group`.
+    fn refresh_owners(&self) {
+        let cfg = &self.panel_config;
+        let needed = cfg.style == PanelStyle::Lsd
+            && cfg
+                .columns
+                .iter()
+                .any(|c| matches!(c, Column::User | Column::Group));
+        if needed && tokio::runtime::Handle::try_current().is_ok() {
+            tokio::task::spawn_blocking(tuifile_core::owner::refresh);
+        }
+    }
+
     /// True when the names use the file groups and the icon groups.
     fn file_colors(&self) -> bool {
         self.panel_config
@@ -883,6 +897,7 @@ impl App {
                 settings.errors.push(e);
             }
         }
+        self.refresh_owners();
         self.f8_deletes = settings.config.trash == Some(false);
         tuifile_core::size::set_base(settings.config.size_base);
         self.jobs
@@ -984,6 +999,7 @@ impl App {
         self.icons = config.icons.unwrap_or(self.icon_font);
         self.panel_config = config.panel.clone();
         self.file_groups = file_groups;
+        self.refresh_owners();
         self.f8_deletes = config.trash == Some(false);
         tuifile_core::size::set_base(config.size_base);
         self.jobs.set_device_limit(config.jobs_per_device());
@@ -4759,9 +4775,12 @@ impl App {
         }
         let tab = self.panels[h.panel].tab();
         match tab.row(h.row) {
-            Some(crate::panel::Row::Entry(e)) => {
-                ui::name_overflows(e, usize::from(areas.lists[h.panel].width), self.icons)
-            }
+            Some(crate::panel::Row::Entry(e)) => ui::name_overflows(
+                e,
+                usize::from(areas.lists[h.panel].width),
+                self.icons,
+                &self.panel_config,
+            ),
             _ => false,
         }
     }
@@ -5043,7 +5062,7 @@ impl App {
             }
             _ => {}
         }
-        if let Some(action) = mouse::action(&areas, tabs, m, double) {
+        if let Some(action) = mouse::action(&areas, tabs, &self.panel_config, m, double) {
             self.handle_action(action);
         }
         if m.kind == MouseKind::Left {

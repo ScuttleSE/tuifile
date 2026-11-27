@@ -12,6 +12,7 @@ pub mod external;
 pub mod help;
 pub mod joblist;
 pub mod keymap;
+pub mod lsd;
 pub mod menu;
 pub mod menubar;
 pub mod mouse;
