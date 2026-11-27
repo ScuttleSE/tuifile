@@ -31,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use globset::GlobSet;
 
@@ -146,6 +147,18 @@ pub async fn walk(
     opts: &WalkOptions,
     ctl: &Control,
 ) -> Result<Tree, OpError> {
+    walk_counted(vfs, root, opts, ctl, &AtomicU64::new(0)).await
+}
+
+/// Read the tree like [`walk`]. The walk adds each entry that it keeps
+/// to `count`. Another task can read the number for a progress display.
+pub async fn walk_counted(
+    vfs: Arc<dyn Vfs>,
+    root: &Path,
+    opts: &WalkOptions,
+    ctl: &Control,
+    count: &AtomicU64,
+) -> Result<Tree, OpError> {
     let mut tree = Tree::default();
     let mut todo = vec![PathBuf::new()];
     while let Some(rel) = todo.pop() {
@@ -188,6 +201,7 @@ pub async fn walk(
                 todo.push(path.clone());
             }
             tree.entries.insert(path, entry);
+            count.fetch_add(1, Ordering::Relaxed);
         }
     }
     tree.errors.sort();
@@ -745,6 +759,26 @@ mod tests {
         };
         let flat = walk(vfs, r, &o, &ctl).await.unwrap();
         assert_eq!(keys(&flat), [".h.txt", "a.txt", "b.png", "sub"]);
+    }
+
+    #[tokio::test]
+    async fn walk_counted_counts_the_kept_entries() {
+        let t = tempfile::tempdir().unwrap();
+        touch(&t.path().join("a"));
+        touch(&t.path().join("sub/b"));
+        let vfs: Arc<dyn Vfs> = Arc::new(LocalVfs);
+        let count = AtomicU64::new(0);
+        let tree = walk_counted(
+            vfs,
+            t.path(),
+            &WalkOptions::default(),
+            &Control::new(),
+            &count,
+        )
+        .await
+        .unwrap();
+        assert_eq!(count.load(Ordering::Relaxed), tree.entries.len() as u64);
+        assert_eq!(tree.entries.len(), 3);
     }
 
     #[tokio::test]
