@@ -2,7 +2,7 @@
 
 use ratatui::style::Color;
 use tuifile_core::icon::IconGroup;
-use tuifile_core::theme::{Rgb, Theme as CoreTheme};
+use tuifile_core::theme::{ColumnColor, Rgb, Theme as CoreTheme};
 
 /// A set of colors.
 #[derive(Debug, Clone)]
@@ -40,6 +40,7 @@ pub struct Theme {
     /// The border of the inactive panel.
     pub panel_inactive: Color,
     icon_colors: [Color; IconGroup::ALL.len()],
+    column_colors: [Color; ColumnColor::ALL.len()],
 }
 
 impl Theme {
@@ -51,6 +52,11 @@ impl Theme {
     /// The color of an icon group.
     pub fn icon_color(&self, group: IconGroup) -> Color {
         self.icon_colors[group as usize]
+    }
+
+    /// The color of a column of the lsd style.
+    pub fn column_color(&self, color: ColumnColor) -> Color {
+        self.column_colors[color as usize]
     }
 }
 
@@ -78,6 +84,7 @@ impl From<&CoreTheme> for Theme {
             symlink: color(t.symlink),
             panel_inactive: color(t.panel_inactive),
             icon_colors: IconGroup::ALL.map(|g| color(t.icon_color(g))),
+            column_colors: ColumnColor::ALL.map(|c| color(t.column_color(c))),
         }
     }
 }
@@ -92,5 +99,11 @@ mod tests {
         assert_eq!(t.fg, Color::Rgb(0xc4, 0xf5, 0xd2));
         assert_eq!(t.cursor, Color::Rgb(0x1e, 0x5a, 0x37));
         assert_eq!(t.bg, None);
+        let core = CoreTheme::phosphor();
+        let c = core.column_color(ColumnColor::GitNew);
+        assert_eq!(
+            t.column_color(ColumnColor::GitNew),
+            Color::Rgb(c.0, c.1, c.2)
+        );
     }
 }

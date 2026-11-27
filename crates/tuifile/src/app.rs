@@ -15,7 +15,8 @@ use tokio::sync::mpsc;
 use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::compare::Method;
-use tuifile_core::config::{Config, Connection, Settings};
+use tuifile_core::config::{Config, Connection, PanelConfig, PanelStyle, Settings};
+use tuifile_core::filegroup::FileGroups;
 use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{
@@ -559,6 +560,10 @@ pub struct App {
     pub theme: Theme,
     /// Show an icon in front of each name.
     pub icons: bool,
+    /// The section `[panel]` of the config.
+    pub panel_config: PanelConfig,
+    /// The compiled `[[file_group]]` entries of the config.
+    pub file_groups: FileGroups,
     /// The action `trash` deletes the entries permanently.
     pub f8_deletes: bool,
     /// The window found a Nerd Font. The config can change the icons.
@@ -740,6 +745,8 @@ impl App {
             status_message: None,
             theme: Theme::phosphor(),
             icons: false,
+            panel_config: PanelConfig::default(),
+            file_groups: FileGroups::default(),
             f8_deletes: false,
             icon_font: false,
             theme_name: tuifile_core::theme::DEFAULT_THEME.to_string(),
@@ -841,6 +848,23 @@ impl App {
         }
     }
 
+    /// The settings that the drawing of the panels uses.
+    pub fn panel_view(&self) -> ui::PanelView<'_> {
+        ui::PanelView {
+            config: &self.panel_config,
+            groups: &self.file_groups,
+            file_colors: self.file_colors(),
+            icons: self.icons,
+        }
+    }
+
+    /// True when the names use the file groups and the icon groups.
+    fn file_colors(&self) -> bool {
+        self.panel_config
+            .file_colors
+            .unwrap_or(self.panel_config.style == PanelStyle::Lsd)
+    }
+
     /// Use the settings of the config. Show the errors of the config
     /// files in a dialog. `saved_theme` is the theme of the state file.
     pub fn configure(&mut self, mut settings: Settings, saved_theme: Option<&str>) {
@@ -851,6 +875,14 @@ impl App {
         self.open_pairs = settings.config.open.clone();
         self.connections = settings.config.connections.clone();
         self.icons = settings.config.icons.unwrap_or(self.icon_font);
+        self.panel_config = settings.config.panel.clone();
+        match FileGroups::new(&settings.config.file_groups) {
+            Ok(g) => self.file_groups = g,
+            Err(e) => {
+                self.file_groups = FileGroups::default();
+                settings.errors.push(e);
+            }
+        }
         self.f8_deletes = settings.config.trash == Some(false);
         tuifile_core::size::set_base(settings.config.size_base);
         self.jobs
@@ -913,6 +945,13 @@ impl App {
         errors.extend(keymap.apply(&config.keys));
         let (file_icons, icon_errors) = icon::user_icons(&config.file_icons);
         errors.extend(icon_errors);
+        let file_groups = match FileGroups::new(&config.file_groups) {
+            Ok(g) => g,
+            Err(e) => {
+                errors.push(e);
+                FileGroups::default()
+            }
+        };
         let theme = match &config.theme {
             Some(name) if config.theme != self.applied_config.theme => {
                 match self.themes.iter().find(|t| t.name == *name) {
@@ -943,6 +982,8 @@ impl App {
             self.connect_menu = None;
         }
         self.icons = config.icons.unwrap_or(self.icon_font);
+        self.panel_config = config.panel.clone();
+        self.file_groups = file_groups;
         self.f8_deletes = config.trash == Some(false);
         tuifile_core::size::set_base(config.size_base);
         self.jobs.set_device_limit(config.jobs_per_device());
@@ -6732,6 +6773,47 @@ mod tests {
 
     fn reloaded(app: &mut App, text: &str) {
         app.reload_config(Config::parse(text).map(Some));
+    }
+
+    #[test]
+    fn reload_sets_the_panel_style_and_file_groups() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        app.configure(Settings::default(), None);
+        assert_eq!(app.panel_config.style, PanelStyle::Classic);
+        assert!(!app.panel_view().file_colors);
+        reloaded(
+            &mut app,
+            "[panel]\nstyle = \"lsd\"\ncolumns = [\"size\", \"name\"]\n[[file_group]]\nname = \"n\"\npattern = \"*.md\"\n",
+        );
+        assert!(app.dialogs.is_empty());
+        assert_eq!(app.panel_config.style, PanelStyle::Lsd);
+        assert!(app.panel_view().file_colors);
+        let md = tuifile_core::Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new("a.md")),
+            tuifile_core::EntryKind::File,
+            0,
+            0,
+            0,
+            0o644,
+        );
+        let class = tuifile_core::filegroup::name_class(&md, &app.file_groups, true);
+        assert!(matches!(class, tuifile_core::filegroup::NameClass::User(_)));
+    }
+
+    #[test]
+    fn a_bad_file_group_is_a_config_error() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        app.configure(Settings::default(), None);
+        let mut config = Config::default();
+        config.file_groups.push(tuifile_core::config::FileGroup {
+            name: "x".into(),
+            pattern: "[".into(),
+            color: None,
+        });
+        app.reload_config(Ok(Some(config)));
+        assert_eq!(app.dialogs.len(), 1);
+        assert!(app.file_groups.find(std::ffi::OsStr::new("a")).is_none());
+        assert_eq!(app.panel_config.style, PanelStyle::Classic);
     }
 
     #[test]

@@ -9,12 +9,13 @@ use chrono::{DateTime, Local};
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Rect},
-    style::{Modifier, Style},
+    style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
 };
-use tuifile_core::config::Connection;
+use tuifile_core::config::{Connection, PanelConfig};
 use tuifile_core::display::safe_name;
+use tuifile_core::filegroup::{FileGroups, GroupColor, NameClass, name_class};
 use tuifile_core::icon;
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::{Entry, EntryKind, SortKey, SortOrder};
@@ -172,9 +173,10 @@ fn draw_screen(frame: &mut Frame, app: &App) {
     let Some(areas) = Areas::new(area) else {
         return;
     };
+    let view = app.panel_view();
     for (id, rect) in areas.panels.into_iter().enumerate() {
         if app.preview.on && id != app.active {
-            draw_preview(frame, rect, &app.preview, app.icons, t);
+            draw_preview(frame, rect, &app.preview, &view, t);
         } else {
             let hover = app
                 .hover
@@ -185,7 +187,7 @@ fn draw_screen(frame: &mut Frame, app: &App) {
                 rect,
                 &app.panels[id],
                 id == app.active,
-                app.icons,
+                &view,
                 hover,
                 t,
             );
@@ -2330,7 +2332,7 @@ fn draw_panel(
     rect: Rect,
     panel: &Panel,
     active: bool,
-    icons: bool,
+    view: &PanelView,
     hover: Option<(usize, Duration)>,
     t: &Theme,
 ) {
@@ -2412,7 +2414,7 @@ fn draw_panel(
                 t,
                 cursor_style,
                 tab.is_marked(i),
-                icons,
+                view,
                 match row {
                     Row::Entry(e) => tab.dir_size(e.name()),
                     Row::Parent => None,
@@ -2429,7 +2431,8 @@ fn draw_panel(
 const PREVIEW_HEADER: u16 = 4;
 
 /// Draw the preview panel. It has the border of an inactive panel.
-fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, icons: bool, t: &Theme) {
+fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, view: &PanelView, t: &Theme) {
+    let icons = view.icons;
     let block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(t.panel_inactive))
@@ -2461,7 +2464,7 @@ fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, icons: bool, t: &The
     let lines = vec![
         Line::from(Span::styled(
             truncate(&e.name().to_string_lossy(), width),
-            entry_style(e, t),
+            entry_style(e, t, view),
         )),
         field("Size", size),
         field("Time", date_text(e)),
@@ -2487,7 +2490,7 @@ fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, icons: bool, t: &The
             .skip(p.top)
             .take(usize::from(body.height))
             .map(|e| {
-                let style = entry_style(e, t);
+                let style = entry_style(e, t, view);
                 let name = |w| Span::styled(truncate(&e.name().to_string_lossy(), w), style);
                 if icons && width > ICON_WIDTH {
                     let i = icon::for_entry(e);
@@ -2567,10 +2570,11 @@ fn row_line(
     t: &Theme,
     cursor: Option<Style>,
     marked: bool,
-    icons: bool,
+    view: &PanelView,
     dir_size: Option<Option<u64>>,
     marquee: Option<Duration>,
 ) -> Line<'static> {
+    let icons = view.icons;
     let cols = Columns::new(width);
     let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
     let icon = icons.then(|| match row {
@@ -2599,7 +2603,7 @@ fn row_line(
                 Some(None) => "…".to_string(),
                 None => size_text(e),
             };
-            (name, ext, size, date_text(e), entry_style(e, t))
+            (name, ext, size, date_text(e), entry_style(e, t, view))
         }
     };
     let mut text = match marquee {
@@ -2706,27 +2710,36 @@ fn split_name(e: &Entry, full: String) -> (String, String) {
     }
 }
 
-fn entry_style(e: &Entry, t: &Theme) -> Style {
-    let is_dir = e.kind() == EntryKind::Dir;
-    let color = if e.is_broken_link() {
-        t.crit
-    } else if e.is_hidden() {
-        t.muted
-    } else if is_dir {
-        t.dir
-    } else if e.kind() == EntryKind::Symlink {
-        t.symlink
-    } else if e.kind() == EntryKind::File && e.mode() & 0o111 != 0 {
-        t.exec
-    } else {
-        t.fg
+/// The style of the name of `e`. A directory is bold.
+fn entry_style(e: &Entry, t: &Theme, view: &PanelView) -> Style {
+    let color = match name_class(e, view.groups, view.file_colors) {
+        NameClass::Crit => t.crit,
+        NameClass::Muted => t.muted,
+        NameClass::Dir => t.dir,
+        NameClass::Symlink => t.symlink,
+        NameClass::User(GroupColor::Rgb(c)) => Color::Rgb(c.0, c.1, c.2),
+        NameClass::User(GroupColor::Icon(g)) | NameClass::Group(g) => t.icon_color(g),
+        NameClass::User(GroupColor::Fg) | NameClass::Fg => t.fg,
+        NameClass::Exec => t.exec,
     };
     let style = Style::default().fg(color);
-    if is_dir {
+    if e.kind() == EntryKind::Dir {
         style.add_modifier(Modifier::BOLD)
     } else {
         style
     }
+}
+
+/// The settings of the config that the drawing of the panels uses.
+pub struct PanelView<'a> {
+    /// The section `[panel]` of the config.
+    pub config: &'a PanelConfig,
+    /// The compiled file groups.
+    pub groups: &'a FileGroups,
+    /// Use the file groups and the icon groups for the colors of the names.
+    pub file_colors: bool,
+    /// Show an icon in front of each name.
+    pub icons: bool,
 }
 
 fn size_text(e: &Entry) -> String {
@@ -3164,6 +3177,15 @@ mod safe_tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
 
+    fn view<'a>(c: &'a PanelConfig, g: &'a FileGroups, icons: bool) -> PanelView<'a> {
+        PanelView {
+            config: c,
+            groups: g,
+            file_colors: false,
+            icons,
+        }
+    }
+
     #[test]
     fn row_line_has_no_control_character() {
         let t = Theme::phosphor();
@@ -3175,7 +3197,17 @@ mod safe_tests {
             0,
             0o644,
         );
-        let line = row_line(Row::Entry(&e), 60, &t, None, false, false, None, None);
+        let (c, g) = (PanelConfig::default(), FileGroups::default());
+        let line = row_line(
+            Row::Entry(&e),
+            60,
+            &t,
+            None,
+            false,
+            &view(&c, &g, false),
+            None,
+            None,
+        );
         let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
         assert!(text.contains("a·[31m"));
         assert!(!text.chars().any(tuifile_core::display::is_unsafe));
@@ -3192,8 +3224,11 @@ mod safe_tests {
             0,
             0o644,
         );
-        let plain = row_line(Row::Entry(&e), 60, &t, None, false, false, None, None);
-        let line = row_line(Row::Entry(&e), 60, &t, None, false, true, None, None);
+        let (c, g) = (PanelConfig::default(), FileGroups::default());
+        let v = view(&c, &g, false);
+        let plain = row_line(Row::Entry(&e), 60, &t, None, false, &v, None, None);
+        let v = view(&c, &g, true);
+        let line = row_line(Row::Entry(&e), 60, &t, None, false, &v, None, None);
         assert_eq!(line.width(), plain.width());
         assert_eq!(line.spans[0].content, "\u{e7a8} ");
         assert_eq!(
