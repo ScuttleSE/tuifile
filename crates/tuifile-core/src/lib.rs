@@ -5,12 +5,15 @@
 
 pub mod archive;
 pub mod clipfiles;
+pub mod columns;
 pub mod compare;
 pub mod config;
 pub mod dir_size;
 pub mod display;
 pub mod entry;
+pub mod filegroup;
 pub mod find;
+pub mod git;
 pub mod icon;
 pub mod ipc;
 pub mod location;

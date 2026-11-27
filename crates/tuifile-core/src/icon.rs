@@ -359,6 +359,21 @@ pub fn for_entry(e: &Entry) -> Icon {
     }
 }
 
+/// Give the icon group of the name or of the extension of `e`.
+///
+/// Only files have a group, and only when their icon has one. A
+/// directory, a link and a special file return `None`. The section
+/// `[file_icons]` of the config applies.
+pub fn group_of(e: &Entry) -> Option<IconGroup> {
+    if !matches!(e.kind(), EntryKind::File | EntryKind::Unknown) || e.is_broken_link() {
+        return None;
+    }
+    match for_entry(e).color {
+        IconColor::Group(g) => Some(g),
+        IconColor::Name => None,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

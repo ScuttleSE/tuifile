@@ -49,6 +49,12 @@ pub struct Config {
     /// More icons: an extension and an icon kind, for example
     /// `"m4b" = "audio"`, or an extension with a built-in icon.
     pub file_icons: BTreeMap<String, String>,
+    /// The panel style and the file colors.
+    pub panel: PanelConfig,
+    /// The file groups with a color, in the order of the file. The
+    /// first group that matches a name wins.
+    #[serde(rename = "file_group")]
+    pub file_groups: Vec<FileGroup>,
     /// The size of the font in points, in window mode and in the viewer.
     /// `None` uses [`DEFAULT_FONT_SIZE`].
     pub font_size: Option<u16>,
@@ -60,6 +66,129 @@ pub struct Config {
     /// The limit of jobs that run at the same time on one disk or one
     /// server. `None` uses [`DEFAULT_JOBS_PER_DEVICE`].
     pub jobs_per_device: Option<u16>,
+}
+
+/// The style of the panels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PanelStyle {
+    /// The columns Name, Ext, Size and Date.
+    #[default]
+    Classic,
+    /// The columns of `lsd -l`.
+    Lsd,
+}
+
+/// A column of the lsd style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Column {
+    /// The type and the permissions.
+    Permissions,
+    /// The owner.
+    User,
+    /// The group.
+    Group,
+    /// The size.
+    Size,
+    /// The time of the last change.
+    Date,
+    /// The Git status.
+    Git,
+    /// The icon, the name and the link target.
+    Name,
+}
+
+impl Column {
+    /// All columns, in the default order.
+    pub const ALL: [Self; 7] = [
+        Self::Permissions,
+        Self::User,
+        Self::Group,
+        Self::Size,
+        Self::Date,
+        Self::Git,
+        Self::Name,
+    ];
+}
+
+/// The format of the permissions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PermissionsFormat {
+    /// For example `rwxr-xr-x`.
+    #[default]
+    Text,
+    /// For example `0755`.
+    Octal,
+}
+
+/// The format of the size.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SizeFormat {
+    /// For example `4.2K`.
+    #[default]
+    Short,
+    /// For example `4,301`.
+    Bytes,
+}
+
+/// The format of the date.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DateFormat {
+    /// For example `2026-11-27 14:05`.
+    #[default]
+    Absolute,
+    /// For example `2 hours ago`.
+    Relative,
+}
+
+/// The section `[panel]` of the config.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PanelConfig {
+    /// The panel style.
+    pub style: PanelStyle,
+    /// The columns of the lsd style, in order. It has `Name` one time.
+    pub columns: Vec<Column>,
+    /// The format of the permissions.
+    pub permissions: PermissionsFormat,
+    /// The format of the size.
+    pub size: SizeFormat,
+    /// The format of the date.
+    pub date: DateFormat,
+    /// Use the file groups and the icon groups for the colors of the
+    /// names. `None` is on for the lsd style and off for the classic
+    /// style.
+    pub file_colors: Option<bool>,
+}
+
+impl Default for PanelConfig {
+    fn default() -> Self {
+        Self {
+            style: PanelStyle::default(),
+            columns: Column::ALL.to_vec(),
+            permissions: PermissionsFormat::default(),
+            size: SizeFormat::default(),
+            date: DateFormat::default(),
+            file_colors: None,
+        }
+    }
+}
+
+/// A file group of the config. It is one entry `[[file_group]]`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileGroup {
+    /// The name of the group. The name of an icon group uses the color
+    /// of that icon group.
+    pub name: String,
+    /// The patterns of the file names, in the syntax of `[open]`.
+    pub pattern: String,
+    /// The color as `#rrggbb`.
+    pub color: Option<String>,
 }
 
 /// The default limit of jobs that run at the same time on one device.
@@ -332,6 +461,7 @@ impl Config {
             c.remote_url()
                 .map_err(|e| format!("[[connection]] \"{}\": {e}", c.name))?;
         }
+        config.validate_panel()?;
         if let Some(size) = config.font_size
             && !FONT_SIZES.contains(&size)
         {
@@ -354,6 +484,48 @@ impl Config {
             ));
         }
         Ok(config)
+    }
+
+    fn validate_panel(&self) -> Result<(), String> {
+        let names = self
+            .panel
+            .columns
+            .iter()
+            .filter(|c| **c == Column::Name)
+            .count();
+        if names != 1 {
+            return Err(format!(
+                "[panel] columns: the list must contain \"name\" one time, not {names} times"
+            ));
+        }
+        for g in &self.file_groups {
+            let bad = |e: String| format!("[[file_group]] \"{}\": {e}", g.name);
+            if g.name.trim().is_empty() {
+                return Err(bad("the name is empty".into()));
+            }
+            if g.pattern.trim().is_empty() {
+                return Err(bad("the pattern is empty".into()));
+            }
+            pattern_set(&g.pattern).map_err(|e| bad(format!("bad pattern: {e}")))?;
+            if let Some(c) = &g.color {
+                c.parse::<crate::theme::Rgb>()
+                    .map_err(|e| bad(e.to_string()))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Return true when the names get the colors of the file groups
+    /// and of the icon groups. The default depends on the panel style.
+    pub fn file_colors(&self) -> bool {
+        self.panel
+            .file_colors
+            .unwrap_or(self.panel.style == PanelStyle::Lsd)
+    }
+
+    /// The panel style.
+    pub fn panel_style(&self) -> PanelStyle {
+        self.panel.style
     }
 
     /// The limit of jobs that run at the same time on one device.
@@ -593,6 +765,21 @@ pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "
 # [file_icons]
 # "m4b" = "audio"
 # "nfo" = "txt"
+
+# The panel style: "classic" or "lsd". The other keys apply to "lsd".
+# [panel]
+# style = "lsd"
+# columns = ["permissions", "user", "group", "size", "date", "git", "name"]
+# permissions = "text"   # or "octal"
+# size = "short"         # or "bytes"
+# date = "absolute"      # or "relative"
+# file_colors = true     # colors from file groups and icon groups
+
+# A file group with a color. The patterns use the syntax of [open].
+# [[file_group]]
+# name = "notes"
+# pattern = "*.md;*.org;*.txt"
+# color = "#f5c2e7"
 "##;
 
 /// Make the config file with [`CONFIG_TEMPLATE`] when it does not exist.
@@ -630,6 +817,60 @@ pub fn create_config(path: &Path) -> Result<(), String> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_defaults_and_values() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.panel, PanelConfig::default());
+        assert_eq!(c.panel.columns, Column::ALL.to_vec());
+        assert_eq!(c.panel_style(), PanelStyle::Classic);
+        assert!(!c.file_colors());
+        let c = Config::parse(
+            "[panel]\nstyle = \"lsd\"\ncolumns = [\"size\", \"name\"]\npermissions = \"octal\"\nsize = \"bytes\"\ndate = \"relative\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.panel.style, PanelStyle::Lsd);
+        assert_eq!(c.panel.columns, vec![Column::Size, Column::Name]);
+        assert_eq!(c.panel.permissions, PermissionsFormat::Octal);
+        assert_eq!(c.panel.size, SizeFormat::Bytes);
+        assert_eq!(c.panel.date, DateFormat::Relative);
+        assert!(c.file_colors());
+        let c = Config::parse("[panel]\nstyle = \"lsd\"\nfile_colors = false").unwrap();
+        assert!(!c.file_colors());
+        let c = Config::parse("[panel]\nfile_colors = true").unwrap();
+        assert!(c.file_colors());
+    }
+
+    #[test]
+    fn panel_errors() {
+        let bad = |t: &str| Config::parse(t).unwrap_err();
+        assert!(bad("[panel]\ncolumns = [\"size\"]").contains("name"));
+        assert!(bad("[panel]\ncolumns = [\"name\", \"name\"]").contains("name"));
+        assert!(bad("[panel]\ncolumns = []").contains("name"));
+        assert!(bad("[panel]\ncolumns = [\"name\", \"owner\"]").contains("owner"));
+        assert!(bad("[panel]\nstyle = \"fancy\"").contains("fancy"));
+        assert!(bad("[panel]\ndate = \"never\"").contains("never"));
+        assert!(bad("[panel]\nother = 1").contains("other"));
+    }
+
+    #[test]
+    fn file_group_parse_and_errors() {
+        let c = Config::parse(
+            "[[file_group]]\nname = \"notes\"\npattern = \"*.md;*.txt\"\ncolor = \"#f5c2e7\"\n[[file_group]]\nname = \"image\"\npattern = \"*.kra\"\n",
+        )
+        .unwrap();
+        assert_eq!(c.file_groups.len(), 2);
+        assert_eq!(c.file_groups[0].color.as_deref(), Some("#f5c2e7"));
+        assert_eq!(c.file_groups[1].color, None);
+        let bad = |t: &str| Config::parse(t).unwrap_err();
+        assert!(bad("[[file_group]]\nname = \"a\"\npattern = \"[\"").contains("pattern"));
+        assert!(
+            bad("[[file_group]]\nname = \"a\"\npattern = \"*\"\ncolor = \"red\"").contains("red")
+        );
+        assert!(bad("[[file_group]]\nname = \"a\"").contains("pattern"));
+        assert!(bad("[[file_group]]\nname = \"a\"\npattern = \" \"").contains("empty"));
+        assert!(bad("[[file_group]]\nname = \"\"\npattern = \"*\"").contains("empty"));
+    }
 
     #[test]
     fn template_is_an_empty_config() {

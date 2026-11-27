@@ -876,7 +876,7 @@ order:
 
 1. A broken link: Crit.
 2. A hidden entry: Muted.
-3. A directory: `dir`. A link: `symlink`.
+3. A directory: `dir`. A link, also a link to a directory: `symlink`.
 4. The first `[[file_group]]` of the config with a pattern that matches
    the name.
 5. An executable file: `exec`.
@@ -962,7 +962,12 @@ or `-` when the server does not send them. Entries in archives show
 
 The relative date uses these forms: `now`, `N minutes ago`,
 `N hours ago`, `N days ago`, `N months ago` and `N years ago`. A time
-in the future shows the absolute date.
+in the future shows the absolute date. A month has 30 days. A year has
+365 days. The text uses the singular for 1, for example `1 hour ago`.
+A letter of the file type in the permissions, for example `d`, uses
+`perm_none`. The module `owner` reads `/etc/passwd` and `/etc/group`
+and does not use the name service. A user that only a network service
+knows shows as a number.
 
 ### Git status
 
