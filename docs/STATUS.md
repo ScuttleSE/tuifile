@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 16. Next step: UAT 21. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 17. Next step: write the steps of milestone 17. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0074-job-queue-2.md` |
 
 ## Milestones
@@ -25,7 +25,7 @@
 | 13 | Complete |
 | 14 | Complete |
 | 15 | Complete |
-| 16 | UAT open |
+| 16 | Complete |
 | 17 | Planned |
 | 18 | Planned |
 | 19 | Planned |
@@ -53,7 +53,7 @@ each step. These rules apply:
 | 16.2 | `tuifile` and `tuifile-core`: the job queue with jobs that run at the same time, more than one queue, the order, pause and the device limit. The config key `jobs_per_device`. Tests. Review by Opus. | Complete |
 | 16.3 | `tuifile`: the job list dialog (F12). Questions of more than one job. | Complete |
 | 16.4 | `tuifile`: the button "Start now" in the dialogs of copy, move, delete and trash. | Complete |
-| UAT 21 | The user tests milestone 16. `docs/uat/21-job-queue-2.md`. | Open |
+| UAT 21 | The user tests milestone 16. `docs/uat/21-job-queue-2.md`. Change C1 (queue by default) is done. | Approved |
 
 ## Steps of milestone 15
 
@@ -301,4 +301,4 @@ to 2.6.
 | 18 | Refresh in one step | Open. Do it after milestone 20. |
 | 19 | Text selection and clipboard | Approved |
 | 20 | 15 | Approved |
-| 21 | 16 | Open |
+| 21 | 16 | Approved |

@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 16. Job queue, part 2 |
 | Commit | `3831b3d` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
