@@ -3,8 +3,8 @@
 | Subject | Value |
 |---|---|
 | Milestone | 20. Command line options, single-instance mode and inline rename |
-| Commit | `ab18abf` |
-| Result | Open |
+| Commit | `cd4c0f4` |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 

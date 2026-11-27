@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 20. Next step: UAT 25. Then UAT 18. |
+| Current milestone | 20 is complete. Next step: UAT 18. Then select the next milestone with the user. |
 | Latest handoff | `docs/handoff/0078-single-instance-inline-rename.md` |
 
 ## Milestones
@@ -29,7 +29,7 @@
 | 17 | Complete |
 | 18 | Complete |
 | 19 | Complete |
-| 20 | In progress |
+| 20 | Complete |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20.
 
@@ -46,7 +46,7 @@ each step.
 | 20.2 | `tuifile-core`: the module `instance`. The request, the instance socket, the send and the path check. Tests. | Complete |
 | 20.3 | `tuifile`: the parser of the command line, the key `single_instance` and the instance socket task. The request opens the paths. Tests. | Complete |
 | 20.4 | `tuifile`: the inline rename (F2, Shift+F6) and the action `rename_dialog`. Tests. | Complete |
-| UAT 25 | The user tests milestone 20. `docs/uat/25-single-instance-inline-rename.md`. | Open |
+| UAT 25 | The user tests milestone 20. `docs/uat/25-single-instance-inline-rename.md`. Change C1 (text field keys and mouse) is done. | Approved |
 
 ## Steps of milestone 19
 
@@ -361,4 +361,4 @@ to 2.6.
 | 22 | 17 | Approved |
 | 23 | 18 | Approved |
 | 24 | 19 | Approved |
-| 25 | 20 | Open |
+| 25 | 20 | Approved |
