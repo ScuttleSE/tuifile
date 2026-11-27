@@ -388,6 +388,7 @@ The default keymap is the keymap of Double Commander.
 | Ctrl+M | Open the multi-rename dialog. |
 | Ctrl+S | Open the quick filter of the active panel. |
 | Shift+F2 | Compare the directories of the two panels. |
+| Ctrl+F2 | Synchronize the directories of the two panels. |
 | Alt+Q | Show or hide the preview panel. |
 | Ctrl+T / Ctrl+W | Open a tab. Close the tab. |
 | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next tab. Go to the previous tab. |
@@ -546,7 +547,7 @@ The menus have these choices:
 |---|---|
 | File | View, Edit, Open with, Copy, Move, Rename, New directory, Move to trash, Delete, Pack, Split file, Combine files, Multi-rename, Quit |
 | Mark | Mark/unmark, Mark all, Invert marks, Mark by pattern, Unmark by pattern, Copy paths |
-| Commands | Find, Compare directories, Quick filter, Hotlist, History, Connect, Disconnect, Jobs |
+| Commands | Find, Compare directories, Synchronize directories, Quick filter, Hotlist, History, Connect, Disconnect, Jobs |
 | Show | Hidden files, Sort by name, Sort by extension, Sort by size, Sort by time, Preview panel, Refresh, Swap panels, New tab, Close tab |
 | Configuration | Edit config file, Theme |
 | Help | Keys, About tuifile |
@@ -1351,6 +1352,207 @@ error and continues. The status bar shows the number of errors.
 At the end, the status bar shows the number of marked entries in each
 panel. When no file is different, the status bar shows "The directories
 are equal".
+
+## Synchronization
+
+The synchronization makes two directory trees equal. It compares the
+directories of the active tabs of the two panels, with all
+subdirectories. A preview shows a sync action for each entry. The user
+can change each sync action. Then the sync job copies and deletes the
+entries.
+
+Ctrl+F2 opens the sync dialog. The action is `synchronize`. The menu
+Commands has the choice "Synchronize directories" after "Compare
+directories". Double Commander has the same choice in its menu
+Commands. Ctrl+F2 has no function in Double Commander.
+
+### Sync dialog
+
+| Field | Default | Function |
+|---|---|---|
+| Compare by | Time | Time, Size or Content. The rules of "Directory compare" apply. |
+| Direction | Both | Left to right, Right to left or Both. |
+| Delete the entries that are not in the source | Off | Only for one direction. The sync job deletes the extra entries in the target. |
+| Include subdirectories | On | Compare the subdirectories too. When off, the sync uses only the entries of the two directories. |
+| Filter | `*` | Patterns with `;` between them. Only the files that agree with a pattern take part. A pattern with `!` at the start removes the files that agree with it. Directories always take part. |
+| Hidden entries | On | Include the entries with a name that starts with `.`. |
+| Verify after the copy | Off | Compare the BLAKE3 hash of the source and the target of each copy. |
+
+The field Delete is not available for the direction Both. A panel with
+an archive can only be the source. When an archive is in the target
+panel, the dialog shows an error. With an archive in a panel, only one
+direction is available. The search tab, the trash and the panels of
+the same directory give an error.
+
+### Tree walk
+
+The tree walk reads the two trees in a background task. It does not
+run in the UI thread. The status bar shows "Reading directories" and
+the number of entries. Esc stops the tree walk.
+
+Each tree walk uses `Vfs::read_dir` through the VFS of the panel. Thus
+the walk operates with a local directory, an archive, SFTP and FTP.
+The new module `tuifile-core/src/sync.rs` has the walk:
+
+    pub async fn walk(vfs: Arc<dyn Vfs>, root: &Path,
+        opts: &WalkOptions, ctl: &Control) -> Result<Tree, OpError>
+
+`Tree` maps each relative path to its `Entry`. The walk does not
+follow links. A link is an entry. The walk does not go into a
+directory that does not agree with the filter. An error in a
+subdirectory does not stop the walk. The walk keeps the relative path
+in `Tree::errors`. The preview shows such a path with the sync action
+"Error". The two walks run at the same time.
+
+### Sync plan
+
+The sync plan is a pure function. It does no file system operations.
+Thus the tests do not need files.
+
+    pub fn plan(left: &Tree, right: &Tree, opts: &SyncOptions)
+        -> SyncPlan
+
+`SyncPlan` has one `SyncRow` for each relative path in the two trees,
+in the order of the paths. A `SyncRow` has the relative path, the
+left entry, the right entry, the state and the `SyncAction`.
+
+| `SyncAction` | Function |
+|---|---|
+| `CopyRight` | Copy the left entry to the right side. Replace the right entry. |
+| `CopyLeft` | Copy the right entry to the left side. Replace the left entry. |
+| `DeleteRight` | Delete the right entry. |
+| `DeleteLeft` | Delete the left entry. |
+| `None` | Do nothing. |
+
+The function `compare::judge` of the directory compare gives the state
+of each pair of entries. Make it public as `compare::judge_pair`.
+`plan` uses these rules:
+
+1. Equal entries get `None`.
+2. An entry on one side only gets a copy to the other side when the
+   direction allows it. Otherwise it gets `None`. With the option
+   Delete, an entry only in the target gets a delete.
+3. With one direction, a different entry gets the copy in that
+   direction. The age of the entry has no effect.
+4. With the direction Both and the method Time, the newer file gets a
+   copy to the other side.
+5. With the direction Both and the method Size or Content, a different
+   file is a conflict. The method gives no newer side.
+6. A file and a directory with the same path are a conflict.
+7. A conflict gets `None`. The user selects the sync action in the
+   preview.
+8. A directory on one side only gets one row. The sync job copies the
+   full directory. The rows of its entries do not show.
+9. A delete of a directory deletes the full tree. The rows of its
+   entries do not show.
+
+The method Content needs the content of the files. The function
+`plan` marks such pairs with the state "Check". After `plan`, a
+background job compares the content with `ops::compare::run_compare`.
+It reads the files through the VFS. Then `sync::apply_content`
+changes the state and the sync action of each pair. A file that the
+job cannot read gets the sync action "Error".
+
+### Preview
+
+The preview is a full screen in place of the two panels. Each row
+shows the left name, the left size, the left time, the sync action,
+the right time, the right size and the right name. The sync action
+shows as a symbol:
+
+| Symbol | Meaning |
+|---|---|
+| `→` | `CopyRight` |
+| `←` | `CopyLeft` |
+| `×→` | `DeleteRight` |
+| `←×` | `DeleteLeft` |
+| `=` | Equal |
+| `!` | Conflict |
+| `?` | Error |
+
+The theme gives a color to each arrow.
+
+| Key | Function |
+|---|---|
+| Up, Down, Page Up, Page Down, Home, End | Move the cursor. |
+| Right | Set `CopyRight` on the cursor row, or on the marked rows. |
+| Left | Set `CopyLeft`. |
+| Space | Set `None`. |
+| Delete | Set the delete of the target side. The direction gives the side. With Both, ask for the side. |
+| Insert | Set or remove the mark of the cursor row. |
+| 1 to 5 | Show or hide the rows: equal, copy right, copy left, delete, conflict. Equal rows are hidden at the start. |
+| F5, Enter | Start the sync job. A confirm dialog shows the number of copies, deletes and bytes. |
+| Esc, F10 | Close the preview. Do not change files. |
+
+A sync action that is not possible is not available. For example, an
+archive side cannot get a copy or a delete. The preview stays open
+while the sync job runs. At the end, the preview reads the two trees
+again.
+
+### Sync job
+
+The sync job is the new `JobSpec::Sync` in `tuifile/src/ops.rs`. It
+runs in the job queue like the other jobs. It has the device of the
+target. With the direction Both, the device is the device of the
+right panel. The function is:
+
+    pub fn run_sync(rt: &Handle, job: &SyncJob, ctl: &Control,
+        h: &mut dyn Handler) -> Report
+
+It is in `tuifile-core/src/ops/sync.rs`. `SyncJob` has the two roots
+as `Location`, the rows with a sync action other than `None`, and the
+option Verify. The job uses these engines and does not copy their
+code:
+
+| Source and target | Engine |
+|---|---|
+| Local to local | `ops::run::run_transfer` with `Mode::Copy` |
+| Archive or remote to local | `ops::upload::run_download` with `Mode::Copy` |
+| Any VFS to remote | `ops::upload::run_upload` with `Mode::Copy` |
+| Delete on local | `ops::remove::run_delete` |
+| Delete on remote | `ops::upload::run_vfs_delete` |
+
+The sync job groups the copies by the target directory and by the
+direction. It calls the engine one time for each group. The handler of
+the sync job answers each conflict of a planned copy with "Overwrite".
+Thus a replacement obeys the rules of "Integrity of files".
+
+These rules keep the data safe:
+
+1. Do all copies first. Do the deletes after all copies are complete.
+2. When a copy fails or the user skips it, do not do the deletes. The
+   job asks the user: "Delete anyway" or "Stop".
+3. Before a replacement and before a delete, read the metadata of the
+   target again. When the size or the time changed after the tree
+   walk, ask the user. The choices are "Overwrite", "Skip", "Skip all"
+   and "Stop".
+4. Never write to an archive. Never delete in an archive.
+5. Never follow a link in a delete.
+6. Write each copy to a temporary file, then rename it. The engines
+   do this.
+7. A stop removes the temporary files. Entries that are complete
+   stay. The preview shows the new state after the job.
+8. With Verify, a local copy uses `check_content` of
+   `ops::run::Options`. A remote copy reads the target again and
+   compares the BLAKE3 hash with the hash of the source.
+
+An error gives the error dialog with retry, skip, skip all and stop.
+The handler of the job queue shows it. The job list shows the sync
+job with the name "Sync" and the two roots.
+
+### Limits
+
+- The sync does not keep a database of an earlier sync. Thus the
+  sync cannot know that the user deleted a file on one side. With the
+  direction Both, it copies the file back.
+- The sync does not lock the files. Do not change the trees while the
+  sync job runs. Rule 3 finds most changes.
+- The method Time uses a tolerance of 2 seconds. FTP servers can give
+  times with less precision.
+- The tree walk keeps all entries in memory. A tree with one million
+  entries needs approximately 300 MiB.
+- The sync does not copy the owner to a remote VFS.
+- The search tab and the trash are not available.
 
 ## Preview panel
 

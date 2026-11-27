@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 17. Next step: write the steps of milestone 17. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 17 is in progress. Next step: 17.2. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0074-job-queue-2.md` |
 
 ## Milestones
@@ -26,12 +26,25 @@
 | 14 | Complete |
 | 15 | Complete |
 | 16 | Complete |
-| 17 | Planned |
+| 17 | In progress |
 | 18 | Planned |
 | 19 | Planned |
 | 20 | Planned |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20.
+
+## Steps of milestone 17
+
+Synchronization of directories. Read the section "Synchronization" and
+the section "Integrity of files" in `docs/PLAN.md` before each step.
+
+| Step | Content | State |
+|---|---|---|
+| 17.1 | `docs`: the design of the synchronization. | Complete |
+| 17.2 | `tuifile-core`: the tree walk, `sync::plan`, `sync::apply_content` and the filter. Tests of the plan without files. | Planned |
+| 17.3 | `tuifile-core` and `tuifile`: `ops::sync::run_sync` and `JobSpec::Sync`. Integrity tests: deletes after copies, a changed target, a stop, an archive as source, links. Review by Opus. | Planned |
+| 17.4 | `tuifile`: the action `synchronize` (Ctrl+F2), the menu choice, the sync dialog and the preview. | Planned |
+| UAT 22 | The user tests milestone 17. `docs/uat/22-synchronization.md`. | Planned |
 
 ## Steps of milestone 16
 

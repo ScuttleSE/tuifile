@@ -70,6 +70,11 @@ use". The tool `doclint` finds these words.
 | **name pattern** | The pattern of the new names in the multi-rename dialog, for example `[N].[E]`. | |
 | **multi-rename dialog** | The dialog that Ctrl+M opens. It gives new names to many entries. | |
 | **directory compare** | The compare of the entries of the two panels. Shift+F2 starts it. | |
+| **synchronization** | The operation that makes two directory trees equal. Ctrl+F2 starts it. | "sync" as a noun alone, "mirror" |
+| **tree walk** | The read of all entries of a directory tree through a VFS. | "crawl", "traversal" |
+| **sync action** | The operation of the synchronization for one relative path. It is a copy, a delete or nothing. | |
+| **sync plan** | The list of the sync actions for all relative paths of the two trees. A pure function makes it. | |
+| **sync job** | The job that does the sync actions of a sync plan. | |
 | **preview panel** | The panel that shows the cursor entry of the active panel. It replaces the inactive panel. | "quick view" |
 | **follow mode** | A mode where the viewer shows the cursor entry of the active panel. The viewer does not get the keyboard focus. | |
 | **focused mode** | A mode where the viewer shows one file and gets the keyboard focus. | |
