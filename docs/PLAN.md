@@ -1030,8 +1030,19 @@ an error.
 | `git_ignored` | Dim |
 | `git_conflict` | Crit |
 
-The icons of the lsd style are the icons of the section "Icons". They
-are Nerd Font icons, as in lsd.
+The lsd style uses the icons of lsd. The module `icon_lsd` of
+`tuifile-core` has the tables of names and extensions of lsd. The
+module selects the icon in the order of lsd:
+
+1. A link, a socket, a pipe or a device: the icon of the kind.
+2. The name of a file or a directory, in lower case.
+3. The extension. The section `[file_icons]` comes before the table of
+   lsd.
+4. A directory, an executable file or a file: the icon of the kind.
+
+The color of an icon is the color of its icon group. See "Icons". The
+classic style keeps its icons. The built-in Nerd Font has all the icons
+of lsd.
 
 ## File associations
 

@@ -2508,7 +2508,7 @@ fn draw_preview(frame: &mut Frame, rect: Rect, p: &Preview, view: &PanelView, t:
                 let style = entry_style(e, t, view);
                 let name = |w| Span::styled(truncate(&e.name().to_string_lossy(), w), style);
                 if icons && width > ICON_WIDTH {
-                    let i = icon::for_entry(e);
+                    let i = entry_icon(e, view);
                     let glyph = Span::styled(format!("{} ", i.glyph), icon_style(i, style, t));
                     Line::from(vec![glyph, name(width - ICON_WIDTH)])
                 } else {
@@ -2607,8 +2607,8 @@ fn row_line(
     let cols = Columns::new(width);
     let (show_ext, show_size, show_date) = (cols.ext > 0, cols.size > 0, cols.date > 0);
     let icon = icons.then(|| match row {
-        Row::Parent => icon::PARENT,
-        Row::Entry(e) => icon::for_entry(e),
+        Row::Parent => parent_icon(view),
+        Row::Entry(e) => entry_icon(e, view),
     });
     let name_width = if icon.is_some() && cols.name > ICON_WIDTH {
         cols.name - ICON_WIDTH
@@ -2836,7 +2836,7 @@ fn lsd_row_line(
                     .fg(t.dir)
                     .add_modifier(Modifier::BOLD)
                     .patch(cursor);
-                let icon = view.icons.then_some(icon::PARENT);
+                let icon = view.icons.then_some(parent_icon(view));
                 let tw = if icon.is_some() && w > ICON_WIDTH {
                     w - ICON_WIDTH
                 } else {
@@ -2907,7 +2907,7 @@ fn lsd_row_line(
                     style = style.fg(t.marked).add_modifier(Modifier::BOLD);
                 }
                 let style = style.patch(cursor);
-                let icon = view.icons.then(|| icon::for_entry(e));
+                let icon = view.icons.then(|| entry_icon(e, view));
                 let tw = if icon.is_some() && w > ICON_WIDTH {
                     w - ICON_WIDTH
                 } else {
@@ -3000,6 +3000,24 @@ fn scroll_text(s: &str, width: usize, elapsed: Duration) -> String {
     }
     out.extend(std::iter::repeat_n(' ', width.saturating_sub(used)));
     out
+}
+
+/// The icon of an entry. The lsd style uses the icons of lsd.
+fn entry_icon(e: &Entry, view: &PanelView) -> icon::Icon {
+    if view.config.style == PanelStyle::Lsd {
+        tuifile_core::icon_lsd::for_entry(e)
+    } else {
+        icon::for_entry(e)
+    }
+}
+
+/// The icon of the parent row `..`.
+fn parent_icon(view: &PanelView) -> icon::Icon {
+    if view.config.style == PanelStyle::Lsd {
+        tuifile_core::icon_lsd::PARENT
+    } else {
+        icon::PARENT
+    }
 }
 
 /// The columns of an icon and the space after it.
@@ -3501,6 +3519,26 @@ mod safe_tests {
             file_colors: false,
             icons,
         }
+    }
+
+    #[test]
+    fn the_lsd_style_uses_the_icons_of_lsd() {
+        let g = FileGroups::default();
+        let e = Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new("main.rs")),
+            EntryKind::File,
+            1,
+            0,
+            0,
+            0o100644,
+        );
+        let classic = PanelConfig::default();
+        let lsd = PanelConfig {
+            style: PanelStyle::Lsd,
+            ..PanelConfig::default()
+        };
+        assert_eq!(entry_icon(&e, &view(&classic, &g, true)).glyph, '\u{e7a8}');
+        assert_eq!(entry_icon(&e, &view(&lsd, &g, true)).glyph, '\u{e68b}');
     }
 
     #[test]

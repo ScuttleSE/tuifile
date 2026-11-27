@@ -71,3 +71,6 @@ The section "Config" in `docs/PLAN.md` gives all the keys.
 ## License
 
 MIT or Apache-2.0.
+
+The icon tables in `crates/tuifile-core/src/icon_lsd.rs` come from lsd
+(`https://github.com/lsd-rs/lsd`). lsd has the Apache 2.0 license.

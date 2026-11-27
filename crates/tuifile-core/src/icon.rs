@@ -324,7 +324,7 @@ pub fn set_user_icons(table: HashMap<String, Icon>) {
     *guard = (!table.is_empty()).then_some(table);
 }
 
-fn user_icon(ext: &str) -> Option<Icon> {
+pub(crate) fn user_icon(ext: &str) -> Option<Icon> {
     let guard = USER_ICONS.read().unwrap_or_else(PoisonError::into_inner);
     guard.as_ref().and_then(|t| t.get(ext).copied())
 }

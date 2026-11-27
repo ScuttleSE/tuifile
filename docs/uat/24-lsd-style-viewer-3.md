@@ -42,7 +42,7 @@ Do each test. Write OK or a note in the column "Result".
 | 10 | Add this text and save: `[[file_group]]`, `name = "notes"`, `pattern = "*.md;*.txt"`, `color = "#f5c2e7"`. | The names of `.md` and `.txt` files are pink. | |
 | 11 | Change `pattern` to `"["`. Save. | A dialog shows the config error. The panel keeps the old colors. | |
 | 12 | Set `style = "classic"`. Save. | The columns Name, Ext, Size and Date show as before. The names have the old colors. | |
-| 13 | Set `style = "lsd"` again. Open `/tmp/tuifile-uat`. Look at the names of images, archives and code files. | Each group of files has the color of its icon. | |
+| 13 | Set `style = "lsd"` again. Open `/tmp/tuifile-uat`. Look at the names and the icons of images, archives and code files. Compare with `lsd -l` in a terminal with a Nerd Font. | Each group of files has the color of its icon. The icons are the same as in lsd. | |
 | 14 | Go to `/tmp/tuifile-git`. Push Shift+F3 on `latin1.txt`. Push `e`. | The encoding menu opens. It shows "Automatic" and 12 encodings. | |
 | 15 | Select windows-1251 and push Enter. Then open the menu again and select windows-1252. | The text changes with each encoding. The top bar shows the encoding. windows-1252 shows `héllo wörld`. | |
 | 16 | Push `l` two times. | The line numbers go away, then come back. | |
@@ -79,3 +79,4 @@ Give your opinion on these subjects. Write a note in the column "Note".
 | No. | Change | State |
 |---|---|---|
 | C1 | The lsd style keeps the classic columns. It changes only the colors and the icons. The key `columns` adds the columns of `lsd -l`. | Done |
+| C2 | The lsd style uses the icons of lsd for each name and extension. | Done |

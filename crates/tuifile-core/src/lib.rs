@@ -15,6 +15,7 @@ pub mod filegroup;
 pub mod find;
 pub mod git;
 pub mod icon;
+pub mod icon_lsd;
 pub mod ipc;
 pub mod location;
 pub mod ops;
