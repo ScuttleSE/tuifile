@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 19. Next step: 19.2. UAT 18 is open. Do it after milestone 20. |
-| Latest handoff | `docs/handoff/0076-stash-search-2.md` |
+| Current milestone | 19. Next step: UAT 24. UAT 18 is open. Do it after milestone 20. |
+| Latest handoff | `docs/handoff/0077-lsd-style-viewer-3.md` |
 
 ## Milestones
 
@@ -42,10 +42,10 @@ in `docs/PLAN.md` before each step.
 | Step | Content | State |
 |---|---|---|
 | 19.1 | `docs`: the design of the file colors, the lsd style and the viewer, part 3. | Complete |
-| 19.2 | `tuifile-core`: the owner of an entry, the file groups, `[panel]`, `[[file_group]]`, `[column_colors]` and the Git status. Tests. | Planned |
-| 19.3 | `tuifile`: the lsd style in the panels, the file colors and the Git status job. Tests. | Planned |
-| 19.4 | `tuifile-view`: the encoding menu, the line numbers, the rotation and the next file. Tests. | Planned |
-| UAT 24 | The user tests milestone 19. `docs/uat/24-lsd-style-viewer-3.md`. | Planned |
+| 19.2 | `tuifile-core`: the owner of an entry, the file groups, `[panel]`, `[[file_group]]`, `[column_colors]` and the Git status. Tests. | Complete |
+| 19.3 | `tuifile`: the lsd style in the panels, the file colors and the Git status job. Tests. | Complete |
+| 19.4 | `tuifile-view`: the encoding menu, the line numbers, the rotation and the next file. Tests. | Complete |
+| UAT 24 | The user tests milestone 19. `docs/uat/24-lsd-style-viewer-3.md`. | Open |
 
 ## Steps of milestone 18
 
@@ -345,3 +345,4 @@ to 2.6.
 | 21 | 16 | Approved |
 | 22 | 17 | Approved |
 | 23 | 18 | Approved |
+| 24 | 19 | Open |
