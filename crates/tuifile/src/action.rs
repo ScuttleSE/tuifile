@@ -190,6 +190,10 @@ pub enum Action {
     OpenWith,
     /// Pack the marked entries into a new archive.
     Pack,
+    /// Split the cursor file into parts with a checksum file.
+    Split,
+    /// Combine the parts of the cursor part or checksum file into one file.
+    Combine,
     /// Start or stop follow mode of the viewer.
     Follow,
     /// Open the cursor entry in the viewer in focused mode.
@@ -237,7 +241,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 62] = [
+const NAMED: [(&str, Action); 64] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -284,6 +288,8 @@ const NAMED: [(&str, Action); 62] = [
     ("disconnect", Action::Disconnect),
     ("open_with", Action::OpenWith),
     ("pack", Action::Pack),
+    ("split", Action::Split),
+    ("combine", Action::Combine),
     ("follow", Action::Follow),
     ("view_focused", Action::ViewFocused),
     ("clip_copy", Action::ClipCopy),
@@ -401,6 +407,8 @@ impl Action {
             Self::Disconnect => "Close the remote connection of the active panel.",
             Self::OpenWith => "Open the menu \"Open with\" for the cursor file.",
             Self::Pack => "Pack the selected entries into a new archive.",
+            Self::Split => "Split the cursor file into parts and write a checksum file.",
+            Self::Combine => "Combine the parts of the cursor file into one file.",
             Self::Follow => "Start or stop follow mode of the viewer.",
             Self::ViewFocused => "Open the cursor entry in the viewer in focused mode.",
             Self::ClipCopy => "Put the selected entries in the clipboard.",

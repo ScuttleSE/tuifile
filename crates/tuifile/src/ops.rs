@@ -18,8 +18,8 @@ use tuifile_core::Location;
 use tuifile_core::entry::{Entry, EntryKind};
 use tuifile_core::ops::{
     ConflictChoice, Control, CopyOptions, ErrorChoice, Handler, Mode, OpError, Options, PackFormat,
-    Progress, Report, move_to_trash, run_compare, run_delete, run_download, run_multi_rename,
-    run_pack, run_transfer, run_upload, run_vfs_delete,
+    Progress, Report, move_to_trash, run_combine, run_compare, run_delete, run_download,
+    run_multi_rename, run_pack, run_split, run_transfer, run_upload, run_vfs_delete,
 };
 use tuifile_core::vfs::VfsError;
 
@@ -97,6 +97,22 @@ pub enum JobSpec {
         /// The format of the archive.
         format: PackFormat,
     },
+    /// Split a file into parts and write a checksum file.
+    Split {
+        /// The file.
+        source: PathBuf,
+        /// The directory of the parts.
+        dest: PathBuf,
+        /// The size of each part in bytes. The last part can be smaller.
+        part_size: u64,
+    },
+    /// Combine the parts of a checksum file into one file.
+    Combine {
+        /// The checksum file.
+        checksum: PathBuf,
+        /// The directory of the new file.
+        dest: PathBuf,
+    },
     /// Delete entries permanently.
     Delete {
         /// The entries.
@@ -165,6 +181,8 @@ impl JobSpec {
             JobSpec::VfsMakeDir { .. } => "Make directory",
             JobSpec::VfsRename { .. } => "Rename",
             JobSpec::Pack { .. } => "Pack",
+            JobSpec::Split { .. } => "Split",
+            JobSpec::Combine { .. } => "Combine",
             JobSpec::Delete { .. } => "Delete",
             JobSpec::Trash { .. } => "Trash",
             JobSpec::MakeDir { .. } => "Make directory",
@@ -518,6 +536,12 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             archive,
             format,
         } => run_pack(sources, archive, *format, ctl, h),
+        JobSpec::Split {
+            source,
+            dest,
+            part_size,
+        } => run_split(source, dest, *part_size, ctl, h),
+        JobSpec::Combine { checksum, dest } => run_combine(checksum, dest, ctl, h),
         JobSpec::Delete { paths } => run_delete(paths, ctl, h),
         JobSpec::Trash { paths } => trash_all(h, paths, ctl),
         JobSpec::MakeDir { path } => single(h, ctl, || {

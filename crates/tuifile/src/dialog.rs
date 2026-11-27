@@ -131,6 +131,19 @@ pub enum Purpose {
         /// The entries.
         sources: Vec<PathBuf>,
     },
+    /// Split a file into parts. The fields are the target directory
+    /// and the part size.
+    Split {
+        /// The file.
+        source: PathBuf,
+        /// The size of the file.
+        size: u64,
+    },
+    /// Combine parts into one file. The field is the target directory.
+    Combine {
+        /// The checksum file.
+        checksum: PathBuf,
+    },
     /// Delete entries permanently.
     Delete {
         /// The entries.

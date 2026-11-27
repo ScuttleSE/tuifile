@@ -20,7 +20,8 @@ use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{
-    ConflictChoice, CopyOptions, ErrorChoice, MaskError, Mode, PackFormat, Report,
+    CHECKSUM_EXT, ConflictChoice, CopyOptions, ErrorChoice, MAX_PARTS, MaskError, Mode, PackFormat,
+    Report, checksum_for, parse_size, part_count,
 };
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::vfs::{SearchVfs, hit_entry, relative_name};
@@ -1130,6 +1131,8 @@ impl App {
             }
             Action::Copy => self.open_transfer(Mode::Copy),
             Action::Pack => self.open_pack(),
+            Action::Split => self.open_split(),
+            Action::Combine => self.open_combine(),
             Action::Follow => self.toggle_follow(),
             Action::ViewFocused => self.view_focused(),
             Action::ClipCopy => self.clip_copy(false),
@@ -2918,6 +2921,24 @@ impl App {
 
     /// Do the work of a closed dialog. `button` is `None` after Esc.
     fn finish_dialog(&mut self, dialog: Dialog, button: Option<usize>) {
+        match &dialog.purpose {
+            Purpose::Split { source, size } => {
+                if button == Some(0) {
+                    let dest = dialog.field_text(0).to_string();
+                    let part = dialog.field_text(1).to_string();
+                    self.finish_split(source.clone(), *size, &dest, &part);
+                }
+                return;
+            }
+            Purpose::Combine { checksum } => {
+                if button == Some(0) {
+                    let dest = dialog.field_text(0).to_string();
+                    self.finish_combine(checksum.clone(), &dest);
+                }
+                return;
+            }
+            _ => {}
+        }
         if let Purpose::Find { start } = &dialog.purpose {
             if button == Some(0) {
                 let names = dialog.field_text(0).trim().to_string();
@@ -3154,6 +3175,155 @@ impl App {
             Purpose::Pack { sources },
         );
         self.open_dialog(d);
+    }
+
+    /// The directory for the result of a split or a combine: the
+    /// directory of the other panel when it is local, else the active
+    /// directory.
+    fn split_target_dir(&self) -> PathBuf {
+        let other = self.panels[1 - self.active].tab().location();
+        if other.is_local() {
+            other.path.clone()
+        } else {
+            self.panels[self.active].tab().location().path.clone()
+        }
+    }
+
+    /// Open the dialog of the menu choice "Split file".
+    fn open_split(&mut self) {
+        let tab = self.panels[self.active].tab();
+        if !tab.location().is_local() {
+            let text = "Split works only in local directories. Use F5 to copy the file first";
+            self.status_message = Some((text.into(), Severity::Error));
+            return;
+        }
+        let Some(e) = tab.cursor_entry() else {
+            return;
+        };
+        if e.is_dir_like() || e.name() == ".." {
+            let text = "Split works only with a file. Put the cursor on a file";
+            self.status_message = Some((text.into(), Severity::Error));
+            return;
+        }
+        let source = tab.location().path.join(e.name());
+        let size = e.size();
+        let name = e.name().to_string_lossy().into_owned();
+        let base = tuifile_core::size::base();
+        let d = Dialog::form(
+            "Split file",
+            vec![
+                format!(
+                    "Split \"{name}\" ({}) into parts {name}.001, {name}.002 and so on.",
+                    tuifile_core::size::format_size(size)
+                ),
+                format!("The job also writes the checksum file {name}.{CHECKSUM_EXT}."),
+            ],
+            vec![
+                Field::new(
+                    "Target directory:",
+                    self.split_target_dir().to_string_lossy(),
+                ),
+                Field::new(
+                    format!(
+                        "Part size (K, M or G; 1K = {base} bytes), for example 100M, 700M, 4G:"
+                    ),
+                    "100M",
+                ),
+            ],
+            &crate::dialog::OK_CANCEL,
+            Purpose::Split { source, size },
+        );
+        self.open_dialog(d);
+    }
+
+    fn finish_split(&mut self, source: PathBuf, size: u64, dest: &str, part: &str) {
+        let dest = dest.trim();
+        if dest.is_empty() {
+            return;
+        }
+        let part_size = match parse_size(part, tuifile_core::size::base()) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status_message = Some((e, Severity::Error));
+                return;
+            }
+        };
+        let count = part_count(size, part_size);
+        if count > MAX_PARTS {
+            self.status_message = Some((
+                format!(
+                    "The split makes {count} parts. The maximum is {MAX_PARTS}. Use a larger part size"
+                ),
+                Severity::Error,
+            ));
+            return;
+        }
+        let active_dir = tab_local_dir(self.panels[self.active].tab());
+        self.push_job(Job {
+            spec: JobSpec::Split {
+                source,
+                dest: active_dir.join(expand_home(dest)),
+                part_size,
+            },
+            source_panel: Some(self.active),
+            select: None,
+        });
+    }
+
+    /// Open the dialog of the menu choice "Combine files". The cursor is
+    /// on a part (`name.001`) or on the checksum file (`name.blake3`).
+    fn open_combine(&mut self) {
+        let tab = self.panels[self.active].tab();
+        if !tab.location().is_local() {
+            let text = "Combine works only in local directories. Use F5 to copy the parts first";
+            self.status_message = Some((text.into(), Severity::Error));
+            return;
+        }
+        let Some(e) = tab.cursor_entry() else {
+            return;
+        };
+        let path = tab.location().path.join(e.name());
+        let Some(checksum) = checksum_for(&path).filter(|_| !e.is_dir_like()) else {
+            let text = format!(
+                "Put the cursor on a part (name.001) or on a checksum file (name.{CHECKSUM_EXT})"
+            );
+            self.status_message = Some((text, Severity::Error));
+            return;
+        };
+        let name = checksum
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let d = Dialog::form(
+            "Combine files",
+            vec![
+                format!("Combine the parts in \"{name}\" into one file."),
+                "The job checks the BLAKE3 checksum of each part and of the file.".into(),
+            ],
+            vec![Field::new(
+                "Target directory:",
+                self.split_target_dir().to_string_lossy(),
+            )],
+            &crate::dialog::OK_CANCEL,
+            Purpose::Combine { checksum },
+        );
+        self.open_dialog(d);
+    }
+
+    fn finish_combine(&mut self, checksum: PathBuf, dest: &str) {
+        let dest = dest.trim();
+        if dest.is_empty() {
+            return;
+        }
+        let active_dir = tab_local_dir(self.panels[self.active].tab());
+        self.push_job(Job {
+            spec: JobSpec::Combine {
+                checksum,
+                dest: active_dir.join(expand_home(dest)),
+            },
+            source_panel: Some(self.active),
+            select: None,
+        });
     }
 
     fn open_rename(&mut self) {
