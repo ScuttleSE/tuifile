@@ -14,6 +14,8 @@ pub const SEARCH_BUTTONS: [&str; 2] = ["OK", "Cancel"];
 const DIALOG_COLS: usize = 62;
 /// The number of rows of the search dialog, with the border.
 const DIALOG_ROWS: usize = 6;
+/// The number of columns of the encoding menu, with the border.
+const MENU_COLS: usize = 26;
 
 /// The size of a character cell in points.
 #[derive(Debug, Clone, Copy)]
@@ -82,8 +84,24 @@ pub fn button_columns(inner_cols: usize) -> [(usize, usize); 2] {
 
 /// The place of the search dialog in a rectangle.
 pub fn dialog_rect(area: Rect, cell: Cell) -> Rect {
-    let cols = DIALOG_COLS.min(cell.cols(area.width()));
-    let rows = DIALOG_ROWS.min((area.height() / cell.h).floor().max(0.0) as usize);
+    sized_rect(area, cell, DIALOG_COLS, DIALOG_ROWS)
+}
+
+/// The place of the encoding menu in a rectangle.
+pub fn menu_rect(area: Rect, cell: Cell, entries: usize) -> Rect {
+    sized_rect(area, cell, MENU_COLS, entries + 2)
+}
+
+/// The number of entry rows that fit in the menu, and the first entry
+/// that the menu shows when `selected` is the selected entry.
+pub fn menu_window(rect: Rect, cell: Cell, selected: usize) -> (usize, usize) {
+    let rows = ((rect.height() / cell.h).floor() as usize).saturating_sub(2);
+    (rows, (selected + 1).saturating_sub(rows))
+}
+
+fn sized_rect(area: Rect, cell: Cell, max_cols: usize, max_rows: usize) -> Rect {
+    let cols = max_cols.min(cell.cols(area.width()));
+    let rows = max_rows.min((area.height() / cell.h).floor().max(0.0) as usize);
     let size = Vec2::new(cols as f32 * cell.w, rows as f32 * cell.h);
     let min = Pos2::new(
         area.min.x + ((area.width() - size.x) / 2.0 / cell.w).floor() * cell.w,
@@ -277,6 +295,59 @@ pub fn draw_search_dialog(
             p.fg
         };
         put(painter, x, y3, &text, color);
+    }
+}
+
+/// Draw the encoding menu. `selected` is the index of the selected entry.
+pub fn draw_encoding_menu(
+    painter: &egui::Painter,
+    area: Rect,
+    cell: Cell,
+    p: Palette,
+    entries: &[&str],
+    selected: usize,
+) {
+    let rect = menu_rect(area, cell, entries.len());
+    painter.rect_filled(rect, CornerRadius::ZERO, p.bg);
+    let line = Rect::from_min_max(
+        rect.min + Vec2::new(cell.w / 2.0, cell.h / 2.0),
+        rect.max - Vec2::new(cell.w / 2.0, cell.h / 2.0),
+    );
+    painter.rect_stroke(
+        line,
+        CornerRadius::ZERO,
+        Stroke::new(1.0, p.accent),
+        StrokeKind::Middle,
+    );
+    let title = " Encoding ";
+    let title_x = rect.min.x + 2.0 * cell.w;
+    let title_w = title.chars().count() as f32 * cell.w;
+    painter.rect_filled(
+        Rect::from_min_size(Pos2::new(title_x, rect.min.y), Vec2::new(title_w, cell.h)),
+        CornerRadius::ZERO,
+        p.bg,
+    );
+    put(painter, title_x, rect.min.y, title, p.accent);
+    let inner = rect.shrink2(Vec2::new(cell.w, cell.h));
+    let inner_cols = cell.cols(inner.width());
+    let (rows, first) = menu_window(rect, cell, selected);
+    for (row, entry) in entries.iter().enumerate().skip(first).take(rows) {
+        let y = inner.min.y + (row - first) as f32 * cell.h;
+        let text = format!(" {}", fit(entry, inner_cols.saturating_sub(1)));
+        let color = if row == selected {
+            painter.rect_filled(
+                Rect::from_min_size(
+                    Pos2::new(inner.min.x, y),
+                    Vec2::new(inner_cols as f32 * cell.w, cell.h),
+                ),
+                CornerRadius::ZERO,
+                p.accent,
+            );
+            p.bg
+        } else {
+            p.fg
+        };
+        put(painter, inner.min.x, y, &text, color);
     }
 }
 

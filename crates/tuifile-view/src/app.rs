@@ -13,9 +13,11 @@ use tuifile_core::location::Location;
 
 use crate::chrome::{self, Cell, SearchView, TopBar};
 use crate::colors::Palette;
+use crate::encodings;
 use crate::fonts;
 use crate::load::pdf::{PageReply, PdfHandle, step_page};
 use crate::load::{self, Content, LoadError, Loaded};
+use crate::neighbor::{self, Found, Step};
 use crate::search::{self, Match};
 use crate::views::{self, ScrollCmd, Scroller, TextState};
 
@@ -23,6 +25,7 @@ use crate::views::{self, ScrollCmd, Scroller, TextState};
 const LOADING_DELAY: Duration = Duration::from_millis(150);
 
 type LoadResult = (u64, Result<Loaded, LoadError>);
+type NavResult = (u64, Step, Result<Found, String>);
 
 enum State {
     Empty,
@@ -57,6 +60,14 @@ enum Action {
     PageEdge(bool),
     /// Play the video with `mpv`.
     Play,
+    /// Open the encoding menu.
+    Encoding,
+    /// Show or hide the line numbers.
+    LineNumbers,
+    /// Turn the image by a quarter turn. True is clockwise.
+    Rotate(bool),
+    /// Show the next file or the previous file of the directory.
+    Neighbor(Step),
 }
 
 /// The state of the view of the current file.
@@ -78,12 +89,25 @@ pub struct ViewState {
     pub zoom: f32,
     pub pan: egui::Vec2,
     pub text: TextState,
+    /// True when the text view shows the line numbers.
+    pub line_numbers: bool,
+    /// The number of clockwise quarter turns of the picture.
+    pub turns: u8,
+    /// The encoding that the user selected. `None` is automatic.
+    pub encoding: Option<&'static encoding_rs::Encoding>,
+    pub menu_open: bool,
+    pub menu_selected: usize,
 }
 
 impl ViewState {
-    fn new(wrap: bool) -> Self {
+    fn new(wrap: bool, line_numbers: bool) -> Self {
         ViewState {
             wrap,
+            line_numbers,
+            turns: 0,
+            encoding: None,
+            menu_open: false,
+            menu_selected: 0,
             hex: false,
             source: false,
             markdown: egui_commonmark::CommonMarkCache::default(),
@@ -109,6 +133,11 @@ pub struct ViewerApp {
     load_rx: Receiver<LoadResult>,
     page_tx: Sender<PageReply>,
     page_rx: Receiver<PageReply>,
+    nav_tx: Sender<NavResult>,
+    nav_rx: Receiver<NavResult>,
+    /// The number of the last request for another file. A new file
+    /// makes older requests stale.
+    nav_id: u64,
     generation: u64,
     cancel: Arc<AtomicBool>,
     location: Option<Location>,
@@ -139,6 +168,7 @@ impl ViewerApp {
     pub fn new(ctx: &egui::Context, messages: Receiver<Message>) -> Self {
         let (load_tx, load_rx) = channel();
         let (page_tx, page_rx) = channel();
+        let (nav_tx, nav_rx) = channel();
         let palette = Palette::default();
         ctx.set_fonts(fonts::definitions());
         ctx.set_visuals(palette.visuals());
@@ -151,12 +181,15 @@ impl ViewerApp {
             load_rx,
             page_tx,
             page_rx,
+            nav_tx,
+            nav_rx,
+            nav_id: 0,
             generation: 0,
             cancel: Arc::new(AtomicBool::new(false)),
             location: None,
             palette,
             state: State::Empty,
-            view: ViewState::new(false),
+            view: ViewState::new(false, true),
             scroller: Scroller::default(),
             search_job: None,
             quit: false,
@@ -168,6 +201,7 @@ impl ViewerApp {
             Message::Show { location, focus } => self.show(ctx, &location, focus),
             Message::Clear => {
                 self.cancel_load();
+                self.nav_id += 1;
                 self.location = None;
                 self.state = State::Empty;
                 ctx.send_viewport_cmd(ViewportCommand::Title("tuifile-view".into()));
@@ -191,6 +225,11 @@ impl ViewerApp {
             tracing::warn!("show with an empty location");
             return;
         };
+        self.show_location(ctx, location, focus);
+    }
+
+    fn show_location(&mut self, ctx: &egui::Context, location: Location, focus: bool) {
+        self.nav_id += 1;
         ctx.send_viewport_cmd(ViewportCommand::Title(format!(
             "tuifile-view — {}",
             location.display()
@@ -198,7 +237,7 @@ impl ViewerApp {
         if focus {
             ctx.send_viewport_cmd(ViewportCommand::Focus);
         }
-        let mut view = ViewState::new(self.view.wrap);
+        let mut view = ViewState::new(self.view.wrap, self.view.line_numbers);
         view.query = std::mem::take(&mut self.view.query);
         self.view = view;
         self.start_load(ctx, location);
@@ -229,6 +268,7 @@ impl ViewerApp {
         let tx = self.load_tx.clone();
         let ctx = ctx.clone();
         let dark = self.palette.is_dark();
+        let encoding = self.view.encoding;
         let spawned = std::thread::Builder::new()
             .name("loader".into())
             .spawn(move || {
@@ -238,6 +278,7 @@ impl ViewerApp {
                 let options = load::Options {
                     dark,
                     previewers: config.preview,
+                    encoding,
                 };
                 let result = match tokio::runtime::Builder::new_current_thread()
                     .enable_all()
@@ -298,7 +339,16 @@ impl ViewerApp {
         }
         ctx.input(|i| {
             let mut out = Vec::new();
-            if i.modifiers.command || i.modifiers.alt {
+            if i.modifiers.command {
+                return out;
+            }
+            if i.modifiers.alt {
+                if !i.modifiers.shift && i.key_pressed(Key::ArrowRight) {
+                    out.push(Action::Neighbor(Step::Next));
+                }
+                if !i.modifiers.shift && i.key_pressed(Key::ArrowLeft) {
+                    out.push(Action::Neighbor(Step::Prev));
+                }
                 return out;
             }
             let k = |key| i.key_pressed(key);
@@ -332,6 +382,21 @@ impl ViewerApp {
                 }
             } else if k(Key::M) || (k(Key::F5) && !self.is_video()) {
                 out.push(Action::Source);
+            }
+            if k(Key::E) || k(Key::F8) {
+                out.push(Action::Encoding);
+            }
+            if k(Key::L) {
+                out.push(Action::LineNumbers);
+            }
+            if k(Key::R) {
+                out.push(Action::Rotate(!shift));
+            }
+            if !shift && k(Key::CloseBracket) {
+                out.push(Action::Neighbor(Step::Next));
+            }
+            if !shift && k(Key::OpenBracket) {
+                out.push(Action::Neighbor(Step::Prev));
             }
             if k(Key::Slash) || k(Key::F7) {
                 out.push(Action::Search);
@@ -380,6 +445,23 @@ impl ViewerApp {
             Action::Hex => self.view.hex = !self.view.hex,
             Action::Source => self.view.source = !self.view.source,
             Action::Play => self.play(),
+            Action::Encoding => {
+                if self.is_text_file() {
+                    self.view.menu_open = true;
+                    self.view.menu_selected = encodings::index_of(self.view.encoding);
+                } else {
+                    self.view.status = "The encoding works for text files.".into();
+                }
+            }
+            Action::LineNumbers => self.view.line_numbers = !self.view.line_numbers,
+            Action::Rotate(clockwise) => {
+                if self.has_picture() {
+                    self.view.turns = views::turn(self.view.turns, clockwise);
+                } else {
+                    self.view.status = "Turning works for images.".into();
+                }
+            }
+            Action::Neighbor(step) => self.find_neighbor(ctx, step),
             Action::Search => {
                 if self.is_text_view() {
                     self.view.search_open = true;
@@ -565,6 +647,66 @@ impl ViewerApp {
         }
     }
 
+    /// True when the file is a text or a Markdown file.
+    fn is_text_file(&self) -> bool {
+        matches!(&self.state, State::Ready(r)
+            if matches!(r.loaded.content, Content::Text(_) | Content::Markdown(_)))
+    }
+
+    /// True when the view shows a picture that the user can turn.
+    fn has_picture(&self) -> bool {
+        matches!(&self.state, State::Ready(r) if r.texture.is_some() && !self.view.hex)
+    }
+
+    /// Find the other file in the directory in a background thread.
+    fn find_neighbor(&mut self, ctx: &egui::Context, step: Step) {
+        let Some(location) = self.location.clone() else {
+            return;
+        };
+        self.nav_id += 1;
+        let id = self.nav_id;
+        let tx = self.nav_tx.clone();
+        let ctx = ctx.clone();
+        let spawned = std::thread::Builder::new()
+            .name("neighbor".into())
+            .spawn(move || {
+                let result = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt.block_on(neighbor::find(&location, step)),
+                    Err(e) => Err(e.to_string()),
+                };
+                let _ = tx.send((id, step, result));
+                ctx.request_repaint();
+            });
+        if let Err(e) = spawned {
+            self.view.status = format!("cannot start the reader: {e}");
+        }
+    }
+
+    fn handle_neighbor(
+        &mut self,
+        ctx: &egui::Context,
+        id: u64,
+        step: Step,
+        found: Result<Found, String>,
+    ) {
+        if id != self.nav_id {
+            return;
+        }
+        match found {
+            Ok(Found::File(location)) => self.show_location(ctx, location, false),
+            Ok(Found::Edge) => {
+                self.view.status = match step {
+                    Step::Next => "This is the last file.".into(),
+                    Step::Prev => "This is the first file.".into(),
+                };
+            }
+            Err(e) => self.view.status = e,
+        }
+    }
+
     fn is_text_view(&self) -> bool {
         matches!(&self.state, State::Ready(r)
         if !self.view.hex
@@ -650,7 +792,7 @@ impl ViewerApp {
             },
             if self.is_pdf() { "Prev" } else { "" },
             "Search",
-            "",
+            if self.is_text_file() { "Encoding" } else { "" },
             "",
             "Quit",
         ]
@@ -678,11 +820,76 @@ impl ViewerApp {
                         Some(4) if self.is_video() => Some(Action::Play),
                         Some(4) => Some(Action::Source),
                         Some(6) => Some(Action::Search),
+                        Some(7) if self.is_text_file() => Some(Action::Encoding),
                         _ => None,
                     };
                 }
             });
         action
+    }
+
+    /// Handle the keys and the clicks of the encoding menu and draw it.
+    fn encoding_menu(&mut self, ctx: &egui::Context, area: egui::Rect, cell: Cell) {
+        let events = ctx.input(|i| i.events.clone());
+        let mut accept = false;
+        let v = &mut self.view;
+        let last = encodings::MENU.len() - 1;
+        for event in events {
+            if let Event::Key {
+                key, pressed: true, ..
+            } = event
+            {
+                match key {
+                    Key::ArrowUp => v.menu_selected = encodings::step(v.menu_selected, -1),
+                    Key::ArrowDown => v.menu_selected = encodings::step(v.menu_selected, 1),
+                    Key::Home => v.menu_selected = 0,
+                    Key::End => v.menu_selected = last,
+                    Key::Enter => accept = true,
+                    Key::Escape => v.menu_open = false,
+                    _ => {}
+                }
+            }
+        }
+        let rect = chrome::menu_rect(area, cell, encodings::MENU.len());
+        let click = ctx.input(|i| {
+            i.pointer
+                .primary_clicked()
+                .then(|| i.pointer.interact_pos())
+                .flatten()
+        });
+        if let Some(pos) = click {
+            let inner = rect.shrink2(egui::vec2(cell.w, cell.h));
+            if inner.contains(pos) {
+                let (_, first) = chrome::menu_window(rect, cell, self.view.menu_selected);
+                let row = ((pos.y - inner.min.y) / cell.h).floor() as usize + first;
+                if row < encodings::MENU.len() {
+                    self.view.menu_selected = row;
+                    accept = true;
+                }
+            } else if !rect.contains(pos) {
+                self.view.menu_open = false;
+            }
+        }
+        if accept {
+            self.view.menu_open = false;
+            self.view.encoding = encodings::encoding_at(self.view.menu_selected);
+            if let Some(location) = self.location.clone() {
+                self.start_load(ctx, location);
+            }
+        }
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("encoding-menu"),
+        ));
+        chrome::draw_encoding_menu(
+            &painter,
+            area,
+            cell,
+            self.palette,
+            &encodings::MENU,
+            self.view.menu_selected,
+        );
+        ctx.request_repaint();
     }
 
     /// Run the search of the dialog and close it.
@@ -797,6 +1004,9 @@ impl eframe::App for ViewerApp {
         while let Ok((generation, result)) = self.load_rx.try_recv() {
             self.handle_result(&ctx, generation, result);
         }
+        while let Ok((id, step, found)) = self.nav_rx.try_recv() {
+            self.handle_neighbor(&ctx, id, step, found);
+        }
         self.poll_search();
         if ctx.input(|i| {
             i.events
@@ -805,7 +1015,7 @@ impl eframe::App for ViewerApp {
         }) {
             self.view.status.clear();
         }
-        let actions = if self.view.search_open {
+        let actions = if self.view.search_open || self.view.menu_open {
             Vec::new()
         } else {
             self.actions(&ctx)
@@ -858,6 +1068,10 @@ impl eframe::App for ViewerApp {
                     );
                 }
             });
+        if self.view.menu_open && self.is_text_file() {
+            let area = ctx.content_rect();
+            self.encoding_menu(&ctx, area, cell);
+        }
         if self.view.search_open && self.is_text_view() {
             let area = ctx.content_rect();
             self.search_dialog(&ctx, area, cell);

@@ -6,13 +6,13 @@
 pub mod audio;
 pub mod font;
 mod hex;
-mod images;
+pub(crate) mod images;
 mod list;
 pub mod pdf;
 pub mod preview;
 #[cfg(test)]
 mod robust;
-mod text;
+pub(crate) mod text;
 pub mod tool;
 pub mod video;
 
@@ -76,6 +76,9 @@ pub struct Options {
     /// The previewers of the config. They have priority over the
     /// built-in previews.
     pub previewers: Vec<tuifile_core::config::Preview>,
+    /// The encoding that the user selected for a text file. With
+    /// `None`, the viewer detects the encoding.
+    pub encoding: Option<&'static encoding_rs::Encoding>,
 }
 
 /// The content that the viewer shows.
@@ -335,6 +338,7 @@ async fn load_file(
     if kind == Kind::Text
         && location.is_local()
         && size > LARGE_TEXT
+        && options.encoding.is_none_or(|e| e == encoding_rs::UTF_8)
         && !is_markdown(name)
         && text::Structured::from_extension(&extension_lower(name)).is_none()
         && let Some(loaded) = text::load_mapped(path, &bytes, size, None, cancel)?
@@ -488,6 +492,7 @@ mod tests {
     const OPTIONS: Options = Options {
         dark: true,
         previewers: Vec::new(),
+        encoding: None,
     };
 
     fn run(location: &Location) -> Result<Loaded, LoadError> {

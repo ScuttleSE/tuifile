@@ -7,10 +7,12 @@
 mod app;
 mod chrome;
 mod colors;
+mod encodings;
 mod fonts;
 mod highlight;
 mod ipc;
 mod load;
+mod neighbor;
 mod search;
 mod views;
 

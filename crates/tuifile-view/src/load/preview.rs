@@ -242,6 +242,7 @@ mod tests {
         let options = Options {
             dark: true,
             previewers,
+            encoding: None,
         };
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -452,6 +453,7 @@ mod tests {
                 PreviewOutput::Text,
                 10,
             )],
+            encoding: None,
         };
         let l = tokio::runtime::Builder::new_current_thread()
             .enable_all()

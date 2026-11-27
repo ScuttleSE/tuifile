@@ -226,6 +226,23 @@ impl TextDoc {
 ///
 /// It tries UTF-8 first. It uses a detector for other encodings.
 pub fn decode_text(bytes: &[u8]) -> (String, String) {
+    decode_text_with(bytes, None)
+}
+
+/// Decode bytes to text with an encoding that the user selected.
+///
+/// With `None`, the function detects the encoding as `decode_text`
+/// does. With an encoding, the function uses it and removes a byte
+/// order mark of the same encoding. Wrong bytes give the replacement
+/// character.
+pub fn decode_text_with(
+    bytes: &[u8],
+    forced: Option<&'static encoding_rs::Encoding>,
+) -> (String, String) {
+    if let Some(enc) = forced {
+        let (text, _) = enc.decode_with_bom_removal(bytes);
+        return (text.into_owned(), enc.name().to_string());
+    }
     if let Some((enc, _)) = encoding_rs::Encoding::for_bom(bytes) {
         let (text, _) = enc.decode_with_bom_removal(bytes);
         return (text.into_owned(), enc.name().to_string());
@@ -322,7 +339,7 @@ pub(super) fn load_text(
     cancel: &AtomicBool,
 ) -> Result<Loaded, LoadError> {
     let mut bytes = bytes;
-    let (mut text, encoding) = decode_text(&bytes);
+    let (mut text, encoding) = decode_text_with(&bytes, options.encoding);
     let ext = extension_lower(name);
     let mut label = format!("text, {encoding}");
     if let Some(format) = Structured::from_extension(&ext)

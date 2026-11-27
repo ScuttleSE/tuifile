@@ -16,6 +16,7 @@ fn run(path: &Path) -> Result<Loaded, LoadError> {
     let options = Options {
         dark: true,
         previewers: Vec::new(),
+        encoding: None,
     };
     let cancel = AtomicBool::new(false);
     guard_load(|| {

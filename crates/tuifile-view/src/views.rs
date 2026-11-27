@@ -208,11 +208,11 @@ pub fn show(
         }
         Content::Audio(doc) => {
             let cover = doc.cover.as_ref().zip(ready.texture.as_ref());
-            media_view(ui, "audio", &doc.info, cover, sc, p, generation);
+            media_view(ui, "audio", &doc.info, cover, view.turns, sc, p, generation);
         }
         Content::Video(doc) => {
             let thumb = doc.thumb.as_ref().zip(ready.texture.as_ref());
-            media_view(ui, "video", &doc.info, thumb, sc, p, generation);
+            media_view(ui, "video", &doc.info, thumb, view.turns, sc, p, generation);
         }
         Content::List { header, rows } => list_view(ui, header, rows, sc, p, generation),
     }
@@ -229,8 +229,12 @@ fn text_view(
     let font = FontId::monospace(font_size());
     let (char_w, row_h) = metrics(ui, &font);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
-    let digits = doc.len().to_string().len().max(3);
-    let gutter = digits + 2;
+    let digits = if view.line_numbers {
+        doc.len().to_string().len().max(3)
+    } else {
+        0
+    };
+    let gutter = if view.line_numbers { digits + 2 } else { 0 };
     let avail_w = ui.available_width();
     let cols = (((avail_w - 16.0) / char_w).floor() as usize)
         .saturating_sub(gutter)
@@ -316,7 +320,7 @@ fn text_view(
                 let cur = current
                     .filter(|m| m.line == line_no)
                     .map(|m| (m.start, m.end));
-                let number = (row.start == 0).then_some(line_no + 1);
+                let number = (row.start == 0 && view.line_numbers).then_some(line_no + 1);
                 let job = build_job(doc, row, number, digits, &font, p, &matches, cur);
                 let galley = ui.painter().layout_job(job);
                 ui.painter().galley(rect.min, galley, p.fg);
@@ -343,11 +347,13 @@ fn build_job(
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = f32::INFINITY;
-    let gutter = match number {
-        Some(n) => format!("{n:>digits$}  "),
-        None => " ".repeat(digits + 2),
-    };
-    job.append(&gutter, 0.0, TextFormat::simple(font.clone(), p.muted));
+    if digits > 0 {
+        let gutter = match number {
+            Some(n) => format!("{n:>digits$}  "),
+            None => " ".repeat(digits + 2),
+        };
+        job.append(&gutter, 0.0, TextFormat::simple(font.clone(), p.muted));
+    }
     let line = doc.source.line_clip(row.line as usize, MAX_LINE_CHARS * 4);
     let (s, e) = (row.start as usize, (row.end as usize).min(line.len()));
     let spans = doc
@@ -484,11 +490,13 @@ fn list_view(
 
 /// Show a picture and a list of keys and values. Audio files and video
 /// files use this view.
+#[allow(clippy::too_many_arguments)]
 fn media_view(
     ui: &mut egui::Ui,
     id: &'static str,
     info: &[(String, String)],
     cover: Option<(&ImageDoc, &egui::TextureHandle)>,
+    turns: u8,
     sc: &mut Scroller,
     p: Palette,
     generation: u64,
@@ -499,17 +507,12 @@ fn media_view(
     let (_, row_h) = metrics(ui, &FontId::monospace(font_size()));
     let draw_cover = |ui: &mut egui::Ui| {
         if let Some((doc, texture)) = cover {
-            let natural = Vec2::new(doc.width as f32, doc.height as f32);
+            let natural = turned_size(Vec2::new(doc.width as f32, doc.height as f32), turns);
             let fit = (layout.cover_side / natural.x.max(1.0))
                 .min(layout.cover_side / natural.y.max(1.0));
             let (rect, _) = ui.allocate_exact_size(Vec2::splat(layout.cover_side), Sense::hover());
             let target = Rect::from_center_size(rect.center(), natural * fit);
-            ui.painter_at(rect).image(
-                texture.id(),
-                target,
-                Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
-                Color32::WHITE,
-            );
+            draw_turned(&ui.painter_at(rect), texture, target, turns, Color32::WHITE);
         }
     };
     let list = |ui: &mut egui::Ui| {
@@ -556,18 +559,80 @@ fn image_view(
         view.pan += response.drag_delta();
     }
     let ppp = ui.ctx().pixels_per_point();
-    let natural = Vec2::new(doc.width as f32, doc.height as f32) / ppp;
+    let natural = turned_size(Vec2::new(doc.width as f32, doc.height as f32), view.turns) / ppp;
     let fit = (avail.x / natural.x.max(1.0))
         .min(avail.y / natural.y.max(1.0))
         .min(1.0);
     let size = natural * fit * view.zoom;
     let target = Rect::from_center_size(rect.center() + view.pan, size);
-    ui.painter_at(rect).image(
-        texture.id(),
+    draw_turned(
+        &ui.painter_at(rect),
+        texture,
         target,
-        Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        view.turns,
         if doc.mask { p.fg } else { Color32::WHITE },
     );
+}
+
+/// Turn the rotation by a quarter turn. The number of quarter turns
+/// goes clockwise and has a value from 0 to 3.
+pub fn turn(turns: u8, clockwise: bool) -> u8 {
+    if clockwise {
+        (turns + 1) % 4
+    } else {
+        (turns + 3) % 4
+    }
+}
+
+/// The size of a picture after `turns` quarter turns.
+fn turned_size(size: Vec2, turns: u8) -> Vec2 {
+    if turns % 2 == 1 {
+        Vec2::new(size.y, size.x)
+    } else {
+        size
+    }
+}
+
+/// The texture coordinates of the corners after `turns` clockwise
+/// quarter turns. The order of the corners is top left, top right,
+/// bottom right and bottom left.
+fn corner_uvs(turns: u8) -> [egui::Pos2; 4] {
+    let base = [
+        egui::pos2(0.0, 0.0),
+        egui::pos2(1.0, 0.0),
+        egui::pos2(1.0, 1.0),
+        egui::pos2(0.0, 1.0),
+    ];
+    let k = (turns % 4) as usize;
+    std::array::from_fn(|i| base[(i + 4 - k) % 4])
+}
+
+/// Draw a texture in `target` and turn it. The turn changes only the
+/// drawing, not the texture or the file.
+fn draw_turned(
+    painter: &egui::Painter,
+    texture: &egui::TextureHandle,
+    target: Rect,
+    turns: u8,
+    tint: Color32,
+) {
+    let corners = [
+        target.left_top(),
+        target.right_top(),
+        target.right_bottom(),
+        target.left_bottom(),
+    ];
+    let uvs = corner_uvs(turns);
+    let mut mesh = egui::Mesh::with_texture(texture.id());
+    for (pos, uv) in corners.into_iter().zip(uvs) {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos,
+            uv,
+            color: tint,
+        });
+    }
+    mesh.indices.extend([0, 1, 2, 0, 2, 3]);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 /// Show the EXIF fields of an image under the image.
@@ -608,5 +673,60 @@ mod tests {
         let rows = wrap_rows(&doc, 2);
         assert_eq!(rows.len(), 3);
         assert_eq!(rows[1].start, 4);
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+    use crate::load::images::apply_orientation;
+
+    #[test]
+    fn quarter_turns_compose() {
+        assert_eq!(turn(0, true), 1);
+        assert_eq!(turn(3, true), 0);
+        assert_eq!(turn(0, false), 3);
+        assert_eq!(turn(1, false), 0);
+        let mut t = 0;
+        for _ in 0..4 {
+            t = turn(t, true);
+        }
+        assert_eq!(t, 0);
+        assert_eq!(turn(turn(2, true), false), 2);
+    }
+
+    #[test]
+    fn turned_size_swaps_for_odd_turns() {
+        let s = Vec2::new(4.0, 2.0);
+        assert_eq!(turned_size(s, 0), s);
+        assert_eq!(turned_size(s, 1), Vec2::new(2.0, 4.0));
+        assert_eq!(turned_size(s, 2), s);
+        assert_eq!(turned_size(s, 3), Vec2::new(2.0, 4.0));
+    }
+
+    #[test]
+    fn clockwise_turn_moves_the_corners() {
+        let [a, b, c, d] = corner_uvs(0);
+        assert_eq!(corner_uvs(1), [d, a, b, c]);
+        assert_eq!(corner_uvs(2), [c, d, a, b]);
+        assert_eq!(corner_uvs(3), [b, c, d, a]);
+        assert_eq!(corner_uvs(4), corner_uvs(0));
+    }
+
+    #[test]
+    fn user_turn_adds_to_the_exif_orientation() {
+        // Orientation 6 turns the picture 90 degrees clockwise at load.
+        // A user turn of 3 clockwise turns then gives the original.
+        let mut img = image::RgbaImage::new(2, 1);
+        img.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
+        img.put_pixel(1, 0, image::Rgba([0, 0, 255, 255]));
+        let img = image::DynamicImage::ImageRgba8(img);
+        let oriented = apply_orientation(img.clone(), 6);
+        assert_eq!((oriented.width(), oriented.height()), (1, 2));
+        let size = turned_size(Vec2::new(1.0, 2.0), 1);
+        assert_eq!(size, Vec2::new(2.0, 1.0));
+        let back = oriented.rotate270();
+        assert_eq!(back.to_rgba8(), img.to_rgba8());
+        assert_eq!(turn(turn(turn(0, true), true), true), 3);
     }
 }
