@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. UAT 17, UAT 18 and UAT 19 are open. Next step: the user does UAT 17, UAT 18 and UAT 19. Then milestone 15 starts. |
-| Latest handoff | `docs/handoff/0068-text-selection-clipboard.md` |
+| Current milestone | 15. Next step: 15.1. UAT 18 is open. Do it after milestone 20. |
+| Latest handoff | `docs/handoff/0069-plan-milestones-15-20.md` |
 
 ## Milestones
 
@@ -24,7 +24,7 @@
 | 12 | Complete |
 | 13 | Complete |
 | 14 | Complete |
-| 15 | Planned |
+| 15 | Started |
 | 16 | Planned |
 | 17 | Planned |
 | 18 | Planned |
@@ -32,6 +32,25 @@
 | 20 | Planned |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20.
+
+## Steps of milestone 15
+
+File operations. Read `docs/BACKLOG.md` and the section "Integrity of
+files" in `docs/PLAN.md` before each step. The user selected these
+rules:
+
+- Split, combine and secure delete are only in the menu. They have no
+  keys.
+- The default base of the size units is 1024. The units are K, M and G
+  for the two bases.
+
+| Step | Content | State |
+|---|---|---|
+| 15.1 | `tuifile-core` and `tuifile`: the key `size_base` (1000 or 1024) in the config. The panels, the status bar, the dialogs and the job progress use it. Tests. | Planned |
+| 15.2 | `tuifile-core` and `tuifile`: the copy options in the dialogs of F5 and F6. Rename with a pattern, keep the owner, the permissions and the times, links. Integrity tests. Review by Opus. | Planned |
+| 15.3 | `tuifile-core` and `tuifile`: split and combine as jobs, with a checksum file. Menu choices. Integrity tests. Review by Opus. | Planned |
+| 15.4 | `tuifile-core` and `tuifile`: secure delete as a job. The number of passes. A warning for SSDs and copy-on-write file systems. Menu choice. Tests. | Planned |
+| UAT 15 | The user tests milestone 15. | Planned |
 
 ## Steps of milestone 14
 
@@ -256,5 +275,6 @@ to 2.6.
 | 14 | 14 | Approved |
 | 15 | Issue 2 | Approved |
 | 16 | Help screen and icon colors | Approved |
-| 17 | Key trash, directory sizes, long names | Open |
-| 18 | Refresh in one step | Open |
+| 17 | Key trash, directory sizes, long names | Approved |
+| 18 | Refresh in one step | Open. Do it after milestone 20. |
+| 19 | Text selection and clipboard | Approved |

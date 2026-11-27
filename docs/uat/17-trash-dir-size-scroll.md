@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | Requests of the user after UAT 16 |
 | Commit | `6f73915` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 

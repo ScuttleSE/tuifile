@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | None. A change after a request of the user. |
 | Commit | `f244b52` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 

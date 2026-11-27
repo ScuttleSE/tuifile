@@ -45,7 +45,7 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Other notes
 
-<The user writes other notes here.>
+The user moved this UAT to the time after milestone 20.
 
 ## Changes from this UAT
 
