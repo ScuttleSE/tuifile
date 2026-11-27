@@ -69,4 +69,4 @@ the change, each job started immediately.
 
 | No. | Task | Commit | State |
 |---|---|---|---|
-| C1 | Put each new job at the end of queue 1. Replace the button "Add to queue" with "Start now". | see below | Done |
+| C1 | Put each new job at the end of queue 1. Replace the button "Add to queue" with "Start now". | `d5bdaf0` | Done |
