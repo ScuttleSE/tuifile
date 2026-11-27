@@ -1,20 +1,24 @@
-//! Search for files in a local directory tree.
+//! Search for files in a directory tree.
 //!
-//! [`run`] walks the tree in a blocking call. Run it in a background
-//! thread. It sends the results in batches to a sink. A stop flag stops
-//! the search. [`FuzzyFilter`] does the fuzzy match of the result window
-//! and of the quick filter.
+//! [`run`] walks a local tree in a blocking call. Run it in a background
+//! thread. [`run_vfs`] walks a tree in a different VFS, for example an
+//! archive or a server. The two functions send the results in batches
+//! to a sink. A stop flag stops the search. [`FuzzyFilter`] does the
+//! fuzzy match of the result window and of the quick filter.
 
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use nucleo_matcher::pattern::{AtomKind, CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
+use tokio::io::AsyncReadExt;
 
 use crate::config::pattern_set;
+use crate::entry::{Entry, EntryKind};
+use crate::location::Location;
 
 /// The maximum number of hits in one batch.
 pub const MAX_BATCH: usize = 256;
@@ -34,6 +38,15 @@ pub struct FindSpec {
     /// The text in the content of the file. Empty text matches all
     /// files. Lower-case text ignores the case of ASCII letters.
     pub text: String,
+    /// True when `text` is hexadecimal bytes, for example `7f 45 4c 46`.
+    pub hex: bool,
+    /// True to find the files that do not contain the text.
+    pub without_text: bool,
+    /// The maximum depth. The entries in the start directory have the
+    /// depth 1. `None` has no limit.
+    pub max_depth: Option<usize>,
+    /// The filters for the size, the age and the permissions.
+    pub filter: EntryFilter,
     /// The size of a read block in bytes.
     pub block_size: usize,
 }
@@ -45,9 +58,213 @@ impl FindSpec {
             start: start.into(),
             names: "*".to_string(),
             text: String::new(),
+            hex: false,
+            without_text: false,
+            max_depth: None,
+            filter: EntryFilter::default(),
             block_size: DEFAULT_BLOCK,
         }
     }
+}
+
+/// The filters for the metadata of an entry. A filter with the value
+/// `None` matches all entries.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EntryFilter {
+    /// The size must be more than this number of bytes.
+    pub larger: Option<u64>,
+    /// The size must be less than this number of bytes.
+    pub smaller: Option<u64>,
+    /// The entry must be newer than this age.
+    pub newer: Option<Duration>,
+    /// The entry must be older than this age.
+    pub older: Option<Duration>,
+    /// The permissions must match this pattern.
+    pub perms: Option<PermPattern>,
+}
+
+impl EntryFilter {
+    /// Return true when the filter has no condition.
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Return true when the entry matches all conditions. A size
+    /// condition matches only regular files. `now` is the time of the
+    /// start of the search.
+    pub fn matches(
+        &self,
+        kind: EntryKind,
+        size: u64,
+        mtime: SystemTime,
+        mode: u32,
+        now: SystemTime,
+    ) -> bool {
+        if (self.larger.is_some() || self.smaller.is_some()) && kind != EntryKind::File {
+            return false;
+        }
+        if self.larger.is_some_and(|n| size <= n) || self.smaller.is_some_and(|n| size >= n) {
+            return false;
+        }
+        let age = now.duration_since(mtime).unwrap_or(Duration::ZERO);
+        if self.newer.is_some_and(|a| age >= a) || self.older.is_some_and(|a| age <= a) {
+            return false;
+        }
+        self.perms.as_ref().is_none_or(|p| p.matches(mode))
+    }
+}
+
+/// A pattern for the permission bits. It has nine characters in the
+/// form of `ls`, for example `rwxr-x---`. The character `?` matches
+/// all values. Three octal digits, for example `755`, are also correct.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PermPattern {
+    /// The bits that the pattern examines.
+    mask: u32,
+    /// The value of these bits.
+    value: u32,
+}
+
+impl PermPattern {
+    /// Parse a pattern. Give an error text for a bad pattern.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if text.len() == 3 && text.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
+            let value = u32::from_str_radix(text, 8).map_err(|e| e.to_string())?;
+            return Ok(Self { mask: 0o777, value });
+        }
+        let chars: Vec<char> = text.chars().collect();
+        if chars.len() != 9 {
+            return Err(format!(
+                "Permissions \"{text}\": use 9 characters, for example rwxr-x--- or ??x??????, or 3 octal digits"
+            ));
+        }
+        let (mut mask, mut value) = (0, 0);
+        for (i, c) in chars.iter().enumerate() {
+            let bit = 1 << (8 - i);
+            let letter = ['r', 'w', 'x'][i % 3];
+            match *c {
+                '?' => {}
+                '-' => mask |= bit,
+                c if c == letter => {
+                    mask |= bit;
+                    value |= bit;
+                }
+                c => {
+                    return Err(format!(
+                        "Permissions \"{text}\": the character {c} is not correct at position {}",
+                        i + 1
+                    ));
+                }
+            }
+        }
+        Ok(Self { mask, value })
+    }
+
+    /// Return true when the permission bits of `mode` match.
+    pub fn matches(&self, mode: u32) -> bool {
+        mode & self.mask == self.value
+    }
+}
+
+/// Parse a size filter, for example `>10K <2M`. The units K, M, G and T
+/// use the base of [`crate::size::base`]. Give the limits `(larger,
+/// smaller)`.
+pub fn parse_size_filter(text: &str) -> Result<(Option<u64>, Option<u64>), String> {
+    let base = u64::from(crate::size::base());
+    parse_limits(text, "Size", |n| {
+        let (digits, unit) = split_unit(n);
+        let value: u64 = digits.parse().map_err(|_| ())?;
+        let factor = match unit {
+            "" | "B" | "b" => 1,
+            "K" | "k" => base,
+            "M" | "m" => base.pow(2),
+            "G" | "g" => base.pow(3),
+            "T" | "t" => base.pow(4),
+            _ => return Err(()),
+        };
+        value.checked_mul(factor).ok_or(())
+    })
+}
+
+/// Parse an age filter, for example `<7d` or `>1y`. The units are `s`,
+/// `m` (minutes), `h`, `d`, `w` and `y`. Give the limits `(older,
+/// newer)`: `>` gives the minimum age and `<` gives the maximum age.
+pub fn parse_age_filter(text: &str) -> Result<(Option<Duration>, Option<Duration>), String> {
+    let (older, newer) = parse_limits(text, "Age", |n| {
+        let (digits, unit) = split_unit(n);
+        let value: u64 = digits.parse().map_err(|_| ())?;
+        let factor = match unit {
+            "s" => 1,
+            "m" => 60,
+            "h" => 3600,
+            "" | "d" => 86_400,
+            "w" => 7 * 86_400,
+            "y" => 365 * 86_400,
+            _ => return Err(()),
+        };
+        value.checked_mul(factor).ok_or(())
+    })?;
+    Ok((
+        older.map(Duration::from_secs),
+        newer.map(Duration::from_secs),
+    ))
+}
+
+fn split_unit(text: &str) -> (&str, &str) {
+    let at = text
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(text.len());
+    text.split_at(at)
+}
+
+/// Parse words of the form `>N` and `<N`. Give `(more, less)`.
+fn parse_limits(
+    text: &str,
+    what: &str,
+    value: impl Fn(&str) -> Result<u64, ()>,
+) -> Result<(Option<u64>, Option<u64>), String> {
+    let (mut more, mut less) = (None, None);
+    for word in text.split_whitespace() {
+        let bad = || format!("{what} \"{word}\": use >N or <N, for example >10K or <7d");
+        let (slot, rest) = if let Some(r) = word.strip_prefix('>') {
+            (&mut more, r)
+        } else if let Some(r) = word.strip_prefix('<') {
+            (&mut less, r)
+        } else {
+            return Err(bad());
+        };
+        *slot = Some(value(rest.trim()).map_err(|()| bad())?);
+    }
+    Ok((more, less))
+}
+
+/// Parse hexadecimal bytes, for example `7f 45 4C46`. Spaces between
+/// the bytes are optional.
+pub fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
+    let digits: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !digits.len().is_multiple_of(2) {
+        return Err(format!("Hex \"{text}\": the number of digits must be even"));
+    }
+    digits
+        .chunks(2)
+        .map(|p| {
+            std::str::from_utf8(p)
+                .ok()
+                .and_then(|s| u8::from_str_radix(s, 16).ok())
+                .ok_or_else(|| format!("Hex \"{text}\": use only the digits 0-9 and a-f"))
+        })
+        .collect()
+}
+
+/// Check a spec before the search. Give an error text for a bad name
+/// pattern or bad hexadecimal bytes.
+pub fn check(spec: &FindSpec) -> Result<(), String> {
+    if !spec.names.trim().is_empty() {
+        pattern_set(&spec.names)?;
+    }
+    Needle::new(spec)?;
+    Ok(())
 }
 
 /// One entry that matches the search.
@@ -57,6 +274,9 @@ pub struct FindHit {
     pub path: PathBuf,
     /// True when the entry is a directory.
     pub is_dir: bool,
+    /// The metadata of the entry. [`run_vfs`] gives it. [`run`] does
+    /// not.
+    pub entry: Option<Entry>,
 }
 
 /// A message from the search to its sink.
@@ -88,6 +308,17 @@ struct Batcher<F: FnMut(FindEvent)> {
 }
 
 impl<F: FnMut(FindEvent)> Batcher<F> {
+    fn new(sink: F) -> Self {
+        Self {
+            sink,
+            hits: Vec::new(),
+            found: 0,
+            errors: 0,
+            sent_errors: 0,
+            last: Instant::now(),
+        }
+    }
+
     fn flush(&mut self) {
         if !self.hits.is_empty() {
             let hits = std::mem::take(&mut self.hits);
@@ -106,9 +337,13 @@ impl<F: FnMut(FindEvent)> Batcher<F> {
         }
     }
 
-    fn hit(&mut self, path: PathBuf, is_dir: bool) {
+    fn hit(&mut self, path: PathBuf, is_dir: bool, entry: Option<Entry>) {
         self.found += 1;
-        self.hits.push(FindHit { path, is_dir });
+        self.hits.push(FindHit {
+            path,
+            is_dir,
+            entry,
+        });
         self.tick();
     }
 
@@ -116,31 +351,73 @@ impl<F: FnMut(FindEvent)> Batcher<F> {
         self.errors += 1;
         self.tick();
     }
+
+    fn done(mut self, stopped: bool) {
+        self.flush();
+        let (found, errors) = (self.found, self.errors);
+        (self.sink)(FindEvent::Done {
+            found,
+            errors,
+            stopped,
+        });
+    }
+}
+
+/// The checks of a search that do not read the content.
+struct Matchers {
+    names: Option<globset::GlobSet>,
+    needle: Needle,
+    without_text: bool,
+    max_depth: usize,
+    filter: EntryFilter,
+    now: SystemTime,
+}
+
+impl Matchers {
+    fn new(spec: &FindSpec) -> Result<Self, String> {
+        let names = if spec.names.trim().is_empty() {
+            None
+        } else {
+            Some(pattern_set(&spec.names)?)
+        };
+        Ok(Self {
+            names,
+            needle: Needle::new(spec)?,
+            without_text: spec.without_text && !spec.text.is_empty(),
+            max_depth: spec.max_depth.unwrap_or(usize::MAX),
+            filter: spec.filter.clone(),
+            now: SystemTime::now(),
+        })
+    }
+
+    fn name_ok(&self, name: &std::ffi::OsStr) -> bool {
+        self.names
+            .as_ref()
+            .is_none_or(|set| set.is_match(Path::new(name)))
+    }
+
+    /// Return true when the content of the entry must be read.
+    fn needs_content(&self) -> bool {
+        !self.needle.is_empty()
+    }
+
+    /// The result for a file after the read of its content.
+    fn content_ok(&self, found: bool) -> bool {
+        found != self.without_text
+    }
 }
 
 /// Run the search. The call blocks until the search ends or the stop
 /// flag is set. The sink gets the events in order. The last event is
-/// always [`FindEvent::Done`]. An invalid name pattern gives an error
-/// text and no events.
+/// always [`FindEvent::Done`]. An invalid spec gives an error text and
+/// no events.
 pub fn run(spec: &FindSpec, stop: &AtomicBool, sink: impl FnMut(FindEvent)) -> Result<(), String> {
-    let names = if spec.names.trim().is_empty() {
-        None
-    } else {
-        Some(pattern_set(&spec.names)?)
-    };
-    let needle = Needle::new(&spec.text);
-    let block = spec.block_size.max(needle.len().max(1));
-    let mut out = Batcher {
-        sink,
-        hits: Vec::new(),
-        found: 0,
-        errors: 0,
-        sent_errors: 0,
-        last: Instant::now(),
-    };
+    let m = Matchers::new(spec)?;
+    let block = spec.block_size.max(m.needle.len().max(1));
+    let mut out = Batcher::new(sink);
     let mut stopped = false;
-    let mut stack = vec![spec.start.clone()];
-    'walk: while let Some(dir) = stack.pop() {
+    let mut stack = vec![(spec.start.clone(), 1usize)];
+    'walk: while let Some((dir, depth)) = stack.pop() {
         let read = match fs::read_dir(&dir) {
             Ok(r) => r,
             Err(_) => {
@@ -168,22 +445,38 @@ pub fn run(spec: &FindSpec, stop: &AtomicBool, sink: impl FnMut(FindEvent)) -> R
                 }
             };
             let path = item.path();
-            if file_type.is_dir() {
-                stack.push(path.clone());
+            if file_type.is_dir() && depth < m.max_depth {
+                stack.push((path.clone(), depth + 1));
             }
-            let name = item.file_name();
-            let name_ok = names
-                .as_ref()
-                .is_none_or(|set| set.is_match(Path::new(&name)));
-            if !name_ok {
+            if !m.name_ok(&item.file_name()) {
                 continue;
             }
-            if needle.is_empty() {
-                out.hit(path, file_type.is_dir());
+            if !m.filter.is_empty() {
+                let meta = match item.metadata() {
+                    Ok(meta) => meta,
+                    Err(_) => {
+                        out.error();
+                        continue;
+                    }
+                };
+                let entry = Entry::from_metadata(item.file_name(), &meta, None, false);
+                if !m.filter.matches(
+                    entry.kind(),
+                    entry.size(),
+                    entry.mtime(),
+                    entry.mode(),
+                    m.now,
+                ) {
+                    out.tick();
+                    continue;
+                }
+            }
+            if !m.needs_content() {
+                out.hit(path, file_type.is_dir(), None);
             } else if file_type.is_file() {
-                match file_has_text(&path, &needle, block, stop) {
-                    Ok(Some(true)) => out.hit(path, false),
-                    Ok(Some(false)) => out.tick(),
+                match file_has_text(&path, &m.needle, block, stop) {
+                    Ok(Some(found)) if m.content_ok(found) => out.hit(path, false, None),
+                    Ok(Some(_)) => out.tick(),
                     Ok(None) => {
                         stopped = true;
                         break 'walk;
@@ -193,13 +486,73 @@ pub fn run(spec: &FindSpec, stop: &AtomicBool, sink: impl FnMut(FindEvent)) -> R
             }
         }
     }
-    out.flush();
-    let (found, errors) = (out.found, out.errors);
-    (out.sink)(FindEvent::Done {
-        found,
-        errors,
-        stopped,
-    });
+    out.done(stopped);
+    Ok(())
+}
+
+/// Run the search in the VFS of `base`. The search starts at
+/// `base.path`. The field `start` of the spec has no function here. The
+/// hits have the paths in the VFS and the metadata of the entries.
+///
+/// The rules of [`run`] apply. The walk does not follow links to
+/// directories. An invalid spec gives an error text and no events.
+pub async fn run_vfs(
+    spec: &FindSpec,
+    base: &Location,
+    stop: &AtomicBool,
+    sink: impl FnMut(FindEvent),
+) -> Result<(), String> {
+    let m = Matchers::new(spec)?;
+    let block = spec.block_size.max(m.needle.len().max(1));
+    let mut out = Batcher::new(sink);
+    let mut stopped = false;
+    let mut stack = vec![(base.path.clone(), 1usize)];
+    'walk: while let Some((dir, depth)) = stack.pop() {
+        let mut rx = base.vfs.read_dir(&dir, crate::vfs::DEFAULT_BATCH);
+        while let Some(batch) = rx.recv().await {
+            let Ok(batch) = batch else {
+                out.error();
+                continue 'walk;
+            };
+            for entry in batch {
+                if stop.load(Ordering::Relaxed) {
+                    stopped = true;
+                    break 'walk;
+                }
+                let path = dir.join(entry.name());
+                let is_dir = entry.kind() == EntryKind::Dir;
+                if is_dir && depth < m.max_depth {
+                    stack.push((path.clone(), depth + 1));
+                }
+                if !m.name_ok(entry.name())
+                    || !m.filter.matches(
+                        entry.kind(),
+                        entry.size(),
+                        entry.mtime(),
+                        entry.mode(),
+                        m.now,
+                    )
+                {
+                    out.tick();
+                    continue;
+                }
+                if !m.needs_content() {
+                    out.hit(path, is_dir, Some(entry));
+                } else if entry.kind() == EntryKind::File {
+                    match vfs_has_text(base, &path, &m.needle, block, stop).await {
+                        Ok(Some(found)) if m.content_ok(found) => out.hit(path, false, Some(entry)),
+                        Ok(Some(_)) => out.tick(),
+                        Ok(None) => {
+                            stopped = true;
+                            break 'walk;
+                        }
+                        Err(()) => out.error(),
+                    }
+                }
+            }
+        }
+    }
+    out.done(stopped);
     Ok(())
 }
 
@@ -209,13 +562,20 @@ struct Needle {
 }
 
 impl Needle {
-    fn new(text: &str) -> Self {
-        let ignore_case = text == text.to_lowercase();
+    fn new(spec: &FindSpec) -> Result<Self, String> {
+        if spec.hex {
+            return Ok(Self {
+                bytes: parse_hex(&spec.text)?,
+                ignore_case: false,
+            });
+        }
+        let text = &spec.text;
+        let ignore_case = *text == text.to_lowercase();
         let mut bytes = text.as_bytes().to_vec();
         if ignore_case {
             bytes.make_ascii_lowercase();
         }
-        Self { bytes, ignore_case }
+        Ok(Self { bytes, ignore_case })
     }
 
     fn len(&self) -> usize {
@@ -240,6 +600,43 @@ impl Needle {
     }
 }
 
+/// A scan of a stream of blocks for a needle. A match can cross the end
+/// of a block.
+struct Scan<'a> {
+    needle: &'a Needle,
+    buf: Vec<u8>,
+    carry: usize,
+}
+
+impl<'a> Scan<'a> {
+    fn new(needle: &'a Needle, block: usize) -> Self {
+        Self {
+            needle,
+            buf: vec![0u8; needle.len() - 1 + block],
+            carry: 0,
+        }
+    }
+
+    /// The free part of the buffer for the next read.
+    fn space(&mut self) -> &mut [u8] {
+        &mut self.buf[self.carry..]
+    }
+
+    /// Examine the `n` new bytes. Return true at a match.
+    fn advance(&mut self, n: usize) -> bool {
+        let end = self.carry + n;
+        if self.needle.ignore_case {
+            self.buf[self.carry..end].make_ascii_lowercase();
+        }
+        if self.needle.found_in(&self.buf[..end]) {
+            return true;
+        }
+        self.carry = (self.needle.len() - 1).min(end);
+        self.buf.copy_within(end - self.carry..end, 0);
+        false
+    }
+}
+
 /// Read a file in blocks. Return `Ok(None)` when the stop flag is set.
 fn file_has_text(
     path: &Path,
@@ -248,26 +645,43 @@ fn file_has_text(
     stop: &AtomicBool,
 ) -> std::io::Result<Option<bool>> {
     let mut file = File::open(path)?;
-    let keep = needle.len() - 1;
-    let mut buf = vec![0u8; keep + block];
-    let mut carry = 0;
+    let mut scan = Scan::new(needle, block);
     loop {
         if stop.load(Ordering::Relaxed) {
             return Ok(None);
         }
-        let n = file.read(&mut buf[carry..])?;
+        let n = file.read(scan.space())?;
         if n == 0 {
             return Ok(Some(false));
         }
-        let end = carry + n;
-        if needle.ignore_case {
-            buf[carry..end].make_ascii_lowercase();
-        }
-        if needle.found_in(&buf[..end]) {
+        if scan.advance(n) {
             return Ok(Some(true));
         }
-        carry = keep.min(end);
-        buf.copy_within(end - carry..end, 0);
+    }
+}
+
+/// Read a file of a VFS in blocks. Return `Ok(None)` when the stop flag
+/// is set.
+async fn vfs_has_text(
+    base: &Location,
+    path: &Path,
+    needle: &Needle,
+    block: usize,
+    stop: &AtomicBool,
+) -> Result<Option<bool>, ()> {
+    let mut file = base.vfs.open_read(path).await.map_err(|_| ())?;
+    let mut scan = Scan::new(needle, block);
+    loop {
+        if stop.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let n = file.read(scan.space()).await.map_err(|_| ())?;
+        if n == 0 {
+            return Ok(Some(false));
+        }
+        if scan.advance(n) {
+            return Ok(Some(true));
+        }
     }
 }
 
@@ -515,5 +929,115 @@ mod tests {
         assert!(f.matches("Abc"));
         let items = ["same", "same", "same"];
         assert_eq!(fuzzy_rank("same", &items), [0, 1, 2]);
+    }
+
+    #[test]
+    fn depth_limit() {
+        let d = tree();
+        let mut spec = FindSpec::new(d.path());
+        spec.max_depth = Some(1);
+        let (hits, ..) = search(&spec);
+        assert_eq!(names(&hits, d.path()), ["a.txt", "b.rs", "sub"]);
+        spec.max_depth = Some(2);
+        let (hits, ..) = search(&spec);
+        assert_eq!(hits.len(), 5);
+    }
+
+    #[test]
+    fn without_text_and_hex() {
+        let d = tree();
+        let mut spec = FindSpec::new(d.path());
+        spec.text = "hello".into();
+        spec.without_text = true;
+        let (hits, ..) = search(&spec);
+        assert_eq!(names(&hits, d.path()), ["b.rs", "sub/c.TXT"]);
+        spec.without_text = false;
+        spec.hex = true;
+        spec.text = "66 6e 20".into();
+        let (hits, ..) = search(&spec);
+        assert_eq!(names(&hits, d.path()), ["b.rs"]);
+        spec.text = "6".into();
+        assert!(check(&spec).is_err());
+        spec.text = "zz".into();
+        assert!(run(&spec, &AtomicBool::new(false), |_| {}).is_err());
+    }
+
+    #[test]
+    fn size_age_and_permission_filters() {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tree();
+        fs::write(d.path().join("big"), vec![0u8; 3000]).unwrap();
+        fs::set_permissions(d.path().join("b.rs"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mut spec = FindSpec::new(d.path());
+        (spec.filter.larger, spec.filter.smaller) = parse_size_filter(">2K").unwrap();
+        assert_eq!(names(&search(&spec).0, d.path()), ["big"]);
+        (spec.filter.larger, spec.filter.smaller) = parse_size_filter("<8 >5").unwrap();
+        assert_eq!(names(&search(&spec).0, d.path()), ["sub/c.TXT"]);
+        spec.filter = EntryFilter::default();
+        spec.filter.perms = Some(PermPattern::parse("??x??????").unwrap());
+        assert_eq!(
+            names(&search(&spec).0, d.path()),
+            ["b.rs", "sub", "sub/deep"]
+        );
+        spec.filter.perms = Some(PermPattern::parse("755").unwrap());
+        assert!(names(&search(&spec).0, d.path()).contains(&"b.rs".to_string()));
+        spec.filter = EntryFilter::default();
+        (spec.filter.older, spec.filter.newer) = parse_age_filter("<1h").unwrap();
+        assert_eq!(search(&spec).0.len(), 7);
+        (spec.filter.older, spec.filter.newer) = parse_age_filter(">1d").unwrap();
+        assert_eq!(search(&spec).0.len(), 0);
+    }
+
+    #[test]
+    fn filter_parsers() {
+        assert_eq!(parse_size_filter("").unwrap(), (None, None));
+        assert_eq!(parse_size_filter(">1M").unwrap().0, Some(1024 * 1024));
+        assert!(parse_size_filter("10K").is_err());
+        assert!(parse_size_filter(">10X").is_err());
+        assert_eq!(
+            parse_age_filter(">2w <1y").unwrap(),
+            (
+                Some(Duration::from_secs(14 * 86_400)),
+                Some(Duration::from_secs(365 * 86_400))
+            )
+        );
+        assert!(parse_age_filter("<").is_err());
+        assert!(PermPattern::parse("rwx").is_err());
+        assert!(PermPattern::parse("rwxrwxrwz").is_err());
+        let p = PermPattern::parse("rw-r--r--").unwrap();
+        assert!(p.matches(0o100644));
+        assert!(!p.matches(0o100664));
+        assert_eq!(parse_hex("7f454C46").unwrap(), [0x7f, 0x45, 0x4c, 0x46]);
+    }
+
+    #[tokio::test]
+    async fn vfs_search_matches_local_search() {
+        let d = tree();
+        let base = Location::local(d.path());
+        let mut spec = FindSpec::new(d.path());
+        spec.text = "hello".into();
+        let mut hits = Vec::new();
+        let mut done = None;
+        run_vfs(&spec, &base, &AtomicBool::new(false), |e| match e {
+            FindEvent::Hits(h) => hits.extend(h),
+            FindEvent::Done { found, stopped, .. } => done = Some((found, stopped)),
+            FindEvent::Errors(_) => {}
+        })
+        .await
+        .unwrap();
+        assert_eq!(done, Some((2, false)));
+        assert_eq!(names(&hits, d.path()), ["a.txt", "sub/deep/d.md"]);
+        assert!(hits.iter().all(|h| h.entry.is_some()));
+        spec.text.clear();
+        spec.max_depth = Some(1);
+        hits.clear();
+        run_vfs(&spec, &base, &AtomicBool::new(false), |e| {
+            if let FindEvent::Hits(h) = e {
+                hits.extend(h);
+            }
+        })
+        .await
+        .unwrap();
+        assert_eq!(names(&hits, d.path()), ["a.txt", "b.rs", "sub"]);
     }
 }
