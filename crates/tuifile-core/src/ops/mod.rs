@@ -20,8 +20,8 @@ mod upload;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
 pub use compare::run_compare;
 pub use copy::{
@@ -45,10 +45,31 @@ pub use split::{
 pub use trash::move_to_trash;
 pub use upload::{run_download, run_upload, run_vfs_delete};
 
-/// A stop signal for a job. Clones share the same signal.
+/// The stop signal and the pause signal of a job. Clones share the same
+/// signals.
+///
+/// A job calls [`Control::is_stopped`] at each check. While the job is
+/// paused, this call waits. Thus a pause applies at the same points as a
+/// stop, and a paused job keeps its files in a correct state.
 #[derive(Debug, Clone, Default)]
 pub struct Control {
-    stop: Arc<AtomicBool>,
+    inner: Arc<Signals>,
+}
+
+#[derive(Debug, Default)]
+struct Signals {
+    stop: AtomicBool,
+    paused: AtomicBool,
+    lock: Mutex<()>,
+    wake: Condvar,
+}
+
+impl Signals {
+    /// Wake the job that waits in a pause.
+    fn notify(&self) {
+        let _guard = self.lock.lock().unwrap_or_else(PoisonError::into_inner);
+        self.wake.notify_all();
+    }
 }
 
 impl Control {
@@ -57,14 +78,45 @@ impl Control {
         Self::default()
     }
 
-    /// Set the signal. The job stops at the next check.
+    /// Set the stop signal. The job stops at the next check. A paused job
+    /// continues and then stops.
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.inner.stop.store(true, Ordering::Relaxed);
+        self.inner.notify();
     }
 
-    /// True when the signal is set.
+    /// Pause the job at the next check.
+    pub fn pause(&self) {
+        self.inner.paused.store(true, Ordering::Relaxed);
+    }
+
+    /// Continue a paused job.
+    pub fn resume(&self) {
+        self.inner.paused.store(false, Ordering::Relaxed);
+        self.inner.notify();
+    }
+
+    /// True when the job must pause.
+    pub fn is_paused(&self) -> bool {
+        self.inner.paused.load(Ordering::Relaxed)
+    }
+
+    /// True when the stop signal is set. While the job is paused and not
+    /// stopped, this call waits.
     pub fn is_stopped(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
+        let s = &*self.inner;
+        if s.paused.load(Ordering::Relaxed) && !s.stop.load(Ordering::Relaxed) {
+            let mut guard = s.lock.lock().unwrap_or_else(PoisonError::into_inner);
+            while s.paused.load(Ordering::Relaxed) && !s.stop.load(Ordering::Relaxed) {
+                // The timeout is a guard against a lost wake signal.
+                guard = s
+                    .wake
+                    .wait_timeout(guard, std::time::Duration::from_millis(200))
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .0;
+            }
+        }
+        s.stop.load(Ordering::Relaxed)
     }
 }
 
@@ -226,5 +278,50 @@ impl std::error::Error for OpError {
             OpError::Io { source, .. } => Some(source),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod control_tests {
+    use super::Control;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn pause_waits_until_resume() {
+        let ctl = Control::new();
+        ctl.pause();
+        assert!(ctl.is_paused());
+        let job = ctl.clone();
+        let t = std::thread::spawn(move || {
+            let start = Instant::now();
+            let stopped = job.is_stopped();
+            (stopped, start.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        ctl.resume();
+        let (stopped, waited) = t.join().unwrap();
+        assert!(!stopped);
+        assert!(waited >= Duration::from_millis(90), "{waited:?}");
+        assert!(!ctl.is_paused());
+    }
+
+    #[test]
+    fn stop_ends_a_pause() {
+        let ctl = Control::new();
+        ctl.pause();
+        let job = ctl.clone();
+        let t = std::thread::spawn(move || job.is_stopped());
+        std::thread::sleep(Duration::from_millis(50));
+        ctl.stop();
+        assert!(t.join().unwrap());
+    }
+
+    #[test]
+    fn no_pause_does_not_wait() {
+        let ctl = Control::new();
+        assert!(!ctl.is_stopped());
+        ctl.stop();
+        assert!(ctl.is_stopped());
     }
 }
