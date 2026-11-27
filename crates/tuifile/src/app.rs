@@ -46,6 +46,7 @@ use crate::{
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
+    joblist::{JobList, JobListAction},
     keymap::{self, Keymap},
     menu::{
         AssocMenu, ConnectMenu, DirMenu, DirMenuKind, MenuAction, MenuLayout, MenuOutcome,
@@ -54,7 +55,7 @@ use crate::{
     menubar::{self, DropLayout, MenuBar, MenuBarAction},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     multi_rename::{FOCUS_CANCEL, MultiRename, RenameAction},
-    ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Placement, Question},
+    ops::{Answer, Job, JobEvent, JobId, JobQueue, JobSpec, Placement, Question},
     panel::{LoadFail, Panel, PanelId, Row, Tab},
     preview::{self, Preview},
     state::{SavedState, Side, StartPlan},
@@ -571,8 +572,11 @@ pub struct App {
     menu_keys: Keymap,
     menu_bar_keys: Keymap,
     help_keys: Keymap,
+    job_list_keys: Keymap,
     /// The open help screen, if any.
     pub help: Option<Help>,
+    /// The open job list, if any.
+    pub job_list: Option<JobList>,
     /// The open menu bar, if any.
     pub menu_bar: Option<MenuBar>,
     /// A function that the app calls after each change of the theme.
@@ -728,7 +732,9 @@ impl App {
             menu_keys: Keymap::menu(),
             menu_bar_keys: Keymap::menu_bar(),
             help_keys: Keymap::help(),
+            job_list_keys: Keymap::job_list(),
             help: None,
+            job_list: None,
             menu_bar: None,
             quit: false,
             dirty: true,
@@ -1152,13 +1158,8 @@ impl App {
             Action::MakeDir => self.open_make_dir(),
             Action::Trash => self.open_remove(self.f8_deletes),
             Action::Delete => self.open_remove(true),
-            Action::ShowJobs => {
-                if self.jobs.running().is_some() {
-                    self.progress_hidden = false;
-                } else {
-                    self.status_message = Some(("No job runs".into(), Severity::Info));
-                }
-            }
+            Action::ShowJobs => self.job_list = Some(JobList::default()),
+            Action::JobList(a) => self.handle_job_list_action(a),
             Action::ActivatePanel(panel) => self.active = panel,
             Action::ClickRow { panel, row } => {
                 self.active = panel;
@@ -1354,6 +1355,7 @@ impl App {
             return m.focused_input_mut().map(|i| (i, false));
         }
         let overlay = self.help.is_some()
+            || self.job_list.is_some()
             || self.menu_bar.is_some()
             || self.theme_menu.is_some()
             || self.dir_menu.is_some()
@@ -2839,6 +2841,7 @@ impl App {
     /// True when the progress dialog shows and gets the keys.
     pub fn progress_visible(&self) -> bool {
         self.dialogs.is_empty()
+            && self.job_list.is_none()
             && !self.progress_hidden
             && self.jobs.running().is_some_and(|r| r.show_progress())
     }
@@ -2849,9 +2852,11 @@ impl App {
             return;
         };
         let title = self.jobs.get(id).map_or("Job", |j| j.job.spec.title());
-        let shown = self.dialogs.iter().any(
-            |d| matches!(d.purpose, Purpose::JobError(i) | Purpose::JobConflict(i) if i == id),
-        );
+        // One question shows at a time. The next shows after the answer.
+        let shown = self
+            .dialogs
+            .iter()
+            .any(|d| matches!(d.purpose, Purpose::JobError(_) | Purpose::JobConflict(_)));
         if shown {
             return;
         }
@@ -3958,10 +3963,69 @@ impl App {
             ("Multi-rename", vec![&self.rename_keys]),
             ("Quick filter", vec![&self.filter_keys]),
             ("Help screen", vec![&self.help_keys]),
+            ("Job list", vec![&self.job_list_keys]),
         ];
         let mut help = Help::new(&groups);
         help.set_page(ui::help_rows(self.screen));
         self.help = Some(help);
+    }
+
+    /// Do an action in the job list.
+    fn handle_job_list_action(&mut self, action: JobListAction) {
+        let Some(list) = &mut self.job_list else {
+            return;
+        };
+        let id = list.selected(self.jobs.jobs());
+        match action {
+            JobListAction::Close => {
+                self.job_list = None;
+                // The progress dialog stays hidden after the job list.
+                self.progress_hidden = true;
+            }
+            JobListAction::Pause => {
+                if let Some(id) = id {
+                    self.jobs.toggle_pause(id);
+                }
+            }
+            JobListAction::Stop => {
+                if let Some(id) = id {
+                    self.jobs.stop(id, &self.tx);
+                }
+            }
+            JobListAction::MoveUp | JobListAction::MoveDown => {
+                let delta = if action == JobListAction::MoveUp {
+                    -1
+                } else {
+                    1
+                };
+                if let Some(id) = id
+                    && !self.jobs.move_job(id, delta, &self.tx)
+                {
+                    self.job_list_refused(id);
+                }
+            }
+            JobListAction::NextQueue => {
+                if let Some(id) = id {
+                    let next = self.jobs.get(id).map(|j| j.placement.next());
+                    if !next.is_some_and(|p| self.jobs.set_placement(id, p, &self.tx)) {
+                        self.job_list_refused(id);
+                    }
+                }
+            }
+            _ => list.navigate(self.jobs.jobs(), action),
+        }
+        self.show_question();
+        self.dirty = true;
+    }
+
+    /// Tell the user why a job cannot move.
+    fn job_list_refused(&mut self, id: JobId) {
+        if self.jobs.get(id).is_some_and(|j| j.is_started()) {
+            self.status_message = Some((
+                "The job started. Only a job that waits can move".into(),
+                Severity::Warn,
+            ));
+        }
     }
 
     /// Do an action in the help screen.
@@ -4003,6 +4067,10 @@ impl App {
                     }
                 } else if self.help.is_some() {
                     if let Some(action) = self.help_keys.help_action(&key) {
+                        self.handle_action(action);
+                    }
+                } else if self.job_list.is_some() {
+                    if let Some(action) = self.job_list_keys.action(&key) {
                         self.handle_action(action);
                     }
                 } else if self.menu_bar.is_some() {
@@ -4277,7 +4345,11 @@ impl App {
         let Some(h) = self.hover else {
             return false;
         };
-        if self.viewer.is_some() || self.help.is_some() || self.multi_rename.is_some() {
+        if self.viewer.is_some()
+            || self.help.is_some()
+            || self.job_list.is_some()
+            || self.multi_rename.is_some()
+        {
             return false;
         }
         let Some(areas) = ui::Areas::new(self.screen) else {
@@ -4401,6 +4473,21 @@ impl App {
                 _ => return,
             };
             self.handle_action(Action::Help(HelpAction::Scroll(delta)));
+            return;
+        }
+        if self.job_list.is_some() {
+            let action = match m.kind {
+                MouseKind::WheelUp => JobListAction::Up,
+                MouseKind::WheelDown => JobListAction::Down,
+                MouseKind::Left => {
+                    match ui::job_list_row(self.screen, self.jobs.jobs().len(), m.col, m.row) {
+                        Some(row) => JobListAction::Select(row),
+                        None => return,
+                    }
+                }
+                _ => return,
+            };
+            self.handle_action(Action::JobList(action));
             return;
         }
         if self.menu_bar.is_some() {
@@ -5079,10 +5166,12 @@ mod tests {
             source_panel: Some(0),
             select: None,
         });
-        // Esc in the progress dialog hides it. F12 shows it again.
-        app.progress_hidden = true;
+        // F12 opens the job list. Esc closes it.
         app.handle_input(key(KeyCode::F(12)));
-        assert!(!app.progress_hidden);
+        assert!(app.job_list.is_some());
+        assert!(!app.progress_visible());
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.job_list.is_none());
         app.handle_action(Action::Quit);
         assert!(!app.quit);
         assert!(matches!(app.dialogs[0].purpose, Purpose::Quit));
@@ -5090,10 +5179,105 @@ mod tests {
         assert!(app.dialogs.is_empty());
         run_jobs(&mut app, &mut rx).await;
         assert!(!app.quit);
-        app.handle_action(Action::ShowJobs);
-        assert!(matches!(&app.status_message, Some((m, _)) if m == "No job runs"));
         app.handle_action(Action::Quit);
         assert!(app.quit);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn questions_of_two_jobs_show_one_after_the_other() {
+        use crossterm::event::KeyCode;
+        use tuifile_core::ops::{CopyOptions, Mode};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        for n in ["s1", "s2"] {
+            let t = dir.path().join(format!("t{n}"));
+            std::fs::create_dir(&t).expect("dir");
+            std::fs::write(dir.path().join(n), b"new").expect("write");
+            std::fs::write(t.join(n), b"old").expect("write");
+            app.push_job(Job {
+                spec: JobSpec::Transfer {
+                    mode: Mode::Copy,
+                    sources: vec![dir.path().join(n)],
+                    dest: t,
+                    check_content: false,
+                    copy: CopyOptions::default(),
+                },
+                source_panel: None,
+                select: None,
+            });
+        }
+        // The two jobs run at the same time. Each job asks.
+        while app
+            .jobs
+            .jobs()
+            .iter()
+            .filter(|j| j.question.is_some())
+            .count()
+            < 2
+        {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        assert_eq!(app.dialogs.len(), 1);
+        // "o" overwrites. Then the question of the other job shows.
+        app.handle_input(key(KeyCode::Char('o')));
+        assert_eq!(app.dialogs.len(), 1);
+        assert!(matches!(app.dialogs[0].purpose, Purpose::JobConflict(_)));
+        app.handle_input(key(KeyCode::Char('o')));
+        run_jobs(&mut app, &mut rx).await;
+        for n in ["s1", "s2"] {
+            let t = dir.path().join(format!("t{n}")).join(n);
+            assert_eq!(std::fs::read(t).expect("read"), b"new");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn job_list_keys_change_the_queue() {
+        use crate::ops::{JobState, Placement};
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        let mk = |n: &str| Job {
+            spec: JobSpec::MakeDir {
+                path: dir.path().join(n),
+            },
+            source_panel: Some(0),
+            select: None,
+        };
+        // A paused job blocks queue 1. Thus the other jobs wait.
+        app.push_job_at(mk("a"), Placement::Queue(1));
+        app.handle_input(key(KeyCode::F(12)));
+        app.handle_input(key(KeyCode::Char(' ')));
+        let a = app.jobs.jobs()[0].id;
+        app.push_job_at(mk("b"), Placement::Queue(1));
+        app.push_job_at(mk("c"), Placement::Queue(1));
+        let ids = |app: &App| app.jobs.jobs().iter().map(|j| j.id).collect::<Vec<_>>();
+        let (b, c) = (ids(&app)[1], ids(&app)[2]);
+        // Select c and move it up.
+        app.handle_input(key(KeyCode::End));
+        let ctrl_up = Input::Key(KeyEvent::new(KeyCode::Up, KeyModifiers::CONTROL));
+        app.handle_input(ctrl_up);
+        assert_eq!(ids(&app), vec![a, c, b]);
+        // The selection stays on c. Q moves it to queue 2. It starts.
+        app.handle_input(key(KeyCode::Char('q')));
+        assert_eq!(
+            app.jobs.get(c).map(|j| j.placement),
+            Some(Placement::Queue(2))
+        );
+        // Del stops b, which waits. It leaves the list.
+        app.handle_input(key(KeyCode::End));
+        app.handle_input(key(KeyCode::Delete));
+        assert!(app.jobs.get(b).is_none());
+        // Space continues a.
+        app.handle_input(key(KeyCode::Home));
+        assert_eq!(app.jobs.get(a).map(|j| j.state()), Some(JobState::Paused));
+        app.handle_input(key(KeyCode::Char(' ')));
+        run_jobs(&mut app, &mut rx).await;
+        assert!(dir.path().join("a").is_dir());
+        assert!(!dir.path().join("b").exists());
+        assert!(dir.path().join("c").is_dir());
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.job_list.is_none());
     }
 
     #[test]

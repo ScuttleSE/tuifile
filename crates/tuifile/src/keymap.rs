@@ -8,6 +8,7 @@ use crate::{
     action::{Action, FilterAction},
     dialog::{DialogAction, EditAction},
     help::HelpAction,
+    joblist::JobListAction,
     menu::MenuAction,
     menubar::MenuBarAction,
     multi_rename::RenameAction,
@@ -464,6 +465,38 @@ impl Keymap {
             return Some(a);
         }
         text_char(event).map(|c| Action::Help(HelpAction::Char(c)))
+    }
+
+    /// Make the keymap of the job list.
+    pub fn job_list() -> Self {
+        let none = KeyModifiers::NONE;
+        let ctrl = KeyModifiers::CONTROL;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Up, none, JobListAction::Up),
+            (KeyCode::Down, none, JobListAction::Down),
+            (KeyCode::Home, none, JobListAction::Home),
+            (KeyCode::End, none, JobListAction::End),
+            (KeyCode::PageUp, none, JobListAction::Home),
+            (KeyCode::PageDown, none, JobListAction::End),
+            (KeyCode::Char(' '), none, JobListAction::Pause),
+            (KeyCode::Char('p'), none, JobListAction::Pause),
+            (KeyCode::Delete, none, JobListAction::Stop),
+            (KeyCode::Char('s'), none, JobListAction::Stop),
+            (KeyCode::Up, ctrl, JobListAction::MoveUp),
+            (KeyCode::Down, ctrl, JobListAction::MoveDown),
+            (KeyCode::Char('-'), none, JobListAction::MoveUp),
+            (KeyCode::Char('+'), none, JobListAction::MoveDown),
+            (KeyCode::Char('q'), none, JobListAction::NextQueue),
+            (KeyCode::Esc, none, JobListAction::Close),
+            (KeyCode::Enter, none, JobListAction::Close),
+            (KeyCode::F(10), none, JobListAction::Close),
+            (KeyCode::F(12), none, JobListAction::Close),
+        ];
+        for (code, modifiers, action) in table {
+            k.bind(KeyChord::new(code, modifiers), Action::JobList(action));
+        }
+        k
     }
 
     /// Make the keymap of the open menu bar.

@@ -24,9 +24,10 @@ use crate::{
     app::{App, Severity},
     dialog::{Dialog, PROGRESS_BUTTONS, Purpose, Tone},
     help::{Help, HelpRow},
+    joblist::JobList,
     menubar::MENUS,
     multi_rename::{self as mr, MultiRename},
-    ops::JobInfo,
+    ops::{JobInfo, JobState},
     panel::{Panel, Row},
     preview::{Body, Preview},
     theme::Theme,
@@ -215,6 +216,9 @@ fn draw_screen(frame: &mut Frame, app: &App) {
     if let Some(h) = &app.help {
         draw_help(frame, area, h, t);
     }
+    if let Some(l) = &app.job_list {
+        draw_job_list(frame, area, l, app.jobs.jobs(), t);
+    }
     if let Some(d) = app.dialogs.last() {
         draw_dialog(frame, area, d, t);
     } else if app.progress_visible()
@@ -224,6 +228,132 @@ fn draw_screen(frame: &mut Frame, app: &App) {
         let d = progress_dialog(r, others, app.progress_selected);
         draw_dialog(frame, area, &d, t);
     }
+}
+
+/// The area of the job list. Its height follows the number of jobs.
+fn job_list_area(screen: Rect, jobs: usize) -> Rect {
+    let width = screen.width.saturating_sub(4).min(100);
+    // The border, the header, the hint and one row for each job.
+    let want = u16::try_from(jobs.max(1))
+        .unwrap_or(u16::MAX)
+        .saturating_add(4);
+    let height = want.min(screen.height.saturating_sub(2));
+    Rect {
+        x: screen.x + (screen.width - width) / 2,
+        y: screen.y + (screen.height - height) / 2,
+        width,
+        height,
+    }
+}
+
+/// The index of the job at a cell of the job list, if any.
+pub fn job_list_row(screen: Rect, jobs: usize, col: u16, row: u16) -> Option<usize> {
+    let area = job_list_area(screen, jobs);
+    let first = area.y + 2;
+    let rows = area.height.saturating_sub(4);
+    let inside = col > area.x && col + 1 < area.x + area.width;
+    (inside && row >= first && row < first + rows)
+        .then(|| usize::from(row - first))
+        .filter(|&i| i < jobs)
+}
+
+/// The text of one row of the job list.
+pub fn job_row_text(j: &JobInfo) -> (String, String) {
+    let p = &j.progress;
+    let name = p
+        .current
+        .file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
+    let mut left = format!(
+        "{:>3}  {:<8} {:<16} {:<14}",
+        j.id,
+        j.placement.label(),
+        j.state().label(),
+        j.job.spec.title()
+    );
+    if j.is_started() {
+        left.push_str(&format!(" {:>3}%", j.percent()));
+        if p.bytes_total > 0 {
+            left.push_str(&format!(
+                "  {} of {}",
+                human_size(p.bytes_done),
+                human_size(p.bytes_total)
+            ));
+        }
+    } else {
+        left.push_str("     ");
+    }
+    (left, name)
+}
+
+/// Draw the job list: a header, one row for each job and a hint.
+fn draw_job_list(frame: &mut Frame, screen: Rect, list: &JobList, jobs: &[JobInfo], t: &Theme) {
+    let area = job_list_area(screen, jobs.len());
+    let base = base_style(t);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            " Jobs ",
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    frame.render_widget(Clear, area);
+    frame.render_widget(block, area);
+    let width = usize::from(area.width.saturating_sub(2));
+    let rows = usize::from(area.height.saturating_sub(4)).max(1);
+    let mut lines = vec![Line::from(Span::styled(
+        fit(
+            "  No.  Place    State            Job            Done  File",
+            width,
+        ),
+        Style::default().fg(t.muted),
+    ))];
+    let selected = list.index(jobs);
+    let top = selected.map_or(0, |i| i.saturating_sub(rows - 1));
+    if jobs.is_empty() {
+        lines.push(Line::from(Span::styled(
+            fit("  No jobs.", width),
+            Style::default().fg(t.muted),
+        )));
+    }
+    for (i, j) in jobs.iter().enumerate().skip(top).take(rows) {
+        let (left, name) = job_row_text(j);
+        let left_width = left.width() + 2;
+        let style = if Some(i) == selected {
+            Style::default().fg(t.fg).bg(t.cursor)
+        } else {
+            match j.state() {
+                JobState::Asks | JobState::Stopping => base.fg(t.warn),
+                JobState::Paused | JobState::Waiting | JobState::Blocked => base.fg(t.muted),
+                JobState::Running => base,
+            }
+        };
+        lines.push(Line::from(Span::styled(
+            fit(
+                &format!(" {left} {}", fit(&name, width.saturating_sub(left_width))),
+                width,
+            ),
+            style,
+        )));
+    }
+    while lines.len() <= rows {
+        lines.push(Line::default());
+    }
+    lines.push(Line::from(Span::styled(
+        fit(
+            " Space Pause/continue   Del Stop   Ctrl+↑↓ Order   Q Queue   Esc Close",
+            width,
+        ),
+        Style::default().fg(t.muted),
+    )));
+    let inner = Rect {
+        x: area.x + 1,
+        y: area.y + 1,
+        width: area.width.saturating_sub(2),
+        height: area.height.saturating_sub(2),
+    };
+    frame.render_widget(Paragraph::new(lines).style(base), inner);
 }
 
 /// The area of the help screen: the screen without a margin.

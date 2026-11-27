@@ -3,8 +3,8 @@
 use tuifile_core::SortKey;
 
 use crate::{
-    dialog::DialogAction, help::HelpAction, menu::MenuAction, menubar::MenuBarAction,
-    multi_rename::RenameAction, panel::PanelId, viewer::ViewerAction,
+    dialog::DialogAction, help::HelpAction, joblist::JobListAction, menu::MenuAction,
+    menubar::MenuBarAction, multi_rename::RenameAction, panel::PanelId, viewer::ViewerAction,
 };
 
 /// An action of the quick filter line.
@@ -240,6 +240,8 @@ pub enum Action {
     ShowHelp,
     /// An action in the help screen.
     Help(HelpAction),
+    /// An action in the job list.
+    JobList(JobListAction),
 }
 
 /// The actions that the config can bind to a key, with their names.
@@ -381,7 +383,7 @@ impl Action {
                 "Move the selected entries to the trash. With `trash = false`, delete them."
             }
             Self::Delete => "Delete the selected entries permanently.",
-            Self::ShowJobs => "Show the progress dialog of the running job.",
+            Self::ShowJobs => "Show the job list.",
             Self::ActivatePanel(_) => "Make a panel the active panel.",
             Self::ClickRow { .. } => "Move the cursor to the row of a click.",
             Self::OpenRow { .. } => "Open the entry in the row of a double click.",
@@ -434,6 +436,7 @@ impl Action {
             Self::About => "Show the version of the program.",
             Self::ShowHelp => "Show the help screen with the keys.",
             Self::Help(a) => a.description(),
+            Self::JobList(a) => a.description(),
         }
     }
 }
@@ -473,6 +476,7 @@ mod tests {
             Action::MultiRenameDialog(RenameAction::Focus(0)),
             Action::Viewer(ViewerAction::Close),
             Action::Help(HelpAction::Char('a')),
+            Action::JobList(JobListAction::Select(0)),
         ];
         for action in nested {
             assert!(!action.description().is_empty(), "{action:?}");

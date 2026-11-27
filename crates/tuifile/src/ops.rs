@@ -931,6 +931,26 @@ impl JobQueue {
         id
     }
 
+    /// Add a job that waits. The job does not start. For tests without
+    /// a runtime.
+    #[cfg(test)]
+    pub fn push_waiting(&mut self, job: Job, placement: Placement) -> JobId {
+        self.next_id += 1;
+        let id = self.next_id;
+        self.jobs.push(JobInfo {
+            id,
+            job,
+            placement,
+            progress: Progress::default(),
+            started: Instant::now(),
+            question: None,
+            reply: None,
+            ctl: None,
+            active: false,
+        });
+        id
+    }
+
     /// Start each job that waits and that its placement permits.
     fn schedule(&mut self, tx: &mpsc::UnboundedSender<AppEvent>) {
         let mut busy = [false; QUEUES as usize + 1];
