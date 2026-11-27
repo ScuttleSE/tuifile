@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 18. Next step: UAT 23. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 19. Next step: write the steps of milestone 19. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0076-stash-search-2.md` |
 
 ## Milestones
@@ -27,7 +27,7 @@
 | 15 | Complete |
 | 16 | Complete |
 | 17 | Complete |
-| 18 | In work |
+| 18 | Complete |
 | 19 | Planned |
 | 20 | Planned |
 
@@ -45,7 +45,7 @@ The stash and the search, part 2. Read the sections "Search" and
 | 18.3 | `tuifile-core`: `SearchVfs` in all VFS types and the stash. Tests. | Complete |
 | 18.4 | `tuifile`: the new fields of the find dialog, the search in archives and on servers, and the search templates. Tests. | Complete |
 | 18.5 | `tuifile`: the stash actions, the stash tab and the menu choices. Tests. | Complete |
-| UAT 23 | The user tests milestone 18. `docs/uat/23-stash-search-2.md`. | Open |
+| UAT 23 | The user tests milestone 18. `docs/uat/23-stash-search-2.md`. | Approved |
 
 ## Steps of milestone 17
 
@@ -330,4 +330,4 @@ to 2.6.
 | 20 | 15 | Approved |
 | 21 | 16 | Approved |
 | 22 | 17 | Approved |
-| 23 | 18 | Open |
+| 23 | 18 | Approved |

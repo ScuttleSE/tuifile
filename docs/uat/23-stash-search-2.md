@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 18. Stash and search, part 2 |
 | Commit | `e90e2b9` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -66,7 +66,7 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 | No. | Question | Answer |
 |---|---|---|
-| Q1 | The stash is only in memory. Must the state file keep the stash? | |
+| Q1 | The stash is only in memory. Must the state file keep the stash? | No. The stash stays only in memory. |
 | Q2 | The syntax of Size and Age is `>N` and `<N`. Is this syntax clear? Do you want a date, for example `>2026-01-01`, in Age? | |
 | Q3 | Are the templates in the find dialog easy to use? Do you prefer a menu of templates? | |
 
@@ -76,4 +76,4 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+None. The user approved the UAT without changes.

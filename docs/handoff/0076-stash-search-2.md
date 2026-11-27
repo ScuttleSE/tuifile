@@ -33,7 +33,7 @@ state file keeps the templates in `find_templates`.
 
 ## Open problems
 
-- The stash is only in memory. Question Q1 of UAT 23 asks the user.
+- The stash is only in memory. The user selected this rule in UAT 23.
 - A move or a rename does not change the stash. The old entry does not
   show after the next read.
 - The age filter has no absolute date. Question Q2 asks the user.
@@ -45,10 +45,10 @@ state file keeps the templates in `find_templates`.
 
 ## Next step
 
-UAT 23: the user tests milestone 18 with `docs/uat/23-stash-search-2.md`.
-Write each problem as a task in the UAT document and fix it. The user
-must also answer the questions Q1 to Q3. When the user approves, start
-milestone 19.
+The user approved UAT 23. Milestone 18 is complete. Start milestone 19:
+write its steps in `docs/STATUS.md`. Read "Display in the style of
+lsd", "File colors by pattern" and "Viewer, part 3" in
+`docs/BACKLOG.md`.
 
 ## Files to read
 
