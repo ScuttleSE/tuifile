@@ -2824,7 +2824,10 @@ impl App {
             return;
         }
         let waiting = self.jobs.waiting();
-        let mut lines = vec!["A job runs. Stop it and quit?".to_string()];
+        let mut lines = vec![match self.jobs.started() {
+            1 => "A job runs. Stop it and quit?".to_string(),
+            n => format!("{n} jobs run. Stop them and quit?"),
+        }];
         if waiting > 0 {
             lines.push(format!("{waiting} more jobs wait. They do not start."));
         }
@@ -2848,6 +2851,18 @@ impl App {
 
     /// Open a dialog for the question of the running job, if it has no dialog yet.
     fn show_question(&mut self) {
+        // Close the question dialogs of jobs that stopped or ended.
+        let before = self.dialogs.len();
+        let jobs = &self.jobs;
+        self.dialogs.retain(|d| match d.purpose {
+            Purpose::JobError(i) | Purpose::JobConflict(i) => {
+                jobs.get(i).is_some_and(|j| j.question.is_some())
+            }
+            _ => true,
+        });
+        if self.dialogs.len() != before {
+            self.dirty = true;
+        }
         let Some((id, q)) = self.jobs.question() else {
             return;
         };
@@ -2922,6 +2937,7 @@ impl App {
                     }
                 }
             }
+            self.show_question();
         }
     }
 
@@ -5262,13 +5278,23 @@ mod tests {
         // "o" overwrites. Then the question of the other job shows.
         app.handle_input(key(KeyCode::Char('o')));
         assert_eq!(app.dialogs.len(), 1);
-        assert!(matches!(app.dialogs[0].purpose, Purpose::JobConflict(_)));
-        app.handle_input(key(KeyCode::Char('o')));
+        let Purpose::JobConflict(second) = app.dialogs[0].purpose else {
+            panic!("no conflict dialog");
+        };
+        // A stop in the job list closes the dialog of the stopped job.
+        app.handle_action(Action::ShowJobs);
+        app.jobs.stop(second, &app.tx.clone());
+        app.handle_action(Action::JobList(JobListAction::Home));
+        assert!(app.dialogs.is_empty());
         run_jobs(&mut app, &mut rx).await;
-        for n in ["s1", "s2"] {
-            let t = dir.path().join(format!("t{n}")).join(n);
-            assert_eq!(std::fs::read(t).expect("read"), b"new");
-        }
+        let news = ["s1", "s2"]
+            .iter()
+            .filter(|n| {
+                let t = dir.path().join(format!("t{n}")).join(n);
+                std::fs::read(t).expect("read") == b"new"
+            })
+            .count();
+        assert_eq!(news, 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

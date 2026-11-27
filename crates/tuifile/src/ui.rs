@@ -811,7 +811,8 @@ pub fn progress_dialog(r: &JobInfo, others: usize, selected: usize) -> Dialog {
     }
     lines.push(info);
     if others > 0 {
-        lines.push(format!("{others} more jobs. F12 shows the job list."));
+        let jobs = if others == 1 { "job" } else { "jobs" };
+        lines.push(format!("{others} more {jobs}. F12 shows the job list."));
     }
     let fraction = if p.bytes_total > 0 {
         p.bytes_done as f64 / p.bytes_total as f64
