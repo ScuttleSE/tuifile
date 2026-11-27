@@ -27,6 +27,9 @@ use". The tool `doclint` finds these words.
 | **job** | A file operation that runs in the background, for example a copy or an extraction. | |
 | **job queue** | The part of the program that runs the jobs and sends progress data to the TUI. | |
 | **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
+| **target pattern** | The pattern that gives the name of a target in a copy or a move, for example `*.bak`. `*` is the original name. | "rename pattern" |
+| **copy options** | The fields of the copy and the move dialog: the target pattern and the checkboxes for the owner, the permissions, the times and the links. | |
+| **checkbox** | A field of a dialog that is on or off. Space changes it. | "toggle", "tick box" |
 | **temporary file** | A file with the name `.tuifile-<random>.part`. A job writes the data to it first. Then the job renames it to the final name. | |
 | **stash** | A virtual list of entries from different directories and VFS types. The user does commands on all the entries together. | |
 | **backlog** | The list of features for future milestones in `docs/BACKLOG.md`. | |

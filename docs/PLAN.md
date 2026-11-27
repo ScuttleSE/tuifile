@@ -132,6 +132,65 @@ important than speed.
 Test these rules. Use tests that cause errors, for example a full disk,
 a file without read permission and a stop in the middle of a copy.
 
+### Copy options
+
+The dialogs of F5 and F6 for local directories have these fields. Tab
+and Shift+Tab move the focus through the fields and the buttons. Enter
+in a field pushes "OK".
+
+| Field | Default | Function |
+|---|---|---|
+| Target directory | The directory of the inactive panel | The directory that gets the entries. |
+| Target pattern | `*.*` | The pattern for the names of the targets. |
+| Keep the owner | On | Keep the owner and the group, when the user has the permission. |
+| Keep the permissions | On | Keep the permissions and the ACLs. When off, a new file gets the mode `0666` without the bits of the umask. A new directory keeps the mode that it got from the umask. |
+| Keep the times | On | Keep the access time and the modification time. When off, the targets get the current time. |
+| Copy the files that links point to | Off | Only in the copy dialog. Copy the entry that a link points to, not the link. A link that points to no entry stays a link. |
+
+A checkbox uses one row. Space or a click changes it. A letter key in
+a checkbox pushes the button with this hotkey.
+
+The target pattern has the syntax of Double Commander. The last `.` divides
+the pattern into a name part and an extension part. `*` is the full
+original part. `?` is the character of the original part at the same
+position. Other characters stay. A `.` at the start of a name is a
+part of the base name. When the extension part of the result is empty,
+the name has no `.` at the end.
+
+| Pattern | Name | Result |
+|---|---|---|
+| `*.*` | `file.txt` | `file.txt` |
+| `*.bak` | `file.txt` | `file.bak` |
+| `*.bak` | `Makefile` | `Makefile.bak` |
+| `new_*.*` | `file.txt` | `new_file.txt` |
+| `???.*` | `abcdef.txt` | `abc.txt` |
+| `*` | `file.txt` | `file` |
+| `*.bak` | `.bashrc` | `.bashrc.bak` |
+
+The target pattern changes only the names of the entries that the user selected.
+The entries in a selected directory keep their names. With a target pattern,
+a copy into the same directory is possible.
+
+These rules keep the data safe:
+
+1. An empty target pattern or a target pattern with `/` shows an error. The job does not
+   start.
+2. A target pattern that makes an empty name, `.` or `..` stops the job before
+   the first write.
+3. When a target is a different source, the job stops before the first
+   write. Such a target can replace a source before its copy.
+4. When two sources of a move have the same target, the job stops
+   before the first write. In a copy, the second target gives a
+   conflict.
+5. A target with a new name obeys all rules in "Integrity of files".
+   An existing target gives a conflict.
+6. A move never follows links. A move in one file system uses `rename`.
+   Thus it keeps all metadata.
+7. A copy that follows links shows an error for a link to a directory
+   that contains the link. The user can skip it.
+
+The dialogs for archives and remote VFS types do not have the options.
+
 ## Keymap
 
 The default keymap is the keymap of Double Commander.
