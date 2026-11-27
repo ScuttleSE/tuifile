@@ -54,7 +54,7 @@ use crate::{
     menubar::{self, DropLayout, MenuBar, MenuBarAction},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     multi_rename::{FOCUS_CANCEL, MultiRename, RenameAction},
-    ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Question},
+    ops::{Answer, Job, JobEvent, JobQueue, JobSpec, Placement, Question},
     panel::{LoadFail, Panel, PanelId, Row, Tab},
     preview::{self, Preview},
     state::{SavedState, Side, StartPlan},
@@ -812,6 +812,8 @@ impl App {
         self.icons = settings.config.icons.unwrap_or(self.icon_font);
         self.f8_deletes = settings.config.trash == Some(false);
         tuifile_core::size::set_base(settings.config.size_base);
+        self.jobs
+            .set_device_limit(settings.config.jobs_per_device());
         self.config_path = tuifile_core::config::config_dir().map(|d| d.join("config.toml"));
         settings.errors.extend(errors);
         let (icons, errors) = icon::user_icons(&settings.config.file_icons);
@@ -902,6 +904,7 @@ impl App {
         self.icons = config.icons.unwrap_or(self.icon_font);
         self.f8_deletes = config.trash == Some(false);
         tuifile_core::size::set_base(config.size_base);
+        self.jobs.set_device_limit(config.jobs_per_device());
         icon::set_user_icons(file_icons);
         if config.font_size != self.applied_config.font_size
             && let Some(f) = &self.font_listener
@@ -2788,13 +2791,18 @@ impl App {
         self.dirty = true;
     }
 
-    /// Add a job to the job queue.
+    /// Add a job to the job queue. The job starts immediately.
     pub fn push_job(&mut self, job: Job) {
+        self.push_job_at(job, Placement::Now);
+    }
+
+    /// Add a job to the job queue with a placement.
+    pub fn push_job_at(&mut self, job: Job, placement: Placement) {
         if self.jobs.is_idle() {
             self.progress_hidden = false;
             self.progress_selected = 0;
         }
-        self.jobs.push(job, &self.tx);
+        self.jobs.push(job, placement, &self.tx);
         self.dirty = true;
     }
 
@@ -2837,14 +2845,10 @@ impl App {
 
     /// Open a dialog for the question of the running job, if it has no dialog yet.
     fn show_question(&mut self) {
-        let Some(r) = self.jobs.running() else {
+        let Some((id, q)) = self.jobs.question() else {
             return;
         };
-        let Some(q) = &r.question else {
-            return;
-        };
-        let id = r.id;
-        let title = r.job.spec.title();
+        let title = self.jobs.get(id).map_or("Job", |j| j.job.spec.title());
         let shown = self.dialogs.iter().any(
             |d| matches!(d.purpose, Purpose::JobError(i) | Purpose::JobConflict(i) if i == id),
         );
@@ -2899,6 +2903,7 @@ impl App {
             if let Some(d) = self.dialogs.pop() {
                 self.finish_dialog(d, button);
             }
+            self.show_question();
             self.show_prompt();
         } else if self.progress_visible() {
             let mut d = self.progress_dialog_state();
@@ -2906,7 +2911,11 @@ impl App {
                 Outcome::Open => self.progress_selected = d.selected,
                 // Esc only hides the dialog. The job continues.
                 Outcome::Pushed(0) | Outcome::Cancelled => self.progress_hidden = true,
-                Outcome::Pushed(_) => self.jobs.stop(),
+                Outcome::Pushed(_) => {
+                    if let Some(id) = self.jobs.running().map(|r| r.id) {
+                        self.jobs.stop(id, &self.tx);
+                    }
+                }
             }
         }
     }
@@ -2973,9 +2982,7 @@ impl App {
                     Some(2) => ErrorChoice::SkipAll,
                     _ => ErrorChoice::Stop,
                 };
-                if self.jobs.running().is_some_and(|r| r.id == id) {
-                    self.jobs.answer(Answer::Error(choice));
-                }
+                self.jobs.answer(id, Answer::Error(choice));
             }
             Purpose::JobConflict(id) => {
                 let choice = match button {
@@ -2985,9 +2992,7 @@ impl App {
                     Some(3) => ConflictChoice::SkipAll,
                     _ => ConflictChoice::Stop,
                 };
-                if self.jobs.running().is_some_and(|r| r.id == id) {
-                    self.jobs.answer(Answer::Conflict(choice));
-                }
+                self.jobs.answer(id, Answer::Conflict(choice));
             }
             Purpose::Quit => {
                 if button == Some(0) {
@@ -4371,7 +4376,8 @@ impl App {
             let layout = match (self.dialogs.last(), self.jobs.running()) {
                 (Some(d), _) => ui::DialogLayout::new(self.screen, d),
                 (None, Some(r)) => {
-                    let d = ui::progress_dialog(r, self.jobs.waiting(), self.progress_selected);
+                    let others = self.jobs.jobs().len().saturating_sub(1);
+                    let d = ui::progress_dialog(r, others, self.progress_selected);
                     ui::DialogLayout::new(self.screen, &d)
                 }
                 (None, None) => return,

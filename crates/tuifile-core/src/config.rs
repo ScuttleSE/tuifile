@@ -57,7 +57,15 @@ pub struct Config {
     pub trash: Option<bool>,
     /// The base of the size units: 1000 or 1024. `None` uses 1024.
     pub size_base: Option<u16>,
+    /// The limit of jobs that run at the same time on one disk or one
+    /// server. `None` uses [`DEFAULT_JOBS_PER_DEVICE`].
+    pub jobs_per_device: Option<u16>,
 }
+
+/// The default limit of jobs that run at the same time on one device.
+pub const DEFAULT_JOBS_PER_DEVICE: u16 = 2;
+/// The permitted limits of jobs that run at the same time on one device.
+pub const JOBS_PER_DEVICE: std::ops::RangeInclusive<u16> = 1..=16;
 
 /// The default size of the font in points.
 pub const DEFAULT_FONT_SIZE: f32 = 15.0;
@@ -336,7 +344,21 @@ impl Config {
         if let Some(base) = config.size_base {
             crate::size::check_base(base)?;
         }
+        if let Some(n) = config.jobs_per_device
+            && !JOBS_PER_DEVICE.contains(&n)
+        {
+            return Err(format!(
+                "jobs_per_device = {n}: use a value from {} to {}",
+                JOBS_PER_DEVICE.start(),
+                JOBS_PER_DEVICE.end()
+            ));
+        }
         Ok(config)
+    }
+
+    /// The limit of jobs that run at the same time on one device.
+    pub fn jobs_per_device(&self) -> usize {
+        usize::from(self.jobs_per_device.unwrap_or(DEFAULT_JOBS_PER_DEVICE))
     }
 
     /// The size of the font in points.
@@ -556,6 +578,9 @@ pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "
 # The base of the size units: 1000 or 1024. The units are K, M and G for both.
 # size_base = 1024
 
+# The limit of jobs that run at the same time on one disk or one server.
+# jobs_per_device = 2
+
 # Changes to the keymap: a key name and an action name.
 # [keys]
 # "ctrl+h" = "toggle_hidden"
@@ -668,6 +693,18 @@ mod tests {
         let e = Config::parse("size_base = 1\n").unwrap_err();
         assert!(e.contains("size_base"), "{e}");
         assert!(Config::parse("size_base = \"1000\"\n").is_err());
+    }
+
+    #[test]
+    fn parse_jobs_per_device() {
+        let c = Config::parse("").unwrap();
+        assert_eq!(c.jobs_per_device(), 2);
+        let c = Config::parse("jobs_per_device = 1\n").unwrap();
+        assert_eq!(c.jobs_per_device(), 1);
+        assert!(Config::parse("jobs_per_device = 16\n").is_ok());
+        let e = Config::parse("jobs_per_device = 0\n").unwrap_err();
+        assert!(e.contains("jobs_per_device"), "{e}");
+        assert!(Config::parse("jobs_per_device = 17\n").is_err());
     }
 
     #[test]

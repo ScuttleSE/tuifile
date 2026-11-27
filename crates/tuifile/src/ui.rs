@@ -26,7 +26,7 @@ use crate::{
     help::{Help, HelpRow},
     menubar::MENUS,
     multi_rename::{self as mr, MultiRename},
-    ops::Running,
+    ops::JobInfo,
     panel::{Panel, Row},
     preview::{Body, Preview},
     theme::Theme,
@@ -220,7 +220,8 @@ fn draw_screen(frame: &mut Frame, app: &App) {
     } else if app.progress_visible()
         && let Some(r) = app.jobs.running()
     {
-        let d = progress_dialog(r, app.jobs.waiting(), app.progress_selected);
+        let others = app.jobs.jobs().len().saturating_sub(1);
+        let d = progress_dialog(r, others, app.progress_selected);
         draw_dialog(frame, area, &d, t);
     }
 }
@@ -656,7 +657,7 @@ const DIALOG_MAX_WIDTH: u16 = 76;
 const DIALOG_MIN_WIDTH: u16 = 44;
 
 /// Make the progress dialog of the running job.
-pub fn progress_dialog(r: &Running, waiting: usize, selected: usize) -> Dialog {
+pub fn progress_dialog(r: &JobInfo, others: usize, selected: usize) -> Dialog {
     let p = &r.progress;
     let secs = r.started.elapsed().as_secs_f64();
     let speed = if secs > 0.0 {
@@ -679,8 +680,8 @@ pub fn progress_dialog(r: &Running, waiting: usize, selected: usize) -> Dialog {
         ));
     }
     lines.push(info);
-    if waiting > 0 {
-        lines.push(format!("{waiting} more jobs wait"));
+    if others > 0 {
+        lines.push(format!("{others} more jobs. F12 shows the job list."));
     }
     let fraction = if p.bytes_total > 0 {
         p.bytes_done as f64 / p.bytes_total as f64
@@ -704,24 +705,13 @@ pub fn progress_dialog(r: &Running, waiting: usize, selected: usize) -> Dialog {
 /// The text of the progress of the running job for the status bar.
 fn job_status(app: &App) -> Option<String> {
     let r = app.jobs.running()?;
-    let p = &r.progress;
-    let percent = p
-        .bytes_done
-        .saturating_mul(100)
-        .checked_div(p.bytes_total)
-        .or_else(|| {
-            (p.files_done * 100)
-                .checked_div(p.files_total)
-                .map(|n| n as u64)
-        })
-        .unwrap_or(0);
-    let mut s = format!("{} {percent}%", r.job.spec.title());
-    if r.question.is_some() {
+    let mut s = format!("{} {}%", r.job.spec.title(), r.percent());
+    if app.jobs.question().is_some() {
         s.push_str(" (waits)");
     }
-    let waiting = app.jobs.waiting();
-    if waiting > 0 {
-        s.push_str(&format!(" +{waiting}"));
+    let others = app.jobs.jobs().len().saturating_sub(1);
+    if others > 0 {
+        s.push_str(&format!(" +{others}"));
     }
     if !app.progress_visible() {
         s.push_str(" · F12 shows");

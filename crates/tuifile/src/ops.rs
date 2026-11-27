@@ -1,15 +1,20 @@
 //! The job queue. It runs the file operations in the background.
 //!
-//! The queue runs one job at a time. The other jobs wait in a list. A
-//! job runs in a blocking task. It sends [`JobEvent`] messages to the
+//! A job runs immediately or waits in one of the queues. A queue runs
+//! one job at a time. A limit for each device stops too many jobs on one
+//! disk or one server. A job runs in a blocking task. It sends [`JobEvent`] messages to the
 //! event loop. When the job needs a decision, it sends a question and
 //! waits for the answer.
 
 use std::{
-    collections::VecDeque,
+    collections::HashMap,
     ffi::OsString,
     fs,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex, PoisonError,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -278,6 +283,11 @@ pub enum Answer {
 /// A message from a job to the event loop.
 #[derive(Debug)]
 pub enum JobEvent {
+    /// The job got a place on its device and starts its work.
+    Started {
+        /// The job.
+        id: JobId,
+    },
     /// New progress data.
     Progress {
         /// The job.
@@ -581,74 +591,375 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
     }
 }
 
-/// The job that runs now.
+/// The number of queues. The job list shows them as queue 1 to queue 9.
+pub const QUEUES: u8 = 9;
+
+/// The place of a job in the job queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Placement {
+    /// The job starts immediately, together with the other jobs.
+    Now,
+    /// The job waits in a queue. A queue runs one job at a time. The
+    /// value is 1 to [`QUEUES`].
+    Queue(u8),
+}
+
+impl Placement {
+    /// A short text for the job list, for example "now" or "queue 2".
+    pub fn label(self) -> String {
+        match self {
+            Placement::Now => "now".to_string(),
+            Placement::Queue(n) => format!("queue {n}"),
+        }
+    }
+
+    /// The next placement in the order: now, queue 1, ..., queue 9, now.
+    pub fn next(self) -> Self {
+        match self {
+            Placement::Now => Placement::Queue(1),
+            Placement::Queue(n) if n >= QUEUES => Placement::Now,
+            Placement::Queue(n) => Placement::Queue(n + 1),
+        }
+    }
+}
+
+/// The state of a job in the job list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobState {
+    /// The job waits in its queue. It did not start.
+    Waiting,
+    /// The job started. It waits for a free place on its device.
+    Blocked,
+    /// The job runs.
+    Running,
+    /// The job is paused.
+    Paused,
+    /// The job waits for an answer of the user.
+    Asks,
+    /// The job got the stop signal. It did not end yet.
+    Stopping,
+}
+
+impl JobState {
+    /// A short text for the job list.
+    pub fn label(self) -> &'static str {
+        match self {
+            JobState::Waiting => "waits",
+            JobState::Blocked => "waits for device",
+            JobState::Running => "runs",
+            JobState::Paused => "paused",
+            JobState::Asks => "asks",
+            JobState::Stopping => "stops",
+        }
+    }
+}
+
+/// A job in the job queue.
 #[derive(Debug)]
-pub struct Running {
+pub struct JobInfo {
     /// The number of the job.
     pub id: JobId,
     /// The job.
     pub job: Job,
+    /// The place of the job.
+    pub placement: Placement,
     /// The last progress data.
     pub progress: Progress,
-    /// The time of the start.
+    /// The time of the start, or of the push for a job that waits.
     pub started: Instant,
     /// The question that waits for an answer.
     pub question: Option<Question>,
     reply: Option<oneshot::Sender<Answer>>,
-    ctl: Control,
+    /// The control of a job that started. `None` for a job that waits.
+    ctl: Option<Control>,
+    /// True after the job got a place on its device.
+    active: bool,
 }
 
-impl Running {
+impl JobInfo {
+    /// True when the job started.
+    pub fn is_started(&self) -> bool {
+        self.ctl.is_some()
+    }
+
+    /// The state of the job.
+    pub fn state(&self) -> JobState {
+        let Some(ctl) = &self.ctl else {
+            return JobState::Waiting;
+        };
+        if self.question.is_some() {
+            JobState::Asks
+        } else if ctl.is_stop_set() {
+            JobState::Stopping
+        } else if ctl.is_paused() {
+            JobState::Paused
+        } else if !self.active {
+            JobState::Blocked
+        } else {
+            JobState::Running
+        }
+    }
+
     /// True when the progress dialog must show.
     pub fn show_progress(&self) -> bool {
-        self.question.is_none() && self.started.elapsed() >= PROGRESS_DELAY
+        self.is_started() && self.question.is_none() && self.started.elapsed() >= PROGRESS_DELAY
+    }
+
+    /// The progress in percent.
+    pub fn percent(&self) -> u64 {
+        let p = &self.progress;
+        p.bytes_done
+            .saturating_mul(100)
+            .checked_div(p.bytes_total)
+            .or_else(|| {
+                (p.files_done * 100)
+                    .checked_div(p.files_total)
+                    .map(|n| n as u64)
+            })
+            .unwrap_or(0)
+            .min(100)
+    }
+}
+
+/// The places for jobs on each device. A job takes a place before it
+/// does its work and gives it back at the end.
+#[derive(Debug)]
+struct Slots {
+    used: Mutex<HashMap<String, usize>>,
+    free: Condvar,
+    limit: AtomicUsize,
+}
+
+impl Slots {
+    fn new(limit: usize) -> Self {
+        Self {
+            used: Mutex::new(HashMap::new()),
+            free: Condvar::new(),
+            limit: AtomicUsize::new(limit.max(1)),
+        }
+    }
+
+    fn set_limit(&self, limit: usize) {
+        self.limit.store(limit.max(1), Ordering::Relaxed);
+        self.free.notify_all();
+    }
+
+    /// Wait for a place on the device `key`. Return `None` when the job
+    /// gets the stop signal before it gets a place.
+    fn acquire<'a>(&'a self, key: &str, ctl: &Control) -> Option<SlotGuard<'a>> {
+        let mut used = self.used.lock().unwrap_or_else(PoisonError::into_inner);
+        loop {
+            if ctl.is_stop_set() {
+                return None;
+            }
+            let n = used.get(key).copied().unwrap_or(0);
+            if n < self.limit.load(Ordering::Relaxed) {
+                used.insert(key.to_string(), n + 1);
+                return Some(SlotGuard {
+                    slots: self,
+                    key: key.to_string(),
+                });
+            }
+            // The timeout lets the job see a stop signal.
+            used = self
+                .free
+                .wait_timeout(used, Duration::from_millis(100))
+                .unwrap_or_else(PoisonError::into_inner)
+                .0;
+        }
+    }
+}
+
+struct SlotGuard<'a> {
+    slots: &'a Slots,
+    key: String,
+}
+
+impl Drop for SlotGuard<'_> {
+    fn drop(&mut self) {
+        let mut used = self
+            .slots
+            .used
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(n) = used.get_mut(&self.key) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                used.remove(&self.key);
+            }
+        }
+        self.slots.free.notify_all();
+    }
+}
+
+/// The device of a local path: the device of the path, or of its
+/// nearest parent that exists.
+fn local_device(path: &Path) -> String {
+    use std::os::unix::fs::MetadataExt;
+    let mut cur = Some(path);
+    while let Some(p) = cur {
+        if let Ok(m) = fs::symlink_metadata(p) {
+            return format!("dev:{}", m.dev());
+        }
+        cur = p.parent();
+    }
+    "dev:?".to_string()
+}
+
+/// The device of a location. A remote location gives its server.
+fn location_device(loc: &Location) -> String {
+    if let Some(url) = loc.vfs.url() {
+        return format!("url:{url}");
+    }
+    local_device(&loc.local_anchor().path)
+}
+
+/// The device on which a job does its main work. The job runs in a
+/// blocking task, thus this function can read the disk.
+fn device_key(spec: &JobSpec) -> String {
+    match spec {
+        JobSpec::Transfer { dest, .. }
+        | JobSpec::Extract { dest, .. }
+        | JobSpec::Split { dest, .. }
+        | JobSpec::Combine { dest, .. } => local_device(dest),
+        JobSpec::Upload { dest, .. } => location_device(dest),
+        JobSpec::VfsDelete { targets } => targets
+            .first()
+            .map_or_else(|| "dev:?".to_string(), location_device),
+        JobSpec::VfsMakeDir { path } => location_device(path),
+        JobSpec::VfsRename { from, .. } => location_device(from),
+        JobSpec::Pack { archive, .. } => local_device(archive),
+        JobSpec::SecureDelete { paths, .. }
+        | JobSpec::Delete { paths }
+        | JobSpec::Trash { paths } => paths
+            .first()
+            .map_or_else(|| "dev:?".to_string(), |p| local_device(p)),
+        JobSpec::MakeDir { path } => local_device(path),
+        JobSpec::Rename { from, .. } => local_device(from),
+        JobSpec::MultiRename { dir, .. } => local_device(dir),
+        JobSpec::Compare { left, .. } => location_device(left),
     }
 }
 
 /// The job queue.
-#[derive(Debug, Default)]
+///
+/// The list keeps the jobs in their order. A job with [`Placement::Now`]
+/// starts immediately. A queue starts its first job that waits when no
+/// other job of the queue runs. Each job that started takes a place on
+/// its device. When all places of the device are in use, the job waits.
+#[derive(Debug)]
 pub struct JobQueue {
-    running: Option<Running>,
-    waiting: VecDeque<(JobId, Job)>,
+    jobs: Vec<JobInfo>,
     next_id: JobId,
+    slots: Arc<Slots>,
+}
+
+impl Default for JobQueue {
+    fn default() -> Self {
+        Self {
+            jobs: Vec::new(),
+            next_id: 0,
+            slots: Arc::new(Slots::new(usize::from(
+                tuifile_core::config::DEFAULT_JOBS_PER_DEVICE,
+            ))),
+        }
+    }
 }
 
 impl JobQueue {
-    /// The job that runs now.
-    pub fn running(&self) -> Option<&Running> {
-        self.running.as_ref()
+    /// All jobs in their order.
+    pub fn jobs(&self) -> &[JobInfo] {
+        &self.jobs
+    }
+
+    /// The job with the number `id`.
+    pub fn get(&self, id: JobId) -> Option<&JobInfo> {
+        self.jobs.iter().find(|j| j.id == id)
+    }
+
+    fn get_mut(&mut self, id: JobId) -> Option<&mut JobInfo> {
+        self.jobs.iter_mut().find(|j| j.id == id)
+    }
+
+    /// The first job that started. The progress dialog shows it.
+    pub fn running(&self) -> Option<&JobInfo> {
+        self.jobs.iter().find(|j| j.is_started())
+    }
+
+    /// The number of jobs that started.
+    pub fn started(&self) -> usize {
+        self.jobs.iter().filter(|j| j.is_started()).count()
     }
 
     /// The number of jobs that wait.
     pub fn waiting(&self) -> usize {
-        self.waiting.len()
+        self.jobs.iter().filter(|j| !j.is_started()).count()
     }
 
     /// True when no job runs and no job waits.
     pub fn is_idle(&self) -> bool {
-        self.running.is_none() && self.waiting.is_empty()
+        self.jobs.is_empty()
     }
 
-    /// Add a job. Start it when no other job runs. Return its number.
-    pub fn push(&mut self, job: Job, tx: &mpsc::UnboundedSender<AppEvent>) -> JobId {
+    /// Set the limit of jobs that run at the same time on one device.
+    pub fn set_device_limit(&self, limit: usize) {
+        self.slots.set_limit(limit);
+    }
+
+    /// Add a job at the end of the list. Start it when its placement
+    /// permits it. Return its number.
+    pub fn push(
+        &mut self,
+        job: Job,
+        placement: Placement,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+    ) -> JobId {
         self.next_id += 1;
         let id = self.next_id;
-        self.waiting.push_back((id, job));
-        self.start_next(tx);
+        self.jobs.push(JobInfo {
+            id,
+            job,
+            placement,
+            progress: Progress::default(),
+            started: Instant::now(),
+            question: None,
+            reply: None,
+            ctl: None,
+            active: false,
+        });
+        self.schedule(tx);
         id
     }
 
-    fn start_next(&mut self, tx: &mpsc::UnboundedSender<AppEvent>) {
-        if self.running.is_some() {
-            return;
+    /// Start each job that waits and that its placement permits.
+    fn schedule(&mut self, tx: &mpsc::UnboundedSender<AppEvent>) {
+        let mut busy = [false; QUEUES as usize + 1];
+        for j in &self.jobs {
+            if let (Placement::Queue(n), true) = (j.placement, j.is_started()) {
+                busy[usize::from(n)] = true;
+            }
         }
-        let Some((id, job)) = self.waiting.pop_front() else {
-            return;
-        };
+        for i in 0..self.jobs.len() {
+            if self.jobs[i].is_started() {
+                continue;
+            }
+            match self.jobs[i].placement {
+                Placement::Now => {}
+                Placement::Queue(n) => {
+                    if std::mem::replace(&mut busy[usize::from(n)], true) {
+                        continue;
+                    }
+                }
+            }
+            self.start(i, tx);
+        }
+    }
+
+    fn start(&mut self, index: usize, tx: &mpsc::UnboundedSender<AppEvent>) {
+        let slots = Arc::clone(&self.slots);
+        let j = &mut self.jobs[index];
         let ctl = Control::new();
-        let spec = job.spec.clone();
-        let task_ctl = ctl.clone();
-        let tx2 = tx.clone();
+        let (id, spec, task_ctl, tx2) = (j.id, j.job.spec.clone(), ctl.clone(), tx.clone());
         tracing::info!("job {id} start: {spec:?}");
         tokio::task::spawn_blocking(move || {
             let mut h = ChannelHandler {
@@ -658,6 +969,14 @@ impl JobQueue {
                 finished_sent: false,
             };
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let key = device_key(&spec);
+                let Some(_slot) = slots.acquire(&key, &task_ctl) else {
+                    return Report {
+                        stopped: true,
+                        ..Report::default()
+                    };
+                };
+                let _ = tx2.send(AppEvent::Job(JobEvent::Started { id }));
                 run_job(&spec, &task_ctl, &mut h)
             }));
             let report = result.unwrap_or_else(|_| {
@@ -669,40 +988,114 @@ impl JobQueue {
             });
             let _ = tx2.send(AppEvent::Job(JobEvent::Done { id, report }));
         });
-        self.running = Some(Running {
-            id,
-            job,
-            progress: Progress::default(),
-            started: Instant::now(),
-            question: None,
-            reply: None,
-            ctl,
-        });
+        j.ctl = Some(ctl);
+        j.started = Instant::now();
     }
 
-    /// Ask the running job to stop. A question that waits gets no answer.
-    /// The job takes a closed channel as the answer "stop". The next job
-    /// in the list starts after the stop. Use [`JobQueue::stop_all`] to
-    /// stop all jobs.
-    pub fn stop(&mut self) {
-        if let Some(r) = &mut self.running {
-            r.ctl.stop();
-            r.question = None;
-            r.reply = None;
+    /// Stop a job. A job that started gets the stop signal. A question
+    /// that waits gets no answer. The job takes a closed channel as the
+    /// answer "stop". A job that waits leaves the list.
+    pub fn stop(&mut self, id: JobId, tx: &mpsc::UnboundedSender<AppEvent>) {
+        let Some(i) = self.jobs.iter().position(|j| j.id == id) else {
+            return;
+        };
+        let j = &mut self.jobs[i];
+        match &j.ctl {
+            Some(ctl) => {
+                ctl.stop();
+                j.question = None;
+                j.reply = None;
+            }
+            None => {
+                tracing::info!("job {id} removed before its start");
+                self.jobs.remove(i);
+                self.schedule(tx);
+            }
         }
     }
 
-    /// Remove the jobs that wait and stop the running job.
+    /// Remove the jobs that wait and stop the jobs that started.
     pub fn stop_all(&mut self) {
-        self.waiting.clear();
-        self.stop();
+        self.jobs.retain(|j| j.is_started());
+        for j in &mut self.jobs {
+            if let Some(ctl) = &j.ctl {
+                ctl.stop();
+            }
+            j.question = None;
+            j.reply = None;
+        }
     }
 
-    /// Send the answer to the question of the running job.
-    pub fn answer(&mut self, answer: Answer) {
-        if let Some(r) = &mut self.running {
-            r.question = None;
-            if let Some(reply) = r.reply.take() {
+    /// Pause a job that runs, or continue a paused job. A job that waits
+    /// does not change. Return true when the job is paused after the call.
+    pub fn toggle_pause(&mut self, id: JobId) -> bool {
+        let Some(ctl) = self.get(id).and_then(|j| j.ctl.as_ref()) else {
+            return false;
+        };
+        if ctl.is_paused() {
+            ctl.resume();
+            false
+        } else {
+            ctl.pause();
+            true
+        }
+    }
+
+    /// Move a job that waits one place up (`-1`) or down (`1`) in the
+    /// list of the jobs that wait. Return true when the job moved.
+    pub fn move_job(
+        &mut self,
+        id: JobId,
+        delta: isize,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+    ) -> bool {
+        let Some(i) = self.jobs.iter().position(|j| j.id == id && !j.is_started()) else {
+            return false;
+        };
+        let other = if delta < 0 {
+            self.jobs[..i].iter().rposition(|j| !j.is_started())
+        } else {
+            self.jobs[i + 1..]
+                .iter()
+                .position(|j| !j.is_started())
+                .map(|k| i + 1 + k)
+        };
+        let Some(k) = other else {
+            return false;
+        };
+        self.jobs.swap(i, k);
+        self.schedule(tx);
+        true
+    }
+
+    /// Change the placement of a job that waits. Return true when the
+    /// placement changed.
+    pub fn set_placement(
+        &mut self,
+        id: JobId,
+        placement: Placement,
+        tx: &mpsc::UnboundedSender<AppEvent>,
+    ) -> bool {
+        let Some(j) = self.get_mut(id).filter(|j| !j.is_started()) else {
+            return false;
+        };
+        j.placement = placement;
+        self.schedule(tx);
+        true
+    }
+
+    /// The first job that waits for an answer.
+    pub fn question(&self) -> Option<(JobId, &Question)> {
+        self.jobs
+            .iter()
+            .find_map(|j| j.question.as_ref().map(|q| (j.id, q)))
+    }
+
+    /// Send the answer to the question of a job.
+    pub fn answer(&mut self, id: JobId, answer: Answer) {
+        if let Some(j) = self.get_mut(id) {
+            j.question = None;
+            if let Some(reply) = j.reply.take() {
                 let _ = reply.send(answer);
             }
         }
@@ -715,9 +1108,16 @@ impl JobQueue {
         tx: &mpsc::UnboundedSender<AppEvent>,
     ) -> Option<(Job, Report)> {
         match event {
+            JobEvent::Started { id } => {
+                if let Some(j) = self.get_mut(id) {
+                    j.active = true;
+                    j.started = Instant::now();
+                }
+                None
+            }
             JobEvent::Progress { id, progress } => {
-                if let Some(r) = self.running.as_mut().filter(|r| r.id == id) {
-                    r.progress = progress;
+                if let Some(j) = self.get_mut(id) {
+                    j.progress = progress;
                 }
                 None
             }
@@ -726,10 +1126,10 @@ impl JobQueue {
                 question,
                 reply,
             } => {
-                match self.running.as_mut().filter(|r| r.id == id) {
-                    Some(r) if !r.ctl.is_stopped() => {
-                        r.question = Some(question);
-                        r.reply = Some(reply);
+                match self.get_mut(id) {
+                    Some(j) if j.ctl.as_ref().is_some_and(|c| !c.is_stop_set()) => {
+                        j.question = Some(question);
+                        j.reply = Some(reply);
                     }
                     // Dropping `reply` stops the job.
                     _ => {}
@@ -737,10 +1137,11 @@ impl JobQueue {
                 None
             }
             JobEvent::Done { id, report } => {
-                let r = self.running.take_if(|r| r.id == id)?;
+                let i = self.jobs.iter().position(|j| j.id == id)?;
+                let j = self.jobs.remove(i);
                 tracing::info!("job {id} done: {report:?}");
-                self.start_next(tx);
-                Some((r.job, report))
+                self.schedule(tx);
+                Some((j.job, report))
             }
         }
     }
@@ -764,7 +1165,7 @@ mod tests {
         q: &mut JobQueue,
         tx: &mpsc::UnboundedSender<AppEvent>,
         rx: &mut mpsc::UnboundedReceiver<AppEvent>,
-        mut answer: impl FnMut(&mut JobQueue, &Question),
+        mut answer: impl FnMut(&mut JobQueue, JobId, &Question),
     ) -> (Job, Report) {
         loop {
             let Some(AppEvent::Job(ev)) = rx.recv().await else {
@@ -773,8 +1174,8 @@ mod tests {
             if let Some(done) = q.handle(ev, tx) {
                 return done;
             }
-            if let Some(question) = q.running().and_then(|r| r.question.clone()) {
-                answer(q, &question);
+            if let Some((id, question)) = q.question().map(|(i, q)| (i, q.clone())) {
+                answer(q, id, &question);
             }
         }
     }
@@ -800,9 +1201,10 @@ mod tests {
                 dir: d.path().to_path_buf(),
                 pairs: vec![("a".into(), "b".into()), ("b".into(), "a".into())],
             }),
+            Placement::Now,
             &tx,
         );
-        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _| {}).await;
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _, _| {}).await;
         assert_eq!(report.done, 2);
         assert!(report.left.is_empty());
         assert_eq!(fs::read(d.path().join("a")).unwrap(), b"B");
@@ -824,8 +1226,8 @@ mod tests {
         assert_eq!(spec.title(), "Compare");
         let (tx, mut rx) = mpsc::unbounded_channel();
         let mut q = JobQueue::default();
-        q.push(job(spec), &tx);
-        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _| {}).await;
+        q.push(job(spec), Placement::Now, &tx);
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _, _| {}).await;
         assert_eq!(report.differ, vec![1]);
         assert_eq!((report.done, report.errors), (2, 0));
         assert!(!report.stopped);
@@ -848,19 +1250,21 @@ mod tests {
                 check_content: true,
                 copy: CopyOptions::default(),
             }),
+            Placement::Queue(1),
             &tx,
         );
         q.push(
             job(JobSpec::MakeDir {
                 path: d.path().join("new-dir"),
             }),
+            Placement::Queue(1),
             &tx,
         );
         assert_eq!(q.waiting(), 1);
         let mut asked = Vec::new();
-        let (done, report) = run_until_done(&mut q, &tx, &mut rx, |q, question| {
+        let (done, report) = run_until_done(&mut q, &tx, &mut rx, |q, id, question| {
             asked.push(question.clone());
-            q.answer(Answer::Conflict(ConflictChoice::Overwrite));
+            q.answer(id, Answer::Conflict(ConflictChoice::Overwrite));
         })
         .await;
         assert_eq!(done.spec.title(), "Copy");
@@ -869,7 +1273,7 @@ mod tests {
         assert_eq!(fs::read(dst.join("s")).unwrap(), b"new");
         // The second job starts after the first job.
         assert!(q.running().is_some());
-        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _| {}).await;
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _, _| {}).await;
         assert_eq!(report.done, 1);
         assert!(d.path().join("new-dir").is_dir());
         assert!(q.is_idle());
@@ -883,6 +1287,7 @@ mod tests {
         fs::write(&src, b"new").unwrap();
         fs::write(dst.join("s"), b"old").unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
+        let tx2 = tx.clone();
         let mut q = JobQueue::default();
         q.push(
             job(JobSpec::Transfer {
@@ -892,9 +1297,13 @@ mod tests {
                 check_content: false,
                 copy: CopyOptions::default(),
             }),
+            Placement::Now,
             &tx,
         );
-        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |q, _| q.stop()).await;
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |q, id, _| {
+            q.stop(id, &tx2);
+        })
+        .await;
         assert!(report.stopped);
         assert_eq!(fs::read(&src).unwrap(), b"new");
         assert_eq!(fs::read(dst.join("s")).unwrap(), b"old");
@@ -913,17 +1322,198 @@ mod tests {
                 from: a.clone(),
                 to: b.clone(),
             }),
+            Placement::Now,
             &tx,
         );
         let mut errors = 0;
-        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |q, question| {
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |q, id, question| {
             assert!(matches!(question, Question::Error(_)));
             errors += 1;
-            q.answer(Answer::Error(ErrorChoice::Skip));
+            q.answer(id, Answer::Error(ErrorChoice::Skip));
         })
         .await;
         assert_eq!((errors, report.skipped), (1, 1));
         assert_eq!(fs::read(&b).unwrap(), b"b");
         assert!(a.exists());
+    }
+
+    fn mkdir(d: &Path, name: &str) -> Job {
+        job(JobSpec::MakeDir { path: d.join(name) })
+    }
+
+    fn ids(q: &JobQueue) -> Vec<(JobId, bool)> {
+        q.jobs().iter().map(|j| (j.id, j.is_started())).collect()
+    }
+
+    /// Two files of 16 MiB with the same content for a compare job.
+    fn compare_spec(l: &Path, r: &Path) -> JobSpec {
+        let data = vec![7u8; 16 << 20];
+        fs::write(l.join("big"), &data).unwrap();
+        fs::write(r.join("big"), &data).unwrap();
+        JobSpec::Compare {
+            left: Location::local(l),
+            right: Location::local(r),
+            names: vec![("big".into(), data.len() as u64)],
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn jobs_now_start_together_and_queues_wait() {
+        let d = tempfile::tempdir().unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        let a = q.push(mkdir(d.path(), "a"), Placement::Now, &tx);
+        let b = q.push(mkdir(d.path(), "b"), Placement::Now, &tx);
+        let c = q.push(mkdir(d.path(), "c"), Placement::Queue(1), &tx);
+        let e = q.push(mkdir(d.path(), "e"), Placement::Queue(1), &tx);
+        let f = q.push(mkdir(d.path(), "f"), Placement::Queue(2), &tx);
+        // A queue runs one job at a time. Different queues run together.
+        assert_eq!(
+            ids(&q),
+            vec![(a, true), (b, true), (c, true), (e, false), (f, true)]
+        );
+        assert_eq!((q.started(), q.waiting()), (4, 1));
+        while !q.is_idle() {
+            let Some(AppEvent::Job(ev)) = rx.recv().await else {
+                continue;
+            };
+            if let Some((done, _)) = q.handle(ev, &tx)
+                && done.spec
+                    == (JobSpec::MakeDir {
+                        path: d.path().join("c"),
+                    })
+            {
+                // The next job of queue 1 starts after the first job.
+                assert!(q.get(e).is_some_and(JobInfo::is_started));
+            }
+        }
+        for n in ["a", "b", "c", "e", "f"] {
+            assert!(d.path().join(n).is_dir(), "{n}");
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn order_placement_and_stop_of_jobs_that_wait() {
+        let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let spec = compare_spec(l.path(), r.path());
+        let d = tempfile::tempdir().unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        let first = q.push(job(spec), Placement::Queue(1), &tx);
+        q.toggle_pause(first);
+        let a = q.push(mkdir(d.path(), "a"), Placement::Queue(1), &tx);
+        let b = q.push(mkdir(d.path(), "b"), Placement::Queue(1), &tx);
+        let c = q.push(mkdir(d.path(), "c"), Placement::Queue(1), &tx);
+        // A job that started does not move. A job that waits moves.
+        assert!(!q.move_job(first, 1, &tx));
+        assert!(!q.move_job(a, -1, &tx));
+        assert!(q.move_job(c, -1, &tx));
+        assert!(q.move_job(c, 1, &tx));
+        assert!(q.move_job(c, -1, &tx));
+        let order: Vec<JobId> = q.jobs().iter().map(|j| j.id).collect();
+        assert_eq!(order, vec![first, a, c, b]);
+        // A stop of a job that waits removes it. Its directory is not made.
+        q.stop(a, &tx);
+        assert!(q.get(a).is_none());
+        // A new placement starts the job when the placement permits it.
+        assert!(q.set_placement(b, Placement::Queue(2), &tx));
+        assert!(q.get(b).is_some_and(JobInfo::is_started));
+        assert!(!q.set_placement(b, Placement::Queue(3), &tx));
+        assert!(q.get(c).is_some_and(|j| !j.is_started()));
+        q.stop_all();
+        assert_eq!(q.waiting(), 0);
+        assert!(!d.path().join("a").exists());
+        assert!(!d.path().join("c").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pause_holds_the_job_until_continue() {
+        let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let spec = compare_spec(l.path(), r.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        let id = q.push(job(spec), Placement::Now, &tx);
+        assert!(q.toggle_pause(id));
+        let timeout = tokio::time::sleep(Duration::from_millis(300));
+        tokio::pin!(timeout);
+        loop {
+            tokio::select! {
+                () = &mut timeout => break,
+                ev = rx.recv() => {
+                    if let Some(AppEvent::Job(ev)) = ev {
+                        assert!(q.handle(ev, &tx).is_none(), "a paused job ended");
+                    }
+                }
+            }
+        }
+        assert_eq!(q.get(id).map(JobInfo::state), Some(JobState::Paused));
+        assert!(!q.toggle_pause(id));
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _, _| {}).await;
+        assert_eq!((report.done, report.errors), (1, 0));
+        assert!(!report.stopped);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_ends_a_paused_job() {
+        let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let spec = compare_spec(l.path(), r.path());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut q = JobQueue::default();
+        let id = q.push(job(spec), Placement::Now, &tx);
+        q.toggle_pause(id);
+        q.stop(id, &tx);
+        let (_, report) = run_until_done(&mut q, &tx, &mut rx, |_, _, _| {}).await;
+        assert!(report.stopped);
+        assert!(q.is_idle());
+    }
+
+    #[test]
+    fn device_slots_obey_the_limit() {
+        let slots = Arc::new(Slots::new(1));
+        let ctl = Control::new();
+        let first = slots.acquire("dev:1", &ctl).unwrap();
+        // A different device has its own places.
+        let other = slots.acquire("dev:2", &ctl).unwrap();
+        let (s2, c2) = (Arc::clone(&slots), ctl.clone());
+        let t = std::thread::spawn(move || {
+            let start = Instant::now();
+            let got = s2.acquire("dev:1", &c2).is_some();
+            (got, start.elapsed())
+        });
+        std::thread::sleep(Duration::from_millis(100));
+        drop(first);
+        let (got, waited) = t.join().unwrap();
+        assert!(got);
+        assert!(waited >= Duration::from_millis(90), "{waited:?}");
+        drop(other);
+        assert!(slots.used.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn device_slots_stop_and_limit_change() {
+        let slots = Arc::new(Slots::new(1));
+        let ctl = Control::new();
+        let _first = slots.acquire("dev:1", &ctl).unwrap();
+        let stop = Control::new();
+        stop.stop();
+        assert!(slots.acquire("dev:1", &stop).is_none());
+        slots.set_limit(2);
+        assert!(slots.acquire("dev:1", &ctl).is_some());
+    }
+
+    #[test]
+    fn device_key_uses_the_nearest_parent() {
+        let d = tempfile::tempdir().unwrap();
+        let a = local_device(&d.path().join("x/y/z"));
+        assert_eq!(a, local_device(d.path()));
+        assert!(a.starts_with("dev:"));
+    }
+
+    #[test]
+    fn placement_order() {
+        assert_eq!(Placement::Now.next(), Placement::Queue(1));
+        assert_eq!(Placement::Queue(1).next(), Placement::Queue(2));
+        assert_eq!(Placement::Queue(QUEUES).next(), Placement::Now);
+        assert_eq!(Placement::Queue(3).label(), "queue 3");
     }
 }

@@ -96,6 +96,11 @@ impl Control {
         self.inner.notify();
     }
 
+    /// True when the stop signal is set. This call does not wait.
+    pub fn is_stop_set(&self) -> bool {
+        self.inner.stop.load(Ordering::Relaxed)
+    }
+
     /// True when the job must pause.
     pub fn is_paused(&self) -> bool {
         self.inner.paused.load(Ordering::Relaxed)
