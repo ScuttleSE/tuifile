@@ -43,9 +43,18 @@ use crate::vfs::{DEFAULT_BATCH, Vfs, VfsError};
 /// The filter of the files. Directories always agree with the filter.
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
+    text: String,
     include: Option<GlobSet>,
     exclude: Option<GlobSet>,
 }
+
+impl PartialEq for Filter {
+    fn eq(&self, other: &Self) -> bool {
+        self.text == other.text
+    }
+}
+
+impl Eq for Filter {}
 
 impl Filter {
     /// Make a filter from patterns with `;` between them. A pattern
@@ -69,6 +78,7 @@ impl Filter {
             }
         };
         Ok(Filter {
+            text: text.to_string(),
             include: build(&include)?,
             exclude: build(&exclude)?,
         })
@@ -87,7 +97,7 @@ impl Filter {
 }
 
 /// The options of [`walk`].
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalkOptions {
     /// Go into subdirectories.
     pub subdirs: bool,
@@ -241,7 +251,7 @@ pub enum SyncState {
 }
 
 /// One row of the plan.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyncRow {
     pub path: PathBuf,
     pub left: Option<Entry>,

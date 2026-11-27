@@ -1443,15 +1443,20 @@ of each pair of entries. Make it public as `compare::judge_pair`.
    preview.
 8. A directory on one side only gets one row. The sync job copies the
    full directory. The rows of its entries do not show.
-9. A delete of a directory deletes the full tree. The rows of its
-   entries do not show.
+9. A delete of a directory has one row. The rows of its entries do
+   not show. The sync job deletes only the entries that the tree walk
+   finds with the filter and the option Hidden entries. It does not
+   delete the other entries. See "Sync job".
 
 The method Content needs the content of the files. The function
 `plan` marks such pairs with the state "Check". After `plan`, a
 background job compares the content with `ops::compare::run_compare`.
-It reads the files through the VFS. Then `sync::apply_content`
-changes the state and the sync action of each pair. A file that the
-job cannot read gets the sync action "Error".
+It reads the files through the VFS. The report of the job has two
+lists. The list `differ` has the indices of the files that are
+different or that the job could not read. The list `errored` has the
+indices of the files that the job could not read. Then `sync::apply_content` changes the state and
+the sync action of each pair. A file in `errored` gets the sync
+action "Error".
 
 ### Preview
 
@@ -1499,10 +1504,11 @@ right panel. The function is:
     pub fn run_sync(rt: &Handle, job: &SyncJob, ctl: &Control,
         h: &mut dyn Handler) -> Report
 
-It is in `tuifile-core/src/ops/sync.rs`. `SyncJob` has the two roots
-as `Location`, the rows with a sync action other than `None`, and the
-option Verify. The job uses these engines and does not copy their
-code:
+It is in `tuifile-core/src/ops/sync.rs`. `SyncJob` has these data:
+the two roots as `Location`, the rows of the plan, the option Verify
+and the `WalkOptions` of the tree walk. The job ignores
+rows with the sync action `None` or `Error`. The job uses these engines
+and does not copy their code:
 
 | Source and target | Engine |
 |---|---|
@@ -1513,26 +1519,41 @@ code:
 | Delete on remote | `ops::upload::run_vfs_delete` |
 
 The sync job groups the copies by the target directory and by the
-direction. It calls the engine one time for each group. The handler of
-the sync job answers each conflict of a planned copy with "Overwrite".
-Thus a replacement obeys the rules of "Integrity of files".
+direction. It calls the engine one time for each group. The sync job
+gives its own handler to the engine. This handler answers each
+conflict of a planned copy with "Overwrite" when the target did not
+change after the tree walk. Thus a replacement obeys the rules of
+"Integrity of files". The handler adds the progress of all engine
+calls. The new method `Handler::confirm_delete` asks the user for the
+question of rule 2. The default answer is "Stop".
 
 These rules keep the data safe:
 
 1. Do all copies first. Do the deletes after all copies are complete.
 2. When a copy fails or the user skips it, do not do the deletes. The
-   job asks the user: "Delete anyway" or "Stop".
+   job asks the user: "Delete anyway" or "Stop". A skipped conflict
+   of a changed target is also a skipped copy.
 3. Before a replacement and before a delete, read the metadata of the
-   target again. When the size or the time changed after the tree
-   walk, ask the user. The choices are "Overwrite", "Skip", "Skip all"
-   and "Stop".
+   target again. When the size, the time or the type changed after the
+   tree walk, ask the user. The choices are "Overwrite", "Skip", "Skip
+   all" and "Stop". The choice "Overwrite all" counts as "Overwrite" for
+   one entry. A delete of an entry that has a different type, for
+   example a file that is now a directory, gives an error. It never
+   deletes the new entry. The job reads the metadata again for each
+   group of 256 entries, just before their delete.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
-6. Write each copy to a temporary file, then rename it. The engines
+6. A delete of a directory does not remove the entries that the filter
+   or the option Hidden entries excluded. The job reads the tree of the
+   directory with the same `WalkOptions`, with subdirectories. It
+   deletes only the files and the links of this tree. Then it removes
+   each directory of the tree, from the deepest to the first, only when
+   the directory is empty. A directory with an excluded entry stays.
+7. Write each copy to a temporary file, then rename it. The engines
    do this.
-7. A stop removes the temporary files. Entries that are complete
+8. A stop removes the temporary files. Entries that are complete
    stay. The preview shows the new state after the job.
-8. With Verify, a local copy uses `check_content` of
+9. With Verify, a local copy uses `check_content` of
    `ops::run::Options`. A remote copy reads the target again and
    compares the BLAKE3 hash with the hash of the source.
 
@@ -1552,6 +1573,14 @@ job with the name "Sync" and the two roots.
 - The tree walk keeps all entries in memory. A tree with one million
   entries needs approximately 300 MiB.
 - The sync does not copy the owner to a remote VFS.
+- The copy of a directory that is only in the source copies all of its
+  content. The filter and the option Hidden entries have no effect on
+  it.
+- With Verify, a remote copy and a copy from an archive get the check
+  only for a group without a skip.
+- The tree walk keeps the time of an entry with a precision of one
+  second. A change of a file that keeps the size and occurs in the same
+  second is not visible to rule 3.
 - The search tab and the trash are not available.
 
 ## Preview panel

@@ -127,6 +127,12 @@ pub trait Handler {
     ) -> ConflictChoice {
         self.conflict(src, dst)
     }
+    /// Ask the user whether to delete after a copy failed or the user
+    /// skipped it. Only the sync job asks. `true` means "Delete anyway".
+    /// `false` means "Stop". The default answer is `false`.
+    fn confirm_delete(&mut self, _problems: usize) -> bool {
+        false
+    }
 }
 
 /// The result of a job.
@@ -144,6 +150,9 @@ pub struct Report {
     /// The indices of the files that a compare found as different or
     /// could not read. Only the compare job sets them.
     pub differ: Vec<usize>,
+    /// The indices of the files that a compare could not read. These
+    /// indices are also in `differ`. Only the compare job sets them.
+    pub errored: Vec<usize>,
     /// The number of files that a compare could not read.
     pub errors: usize,
 }

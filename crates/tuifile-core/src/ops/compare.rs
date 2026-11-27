@@ -81,8 +81,8 @@ fn compare_one(
 /// and `right`. Each name has the size of the file for the progress.
 ///
 /// The report has the indices of the names that are different in
-/// `differ`. A file that the runner cannot read counts in `errors` and
-/// is also in `differ`. A read error does not stop the job and does not
+/// `differ`. A file that the runner cannot read counts in `errors`, and
+/// its index is in `errored` and in `differ`. A read error does not stop the job and does not
 /// call `error` of the handler. The runner runs in a blocking task of
 /// the runtime `rt`.
 pub fn run_compare(
@@ -121,6 +121,7 @@ pub fn run_compare(
             }
             Err(_) => {
                 report.errors += 1;
+                report.errored.push(i);
                 report.differ.push(i);
             }
         }
@@ -235,6 +236,7 @@ mod tests {
             &Control::new(),
         );
         assert_eq!(rep.differ, vec![0, 1]);
+        assert_eq!(rep.errored, vec![0]);
         assert_eq!(rep.errors, 1);
         assert_eq!(rep.done, 2);
         assert_eq!(h.asked, 0);

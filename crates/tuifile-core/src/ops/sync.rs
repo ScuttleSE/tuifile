@@ -1,0 +1,1165 @@
+//! The sync job: it copies and deletes the entries of a sync plan.
+//!
+//! The job does all copies first. It does the deletes only after all
+//! copies are complete. The job uses the engines of the other jobs:
+//! [`run_transfer`], [`run_download`], [`run_upload`], [`run_delete`]
+//! and [`run_vfs_delete`]. Thus each copy writes a temporary file, calls
+//! `fsync` and renames the file. A replacement of a target uses the same
+//! steps.
+//!
+//! These rules keep the data safe:
+//!
+//! - Before a replacement and before a delete, the job reads the
+//!   metadata of the target again. When the size or the time changed
+//!   after the tree walk, it asks the user.
+//! - When a copy failed or the user skipped it, the job asks the user
+//!   before the deletes: "Delete anyway" or "Stop".
+//! - A delete of a directory removes only the entries that the tree
+//!   walk found with the filter. Then it removes the directories that
+//!   are empty. Thus an entry that the filter or the hidden option
+//!   excluded stays.
+//! - A delete does not follow links.
+//! - The job never writes to an archive and never deletes in an archive.
+//!
+//! Limits: the copy of a directory that exists only in the source
+//! copies all of its content, also the entries that the filter
+//! excludes. The option Verify for a remote copy or a copy from an
+//! archive checks the files after the engine finished a group without
+//! a skip. The times of the entries have a precision of one second.
+
+use std::collections::{BTreeMap, HashMap};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use tokio::io::AsyncReadExt;
+use tokio::runtime::Handle;
+
+use super::extract::vfs_error;
+use super::remove::{remove_rel, run_delete};
+use super::run::{
+    ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, run_transfer,
+};
+use super::upload::{run_download, run_upload, run_vfs_delete};
+use super::{Control, OpError};
+use crate::entry::{Entry, EntryKind};
+use crate::location::Location;
+use crate::sync::{SyncAction, SyncRow, WalkOptions, walk};
+use crate::vfs::{DEFAULT_BATCH, VfsError};
+
+/// The number of entries that the job checks and then deletes together.
+const DELETE_CHUNK: usize = 256;
+
+/// The size of the read buffer of the check of the content.
+const BUFFER: usize = 256 * 1024;
+
+/// The data of a sync job.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SyncJob {
+    /// The root of the left tree.
+    pub left: Location,
+    /// The root of the right tree.
+    pub right: Location,
+    /// The rows of the plan. The job ignores the rows with the sync
+    /// action `None` or `Error`.
+    pub rows: Vec<SyncRow>,
+    /// Compare the BLAKE3 hash of the source and of the target of each
+    /// copy.
+    pub verify: bool,
+    /// The options of the tree walk. A delete of a directory uses them to
+    /// find the entries that it can delete.
+    pub walk: WalkOptions,
+}
+
+/// The marker of a stopped job.
+struct Stop;
+
+type Flow<T = ()> = Result<T, Stop>;
+
+/// True when the two entries have the same type, size and time.
+fn same(a: &Entry, b: &Entry) -> bool {
+    a.kind() == b.kind() && a.size() == b.size() && a.mtime() == b.mtime()
+}
+
+/// The location of `rel` below `root`. An empty `rel` gives `root`.
+fn at(root: &Location, rel: &Path) -> Location {
+    if rel.as_os_str().is_empty() {
+        root.clone()
+    } else {
+        root.join(rel)
+    }
+}
+
+/// The handler for the engines. It gives the progress of all engine
+/// calls as one progress, and it answers the conflicts of the planned
+/// copies.
+struct Inner<'a> {
+    h: &'a mut dyn Handler,
+    rt: &'a Handle,
+    /// The progress of the engine calls that are complete.
+    base: Progress,
+    /// The last progress of the engine call that runs.
+    last: Progress,
+    /// The root of the target of the engine call.
+    target: Location,
+    /// The entries of the target at the time of the tree walk, for the
+    /// targets that the engine call replaces.
+    expected: HashMap<PathBuf, Entry>,
+    skip_changed: bool,
+    skip_errors: bool,
+}
+
+impl Inner<'_> {
+    /// Add the progress of the engine call to the base.
+    fn end_group(&mut self) {
+        self.base.bytes_done += self.last.bytes_done;
+        self.base.bytes_total += self.last.bytes_total;
+        self.base.files_done += self.last.files_done;
+        self.base.files_total += self.last.files_total;
+        self.last = Progress::default();
+    }
+
+    /// Show `path` as the current item.
+    fn note(&mut self, path: &Path) {
+        let mut p = self.base.clone();
+        p.current = path.to_path_buf();
+        self.h.progress(&p);
+    }
+
+    /// Ask the user about a target that changed. The runners cannot take
+    /// the choices "all", thus the answer is only for this target.
+    fn ask_changed(
+        &mut self,
+        ask: impl FnOnce(&mut dyn Handler) -> ConflictChoice,
+    ) -> ConflictChoice {
+        if self.skip_changed {
+            return ConflictChoice::Skip;
+        }
+        match ask(&mut *self.h) {
+            ConflictChoice::OverwriteAll => ConflictChoice::Overwrite,
+            ConflictChoice::SkipAll => {
+                self.skip_changed = true;
+                ConflictChoice::Skip
+            }
+            c => c,
+        }
+    }
+
+    /// Decide for a target that exists. The job replaces a target of the
+    /// plan that did not change. It asks the user for the other targets.
+    fn decide(
+        &mut self,
+        dst: &Path,
+        now: Option<Entry>,
+        ask: impl FnOnce(&mut dyn Handler) -> ConflictChoice,
+    ) -> ConflictChoice {
+        let now = now.or_else(|| self.rt.block_on(self.target.vfs.metadata(dst)).ok());
+        if let (Some(expected), Some(now)) = (self.expected.get(dst), &now)
+            && same(expected, now)
+        {
+            return ConflictChoice::Overwrite;
+        }
+        self.ask_changed(ask)
+    }
+}
+
+impl Handler for Inner<'_> {
+    fn progress(&mut self, progress: &Progress) {
+        self.last = progress.clone();
+        let out = Progress {
+            bytes_done: self.base.bytes_done + progress.bytes_done,
+            bytes_total: self.base.bytes_total + progress.bytes_total,
+            files_done: self.base.files_done + progress.files_done,
+            files_total: self.base.files_total + progress.files_total,
+            current: progress.current.clone(),
+        };
+        self.h.progress(&out);
+    }
+
+    fn error(&mut self, error: &OpError) -> ErrorChoice {
+        if self.skip_errors {
+            return ErrorChoice::Skip;
+        }
+        let choice = self.h.error(error);
+        if choice == ErrorChoice::SkipAll {
+            self.skip_errors = true;
+        }
+        choice
+    }
+
+    fn conflict(&mut self, src: &Path, dst: &Path) -> ConflictChoice {
+        self.decide(dst, None, |h| h.conflict(src, dst))
+    }
+
+    fn conflict_entries(
+        &mut self,
+        src: &Path,
+        src_entry: &Entry,
+        dst: &Path,
+        dst_entry: &Entry,
+    ) -> ConflictChoice {
+        self.decide(dst, Some(dst_entry.clone()), |h| {
+            h.conflict_entries(src, src_entry, dst, dst_entry)
+        })
+    }
+
+    fn confirm_delete(&mut self, problems: usize) -> bool {
+        self.h.confirm_delete(problems)
+    }
+}
+
+/// The answer of the check of a target before a delete.
+enum Check {
+    /// Delete the entry.
+    Go,
+    /// Do nothing with the entry.
+    Leave,
+}
+
+struct Runner<'a> {
+    rt: &'a Handle,
+    ctl: &'a Control,
+    job: &'a SyncJob,
+    w: Inner<'a>,
+    report: Report,
+    /// The number of copies that failed or that the user skipped.
+    problems: usize,
+}
+
+/// Do the copies and the deletes of a sync plan.
+///
+/// The function blocks. Call it in a blocking task of the runtime `rt`.
+/// The report has the number of entries that are complete, the number
+/// of entries that the job skipped and the flag `stopped`.
+pub fn run_sync(rt: &Handle, job: &SyncJob, ctl: &Control, h: &mut dyn Handler) -> Report {
+    let mut s = Runner {
+        rt,
+        ctl,
+        job,
+        w: Inner {
+            h,
+            rt,
+            base: Progress::default(),
+            last: Progress::default(),
+            target: job.right.clone(),
+            expected: HashMap::new(),
+            skip_changed: false,
+            skip_errors: false,
+        },
+        report: Report::default(),
+        problems: 0,
+    };
+    if s.run().is_err() {
+        s.report.stopped = true;
+    }
+    s.report
+}
+
+impl Runner<'_> {
+    fn run(&mut self) -> Flow {
+        let job = self.job;
+        let copies: Vec<&SyncRow> = job
+            .rows
+            .iter()
+            .filter(|r| matches!(r.action, SyncAction::CopyRight | SyncAction::CopyLeft))
+            .collect();
+        let deletes: Vec<&SyncRow> = job
+            .rows
+            .iter()
+            .filter(|r| matches!(r.action, SyncAction::DeleteRight | SyncAction::DeleteLeft))
+            .collect();
+        self.check_targets(&copies, &deletes)?;
+        self.copy_phase(&copies)?;
+        self.delete_phase(&deletes)
+    }
+
+    /// Ask the user for a decision after an error. Return true for a
+    /// retry. A skip counts in the report.
+    fn ask(&mut self, e: &OpError) -> Flow<bool> {
+        if self.ctl.is_stopped() {
+            return Err(Stop);
+        }
+        match self.w.error(e) {
+            ErrorChoice::Retry => Ok(true),
+            ErrorChoice::Skip | ErrorChoice::SkipAll => {
+                self.report.skipped += 1;
+                Ok(false)
+            }
+            ErrorChoice::Stop => Err(Stop),
+        }
+    }
+
+    /// Add the report of an engine call. A stop of the engine stops the
+    /// job.
+    fn merge(&mut self, r: Report) -> Flow {
+        self.w.end_group();
+        self.report.done += r.done;
+        self.report.skipped += r.skipped;
+        if r.stopped { Err(Stop) } else { Ok(()) }
+    }
+
+    /// Refuse a side that the job cannot write. An archive is such a side.
+    fn check_targets(&mut self, copies: &[&SyncRow], deletes: &[&SyncRow]) -> Flow {
+        let job = self.job;
+        let to_right = copies.iter().any(|r| r.action == SyncAction::CopyRight)
+            || deletes.iter().any(|r| r.action == SyncAction::DeleteRight);
+        let to_left = copies.iter().any(|r| r.action == SyncAction::CopyLeft)
+            || deletes.iter().any(|r| r.action == SyncAction::DeleteLeft);
+        for (used, loc) in [(to_right, &job.right), (to_left, &job.left)] {
+            if used && !loc.is_local() && !loc.vfs.is_writable() {
+                let e = OpError::Io {
+                    op: "write",
+                    path: loc.path.clone(),
+                    source: io::Error::other("the target cannot change, for example an archive"),
+                };
+                self.w.error(&e);
+                return Err(Stop);
+            }
+        }
+        Ok(())
+    }
+
+    fn copy_phase(&mut self, copies: &[&SyncRow]) -> Flow {
+        let job = self.job;
+        let mut groups: BTreeMap<(bool, PathBuf), Vec<&SyncRow>> = BTreeMap::new();
+        for r in copies {
+            let parent = r.path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let to_right = r.action == SyncAction::CopyRight;
+            groups.entry((to_right, parent)).or_default().push(r);
+        }
+        for ((to_right, parent), rows) in groups {
+            if self.ctl.is_stopped() {
+                return Err(Stop);
+            }
+            let (src_root, dst_root) = if to_right {
+                (&job.left, &job.right)
+            } else {
+                (&job.right, &job.left)
+            };
+            let dest = at(dst_root, &parent);
+            let sources: Vec<Location> = rows.iter().map(|r| src_root.join(&r.path)).collect();
+            self.w.target = dst_root.clone();
+            self.w.expected = rows
+                .iter()
+                .filter_map(|r| {
+                    let e = if to_right { &r.right } else { &r.left };
+                    e.clone().map(|e| (dst_root.join(&r.path).path, e))
+                })
+                .collect();
+            let local_pair = dest.is_local() && src_root.is_local();
+            let w = &mut self.w;
+            let report = if local_pair {
+                let paths: Vec<PathBuf> = sources.iter().map(|l| l.path.clone()).collect();
+                let mut opts = Options::new(Mode::Copy);
+                opts.check_content = job.verify;
+                run_transfer(&paths, &dest.path, opts, self.ctl, w)
+            } else if dest.is_local() {
+                run_download(self.rt, &sources, &dest.path, Mode::Copy, self.ctl, w)
+            } else {
+                run_upload(self.rt, &sources, &dest, Mode::Copy, self.ctl, w)
+            };
+            self.problems += report.skipped;
+            let clean = report.skipped == 0 && !report.stopped;
+            self.merge(report)?;
+            if job.verify && !local_pair && clean {
+                for row in &rows {
+                    self.verify(&src_root.join(&row.path), &dst_root.join(&row.path))?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Compare the BLAKE3 hash of the source and of the target of a copy.
+    fn verify(&mut self, src: &Location, dst: &Location) -> Flow {
+        let pairs = match self.file_pairs(src, dst)? {
+            Some(p) => p,
+            None => return Ok(()),
+        };
+        for (a, b) in pairs {
+            loop {
+                self.w.note(&b.path);
+                let e = match self.same_content(&a, &b) {
+                    Ok(true) => break,
+                    Ok(false) => OpError::CheckFailed(b.path.clone()),
+                    Err(OpError::Stopped) => return Err(Stop),
+                    Err(e) => e,
+                };
+                if !self.ask(&e)? {
+                    self.problems += 1;
+                    break;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The files of a copy that the check must read.
+    fn file_pairs(
+        &mut self,
+        src: &Location,
+        dst: &Location,
+    ) -> Flow<Option<Vec<(Location, Location)>>> {
+        let entry = loop {
+            match self.rt.block_on(src.vfs.metadata(&src.path)) {
+                Ok(e) => break e,
+                Err(e) => {
+                    if !self.ask(&vfs_error("read", &src.path)(e))? {
+                        return Ok(None);
+                    }
+                }
+            }
+        };
+        match entry.kind() {
+            EntryKind::File => Ok(Some(vec![(src.clone(), dst.clone())])),
+            EntryKind::Dir => {
+                let tree = loop {
+                    let opts = WalkOptions::default();
+                    match self
+                        .rt
+                        .block_on(walk(Arc::clone(&src.vfs), &src.path, &opts, self.ctl))
+                    {
+                        Ok(t) => break t,
+                        Err(OpError::Stopped) => return Err(Stop),
+                        Err(e) => {
+                            if !self.ask(&e)? {
+                                return Ok(None);
+                            }
+                        }
+                    }
+                };
+                Ok(Some(
+                    tree.entries
+                        .iter()
+                        .filter(|(_, e)| e.kind() == EntryKind::File)
+                        .map(|(p, _)| (src.join(p), dst.join(p)))
+                        .collect(),
+                ))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    fn same_content(&self, a: &Location, b: &Location) -> Result<bool, OpError> {
+        Ok(self.hash(a)? == self.hash(b)?)
+    }
+
+    fn hash(&self, loc: &Location) -> Result<blake3::Hash, OpError> {
+        let mut reader = self
+            .rt
+            .block_on(loc.vfs.open_read(&loc.path))
+            .map_err(vfs_error("read", &loc.path))?;
+        let mut hasher = blake3::Hasher::new();
+        let mut buf = vec![0u8; BUFFER];
+        loop {
+            if self.ctl.is_stopped() {
+                return Err(OpError::Stopped);
+            }
+            let n = self
+                .rt
+                .block_on(reader.read(&mut buf))
+                .map_err(OpError::io("read", &loc.path))?;
+            if n == 0 {
+                return Ok(hasher.finalize());
+            }
+            hasher.update(&buf[..n]);
+        }
+    }
+
+    fn delete_phase(&mut self, deletes: &[&SyncRow]) -> Flow {
+        if deletes.is_empty() {
+            return Ok(());
+        }
+        if self.problems > 0 && !self.w.confirm_delete(self.problems) {
+            return Err(Stop);
+        }
+        let job = self.job;
+        for row in deletes {
+            if self.ctl.is_stopped() {
+                return Err(Stop);
+            }
+            let (root, walked) = if row.action == SyncAction::DeleteLeft {
+                (&job.left, &row.left)
+            } else {
+                (&job.right, &row.right)
+            };
+            let Some(walked) = walked else {
+                continue;
+            };
+            self.w.target = root.clone();
+            self.w.expected.clear();
+            self.w.note(&root.join(&row.path).path);
+            if walked.kind() == EntryKind::Dir {
+                self.delete_dir(root, &row.path)?;
+            } else {
+                self.delete_files(vec![(root.join(&row.path), walked.clone())])?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Delete the entries of a directory that the tree walk finds with
+    /// the filter. Then remove the directories that are empty.
+    fn delete_dir(&mut self, root: &Location, rel: &Path) -> Flow {
+        let top = at(root, rel);
+        let opts = WalkOptions {
+            subdirs: true,
+            ..self.job.walk.clone()
+        };
+        let tree = loop {
+            match self
+                .rt
+                .block_on(walk(Arc::clone(&top.vfs), &top.path, &opts, self.ctl))
+            {
+                Ok(t) => break t,
+                Err(OpError::Stopped) => return Err(Stop),
+                Err(e) => {
+                    if !self.ask(&e)? {
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        let files: Vec<(Location, Entry)> = tree
+            .entries
+            .iter()
+            .filter(|(_, e)| e.kind() != EntryKind::Dir)
+            .map(|(p, e)| (top.join(p), e.clone()))
+            .collect();
+        self.delete_files(files)?;
+        // A child path is greater than its parent path. Thus the reverse
+        // order removes the content before its directory.
+        let dirs: Vec<PathBuf> = tree
+            .entries
+            .iter()
+            .rev()
+            .filter(|(_, e)| e.kind() == EntryKind::Dir)
+            .map(|(p, _)| rel.join(p))
+            .chain(std::iter::once(rel.to_path_buf()))
+            .collect();
+        for d in dirs {
+            self.remove_empty_dir(root, &d)?;
+        }
+        Ok(())
+    }
+
+    /// Read the metadata of a target again, just before a delete.
+    fn recheck(&mut self, loc: &Location, walked: &Entry) -> Flow<Check> {
+        loop {
+            if self.ctl.is_stopped() {
+                return Err(Stop);
+            }
+            let now = match self.rt.block_on(loc.vfs.metadata(&loc.path)) {
+                Ok(n) => n,
+                Err(VfsError::NotFound(_)) => return Ok(Check::Leave),
+                Err(e) => {
+                    if self.ask(&vfs_error("read", &loc.path)(e))? {
+                        continue;
+                    }
+                    return Ok(Check::Leave);
+                }
+            };
+            if now.kind() != walked.kind() {
+                // A delete of a different type can remove a tree.
+                if self.ask(&OpError::SourceChanged(loc.path.clone()))? {
+                    continue;
+                }
+                return Ok(Check::Leave);
+            }
+            if same(walked, &now) {
+                return Ok(Check::Go);
+            }
+            let path = &loc.path;
+            return match self
+                .w
+                .ask_changed(|h| h.conflict_entries(path, walked, path, &now))
+            {
+                ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => Ok(Check::Go),
+                ConflictChoice::Stop => Err(Stop),
+                _ => {
+                    self.report.skipped += 1;
+                    Ok(Check::Leave)
+                }
+            };
+        }
+    }
+
+    /// Delete files and links. The engines do not follow links.
+    fn delete_files(&mut self, items: Vec<(Location, Entry)>) -> Flow {
+        for chunk in items.chunks(DELETE_CHUNK) {
+            let mut local = Vec::new();
+            let mut remote = Vec::new();
+            for (loc, walked) in chunk {
+                if let Check::Go = self.recheck(loc, walked)? {
+                    if loc.is_local() {
+                        local.push(loc.path.clone());
+                    } else {
+                        remote.push(loc.clone());
+                    }
+                }
+            }
+            if !local.is_empty() {
+                let r = run_delete(&local, self.ctl, &mut self.w);
+                self.merge(r)?;
+            }
+            if !remote.is_empty() {
+                let r = run_vfs_delete(self.rt, &remote, self.ctl, &mut self.w);
+                self.merge(r)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// True when the directory has no entry.
+    fn is_empty_dir(&self, loc: &Location) -> bool {
+        // `read_dir` starts a task. It needs the context of the runtime.
+        let _guard = self.rt.enter();
+        let mut rx = loc.vfs.read_dir(&loc.path, DEFAULT_BATCH);
+        loop {
+            match self.rt.block_on(rx.recv()) {
+                None => return true,
+                Some(Ok(b)) if b.is_empty() => {}
+                Some(_) => return false,
+            }
+        }
+    }
+
+    /// Remove the directory `root/rel` when it is empty. A directory with
+    /// an entry stays. This is not an error, because the filter or the
+    /// hidden option can exclude entries.
+    fn remove_empty_dir(&mut self, root: &Location, rel: &Path) -> Flow {
+        let loc = at(root, rel);
+        loop {
+            if self.ctl.is_stopped() {
+                return Err(Stop);
+            }
+            if !self.is_empty_dir(&loc) {
+                return Ok(());
+            }
+            self.w.note(&loc.path);
+            let result = if loc.is_local() {
+                remove_rel(&root.path, rel, true, None)
+            } else {
+                self.rt
+                    .block_on(loc.vfs.remove_dir(&loc.path))
+                    .map_err(vfs_error("remove", &loc.path))
+            };
+            match result {
+                Ok(()) => {
+                    self.report.done += 1;
+                    return Ok(());
+                }
+                Err(OpError::Io { source, .. })
+                    if source.raw_os_error()
+                        == Some(rustix::io::Errno::NOTEMPTY.raw_os_error()) =>
+                {
+                    return Ok(());
+                }
+                Err(e) => {
+                    if !self.ask(&e)? {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
+mod tests {
+    use super::*;
+    use crate::compare::Method;
+    use crate::ops::{TEMP_PREFIX, TEMP_SUFFIX};
+    use crate::sync::{Direction, Filter, SyncOptions, plan};
+    use std::fs;
+    use std::os::unix::fs::symlink;
+
+    struct Fx {
+        l: tempfile::TempDir,
+        r: tempfile::TempDir,
+        rt: tokio::runtime::Runtime,
+    }
+
+    fn fx() -> Fx {
+        Fx {
+            l: tempfile::tempdir().unwrap(),
+            r: tempfile::tempdir().unwrap(),
+            rt: tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(2)
+                .enable_all()
+                .build()
+                .unwrap(),
+        }
+    }
+
+    fn put(root: &Path, rel: &str, data: &str) {
+        let p = root.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(p, data).unwrap();
+    }
+
+    fn opts(direction: Direction, delete: bool) -> SyncOptions {
+        SyncOptions {
+            method: Method::Size,
+            direction,
+            delete,
+        }
+    }
+
+    fn job_for(
+        f: &Fx,
+        left: Location,
+        right: Location,
+        o: SyncOptions,
+        wo: WalkOptions,
+    ) -> SyncJob {
+        let ctl = Control::new();
+        let tl =
+            f.rt.block_on(walk(Arc::clone(&left.vfs), &left.path, &wo, &ctl))
+                .unwrap();
+        let tr =
+            f.rt.block_on(walk(Arc::clone(&right.vfs), &right.path, &wo, &ctl))
+                .unwrap();
+        SyncJob {
+            left,
+            right,
+            rows: plan(&tl, &tr, &o).rows,
+            verify: false,
+            walk: wo,
+        }
+    }
+
+    fn local_job(f: &Fx, o: SyncOptions, wo: WalkOptions) -> SyncJob {
+        job_for(
+            f,
+            Location::local(f.l.path()),
+            Location::local(f.r.path()),
+            o,
+            wo,
+        )
+    }
+
+    #[derive(Default)]
+    struct H {
+        log: Vec<PathBuf>,
+        conflicts: usize,
+        errors: Vec<String>,
+        conflict_answer: Option<ConflictChoice>,
+        error_answer: Option<ErrorChoice>,
+        delete_answer: bool,
+        delete_asked: usize,
+        stop_at: Option<(PathBuf, Control)>,
+    }
+
+    impl Handler for H {
+        fn progress(&mut self, p: &Progress) {
+            if self.log.last() != Some(&p.current) {
+                self.log.push(p.current.clone());
+            }
+            if let Some((path, ctl)) = &self.stop_at
+                && &p.current == path
+            {
+                ctl.stop();
+            }
+        }
+        fn error(&mut self, e: &OpError) -> ErrorChoice {
+            self.errors.push(e.to_string());
+            self.error_answer.unwrap_or(ErrorChoice::Skip)
+        }
+        fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
+            self.conflicts += 1;
+            self.conflict_answer.unwrap_or(ConflictChoice::Stop)
+        }
+        fn confirm_delete(&mut self, _: usize) -> bool {
+            self.delete_asked += 1;
+            self.delete_answer
+        }
+    }
+
+    fn run(f: &Fx, job: &SyncJob, h: &mut H) -> Report {
+        run_sync(f.rt.handle(), job, &Control::new(), h)
+    }
+
+    fn read(root: &Path, rel: &str) -> Option<String> {
+        fs::read_to_string(root.join(rel)).ok()
+    }
+
+    fn no_temp_files(dir: &Path) {
+        for e in fs::read_dir(dir).unwrap() {
+            let e = e.unwrap();
+            let name = e.file_name().to_string_lossy().into_owned();
+            assert!(
+                !(name.starts_with(TEMP_PREFIX) && name.ends_with(TEMP_SUFFIX)),
+                "temporary file {name}"
+            );
+            if e.file_type().unwrap().is_dir() {
+                no_temp_files(&e.path());
+            }
+        }
+    }
+
+    #[test]
+    fn copies_come_before_deletes() {
+        let f = fx();
+        put(f.l.path(), "a", "new");
+        put(f.l.path(), "same", "1234");
+        put(f.l.path(), "changed", "longer new data");
+        put(f.r.path(), "same", "1234");
+        put(f.r.path(), "changed", "old");
+        put(f.r.path(), "extra", "x");
+        put(f.r.path(), "extra_dir/x", "x");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped);
+        assert_eq!(read(f.r.path(), "a").as_deref(), Some("new"));
+        assert_eq!(
+            read(f.r.path(), "changed").as_deref(),
+            Some("longer new data")
+        );
+        assert!(!f.r.path().join("extra").exists());
+        assert!(!f.r.path().join("extra_dir").exists());
+        // The target did not change, thus the replacement needs no question.
+        assert_eq!((h.conflicts, h.delete_asked, h.errors.len()), (0, 0, 0));
+        let last_copy = h
+            .log
+            .iter()
+            .rposition(|p| p.starts_with(f.l.path()))
+            .unwrap();
+        let first_delete = h
+            .log
+            .iter()
+            .position(|p| p.starts_with(f.r.path()) && p.to_string_lossy().contains("extra"))
+            .unwrap();
+        assert!(last_copy < first_delete, "{:?}", h.log);
+        no_temp_files(f.r.path());
+    }
+
+    #[test]
+    fn target_that_changed_before_a_replacement_asks() {
+        for (answer, want) in [
+            (ConflictChoice::Skip, "changed by someone else"),
+            (ConflictChoice::Overwrite, "new"),
+        ] {
+            let f = fx();
+            put(f.l.path(), "f", "new");
+            put(f.r.path(), "f", "old data");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, false),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "f", "changed by someone else");
+            let mut h = H {
+                conflict_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.conflicts, 1);
+            assert_eq!(read(f.r.path(), "f").as_deref(), Some(want));
+            assert_eq!(rep.skipped, usize::from(answer == ConflictChoice::Skip));
+            no_temp_files(f.r.path());
+        }
+    }
+
+    #[test]
+    fn target_that_changed_before_a_delete_asks() {
+        for (answer, kept) in [
+            (ConflictChoice::Skip, true),
+            (ConflictChoice::SkipAll, true),
+            (ConflictChoice::Overwrite, false),
+            (ConflictChoice::Stop, true),
+        ] {
+            let f = fx();
+            put(f.r.path(), "extra", "x");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "extra", "x is longer now");
+            let mut h = H {
+                conflict_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.conflicts, 1);
+            assert_eq!(f.r.path().join("extra").exists(), kept, "{answer:?}");
+            assert_eq!(rep.stopped, answer == ConflictChoice::Stop);
+        }
+    }
+
+    #[test]
+    fn target_of_a_different_type_is_not_deleted() {
+        let f = fx();
+        put(f.r.path(), "x", "file");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::remove_file(f.r.path().join("x")).unwrap();
+        put(f.r.path(), "x/inner", "precious");
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1);
+        assert_eq!(rep.skipped, 1);
+        assert_eq!(read(f.r.path(), "x/inner").as_deref(), Some("precious"));
+    }
+
+    #[test]
+    fn no_delete_after_a_failed_copy_unless_the_user_agrees() {
+        for agree in [false, true] {
+            let f = fx();
+            put(f.l.path(), "a", "new");
+            put(f.r.path(), "extra", "x");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            // The source is gone: the copy fails and the user skips it.
+            fs::remove_file(f.l.path().join("a")).unwrap();
+            let mut h = H {
+                delete_answer: agree,
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.delete_asked, 1);
+            assert!(!h.errors.is_empty());
+            assert_eq!(f.r.path().join("extra").exists(), !agree);
+            assert_eq!(rep.stopped, !agree);
+        }
+    }
+
+    #[test]
+    fn skipped_copy_asks_before_the_deletes() {
+        let f = fx();
+        put(f.l.path(), "f", "new");
+        put(f.r.path(), "f", "old data");
+        put(f.r.path(), "extra", "x");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        put(f.r.path(), "f", "changed by someone else");
+        let mut h = H {
+            conflict_answer: Some(ConflictChoice::Skip),
+            ..H::default()
+        };
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.delete_asked, 1);
+        assert!(rep.stopped);
+        assert!(f.r.path().join("extra").exists());
+    }
+
+    #[test]
+    fn delete_does_not_follow_links() {
+        let f = fx();
+        let out = tempfile::tempdir().unwrap();
+        put(out.path(), "keep/file", "precious");
+        put(f.r.path(), "d/plain", "x");
+        symlink(out.path().join("keep"), f.r.path().join("d/dirlink")).unwrap();
+        symlink(out.path().join("keep/file"), f.r.path().join("d/filelink")).unwrap();
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped);
+        assert!(!f.r.path().join("d").exists());
+        assert_eq!(read(out.path(), "keep/file").as_deref(), Some("precious"));
+    }
+
+    #[test]
+    fn filtered_and_hidden_files_survive_a_directory_delete() {
+        let f = fx();
+        for p in [
+            "d/a.txt",
+            "d/b.log",
+            "d/.hidden.txt",
+            "d/sub/c.txt",
+            "d/sub/e.log",
+            "d2/s/z.txt",
+            "d3/.cfg/x.txt",
+        ] {
+            put(f.r.path(), p, "x");
+        }
+        let wo = WalkOptions {
+            subdirs: true,
+            hidden: false,
+            filter: Filter::new("*.txt").unwrap(),
+        };
+        let job = local_job(&f, opts(Direction::LeftToRight, true), wo);
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped);
+        let r = f.r.path();
+        assert!(!r.join("d/a.txt").exists());
+        assert!(!r.join("d/sub/c.txt").exists());
+        assert!(r.join("d/b.log").exists());
+        assert!(r.join("d/.hidden.txt").exists());
+        assert!(r.join("d/sub/e.log").exists());
+        // A directory with only deleted content goes bottom-up.
+        assert!(!r.join("d2").exists());
+        // A hidden directory stays with its content, and so does its parent.
+        assert!(r.join("d3/.cfg/x.txt").exists());
+        assert_eq!(h.errors.len(), 0);
+    }
+
+    #[test]
+    fn all_files_allowed_removes_the_directory() {
+        let f = fx();
+        put(f.r.path(), "d/a", "x");
+        put(f.r.path(), "d/.h", "x");
+        put(f.r.path(), "d/s/b", "x");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let rep = run(&f, &job, &mut H::default());
+        assert!(!rep.stopped);
+        assert!(!f.r.path().join("d").exists());
+    }
+
+    #[test]
+    fn stop_in_the_middle_leaves_complete_files_and_no_temp_files() {
+        let f = fx();
+        for n in ["a", "b", "c"] {
+            put(f.l.path(), n, &format!("data of {n}"));
+        }
+        put(f.r.path(), "extra", "x");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let ctl = Control::new();
+        let mut h = H {
+            stop_at: Some((f.l.path().join("b"), ctl.clone())),
+            ..H::default()
+        };
+        let rep = run_sync(f.rt.handle(), &job, &ctl, &mut h);
+        assert!(rep.stopped);
+        assert_eq!(read(f.r.path(), "a").as_deref(), Some("data of a"));
+        assert!(!f.r.path().join("b").exists());
+        assert!(!f.r.path().join("c").exists());
+        // The deletes do not run after a stop.
+        assert!(f.r.path().join("extra").exists());
+        no_temp_files(f.r.path());
+        for n in ["a", "b", "c"] {
+            assert_eq!(read(f.l.path(), n), Some(format!("data of {n}")));
+        }
+    }
+
+    #[test]
+    fn stop_before_an_overwrite_keeps_the_old_file() {
+        let f = fx();
+        put(f.l.path(), "f", "the new content is longer");
+        put(f.r.path(), "f", "old");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, false),
+            WalkOptions::default(),
+        );
+        let ctl = Control::new();
+        let mut h = H {
+            stop_at: Some((f.l.path().join("f"), ctl.clone())),
+            ..H::default()
+        };
+        let rep = run_sync(f.rt.handle(), &job, &ctl, &mut h);
+        assert!(rep.stopped);
+        assert_eq!(read(f.r.path(), "f").as_deref(), Some("old"));
+        no_temp_files(f.r.path());
+    }
+
+    #[test]
+    fn both_directions_copy_the_right_way() {
+        let f = fx();
+        put(f.l.path(), "only_left", "l");
+        put(f.r.path(), "only_right", "r");
+        put(f.l.path(), "sub/x", "x");
+        let job = local_job(&f, opts(Direction::Both, false), WalkOptions::default());
+        let rep = run(&f, &job, &mut H::default());
+        assert!(!rep.stopped);
+        assert_eq!(read(f.r.path(), "only_left").as_deref(), Some("l"));
+        assert_eq!(read(f.l.path(), "only_right").as_deref(), Some("r"));
+        assert_eq!(read(f.r.path(), "sub/x").as_deref(), Some("x"));
+    }
+
+    fn zip_with(path: &Path, name: &str, data: &[u8]) -> Location {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        z.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        z.write_all(data).unwrap();
+        z.finish().unwrap();
+        let vfs = crate::ArchiveVfs::new(Location::local(path));
+        Location::new(Arc::new(vfs), "/")
+    }
+
+    #[test]
+    fn archive_is_never_a_target() {
+        let f = fx();
+        let zip = f.l.path().join("x.zip");
+        let archive = zip_with(&zip, "in_zip", b"hello");
+        put(f.r.path(), "other", "x");
+        let wo = WalkOptions::default();
+        let job = job_for(
+            &f,
+            Location::local(f.r.path()),
+            archive,
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        assert!(!job.rows.is_empty());
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(rep.stopped);
+        assert_eq!(h.errors.len(), 1);
+        assert_eq!(rep.done, 0);
+        assert!(f.r.path().join("other").exists());
+        assert!(zip.exists());
+    }
+
+    #[test]
+    fn archive_as_source_with_verify() {
+        let f = fx();
+        let archive = zip_with(&f.l.path().join("x.zip"), "in_zip", b"hello");
+        let mut job = job_for(
+            &f,
+            archive,
+            Location::local(f.r.path()),
+            opts(Direction::LeftToRight, false),
+            WalkOptions::default(),
+        );
+        job.verify = true;
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped);
+        assert_eq!((rep.skipped, h.errors.len()), (0, 0));
+        assert_eq!(read(f.r.path(), "in_zip").as_deref(), Some("hello"));
+        no_temp_files(f.r.path());
+    }
+
+    #[test]
+    fn rows_with_no_action_do_nothing() {
+        let f = fx();
+        put(f.l.path(), "a", "1");
+        put(f.r.path(), "a", "2");
+        let o = opts(Direction::Both, false);
+        let job = local_job(&f, o, WalkOptions::default());
+        // The size is equal, thus there is no row with an action.
+        let rep = run(&f, &job, &mut H::default());
+        assert_eq!(rep, Report::default());
+    }
+}

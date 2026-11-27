@@ -1,5 +1,5 @@
-//! File operations: copy, move, delete, extract, pack, split, combine
-//! and the transfer to a writable VFS.
+//! File operations: copy, move, delete, extract, pack, split, combine,
+//! the transfer to a writable VFS and the sync job.
 //!
 //! The functions in this module block. Run them in a blocking task. They
 //! obey the rules in "Integrity of files" in `docs/PLAN.md`.
@@ -14,6 +14,7 @@ mod plan;
 mod remove;
 mod run;
 mod split;
+mod sync;
 mod trash;
 mod upload;
 
@@ -42,6 +43,7 @@ pub use split::{
     CHECKSUM_EXT, Checksums, MAX_PARTS, checksum_for, checksum_name, parse_size, part_count,
     part_name, run_combine, run_split,
 };
+pub use sync::{SyncJob, run_sync};
 pub use trash::move_to_trash;
 pub use upload::{run_download, run_upload, run_vfs_delete};
 
