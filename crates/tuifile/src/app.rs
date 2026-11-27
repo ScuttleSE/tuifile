@@ -19,7 +19,9 @@ use tuifile_core::config::{Config, Connection, Settings};
 use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
-use tuifile_core::ops::{ConflictChoice, ErrorChoice, Mode, PackFormat, Report};
+use tuifile_core::ops::{
+    ConflictChoice, CopyOptions, ErrorChoice, MaskError, Mode, PackFormat, Report,
+};
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::vfs::{SearchVfs, hit_entry, relative_name};
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
@@ -38,8 +40,8 @@ use crate::{
     compare::{self, CompareRun},
     dialog::{
         COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS,
-        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose,
-        TRANSFER_BUTTONS, TextInput, Tone,
+        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TextInput,
+        Tone, transfer_field,
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
@@ -2924,7 +2926,12 @@ impl App {
             }
             return;
         }
-        let text = dialog.text().to_string();
+        let mut text = dialog.text().to_string();
+        let mut copy = None;
+        if let Purpose::Transfer { .. } = dialog.purpose {
+            text = dialog.field_text(transfer_field::DEST).to_string();
+            copy = Some(dialog.copy_options());
+        }
         match dialog.purpose {
             Purpose::JobError(id) => {
                 let choice = match button {
@@ -2965,7 +2972,7 @@ impl App {
             Purpose::HostKey => self.answer_host_key(button == Some(0)),
             Purpose::Secret => self.answer_secret((button == Some(0)).then_some(text)),
             Purpose::Progress | Purpose::Notice => {}
-            other => self.finish_command_dialog(other, button, &text),
+            other => self.finish_command_dialog(other, button, &text, copy),
         }
     }
 
@@ -3083,13 +3090,13 @@ impl App {
             return;
         }
         let dest = other.path;
-        let mut d = Dialog::input(
+        let d = Dialog::transfer(
             title,
             format!("{verb} {} to:", Self::describe(&sources)),
             dest.to_string_lossy(),
+            mode,
             Purpose::Transfer { mode, sources },
         );
-        d.buttons = TRANSFER_BUTTONS.to_vec();
         self.open_dialog(d);
     }
 
@@ -3302,7 +3309,15 @@ impl App {
     }
 
     /// Do the work of a dialog that starts a command.
-    fn finish_command_dialog(&mut self, purpose: Purpose, button: Option<usize>, text: &str) {
+    ///
+    /// `copy` has the options of the copy and the move dialog.
+    fn finish_command_dialog(
+        &mut self,
+        purpose: Purpose,
+        button: Option<usize>,
+        text: &str,
+        copy: Option<Result<CopyOptions, MaskError>>,
+    ) {
         let active_dir = tab_local_dir(self.panels[self.active].tab());
         if let (Purpose::MarkPattern { on }, Some(0)) = (&purpose, button) {
             self.mark_pattern(*on, text);
@@ -3353,12 +3368,20 @@ impl App {
                 if text.is_empty() {
                     return;
                 }
+                let copy = match copy.unwrap_or_else(|| Ok(CopyOptions::default())) {
+                    Ok(c) => c,
+                    Err(e) => {
+                        self.status_message = Some((e.to_string(), Severity::Error));
+                        return;
+                    }
+                };
                 let dest = active_dir.join(expand_home(text));
                 let spec = JobSpec::Transfer {
                     mode,
                     sources,
                     dest,
                     check_content: b == 1,
+                    copy,
                 };
                 (spec, None)
             }
@@ -4048,6 +4071,11 @@ impl App {
         };
         if !d.fields.is_empty() {
             d.focus = index;
+            if d.fields.get(index).is_some_and(|f| f.check.is_some()) {
+                d.toggle(index);
+                self.dirty = true;
+                return;
+            }
         }
         let secret = d.focused_input_secret();
         let Some(input) = d.focused_input_mut() else {
@@ -4612,12 +4640,42 @@ mod tests {
         // F5 copies to the path in the input line.
         put_cursor_on(&mut app, "a.txt");
         app.handle_input(key(KeyCode::F(5)));
-        assert_eq!(app.dialogs[0].text(), d.to_string_lossy());
+        assert_eq!(app.dialogs[0].field_text(0), d.to_string_lossy());
         type_text(&mut app, "/t");
         app.handle_input(key(KeyCode::Enter));
         run_jobs(&mut app, &mut rx).await;
         settle(&mut app, &mut rx).await;
         assert_eq!(std::fs::read(d.join("t/a.txt")).expect("copy"), b"a");
+
+        // F5 with the mask `*.bak` copies into the same directory. An
+        // empty mask shows an error and starts no job.
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(key(KeyCode::F(5)));
+        app.dialogs[0].fields[0].input = TextInput::new(d.to_string_lossy());
+        app.dialogs[0].fields[transfer_field::MASK].input = TextInput::new("");
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.status_message.is_some());
+        app.status_message = None;
+        app.handle_input(key(KeyCode::F(5)));
+        app.dialogs[0].fields[0].input = TextInput::new(d.to_string_lossy());
+        app.handle_input(key(KeyCode::Tab));
+        for _ in 0..3 {
+            app.handle_input(key(KeyCode::Backspace));
+        }
+        type_text(&mut app, "*.bak");
+        assert_eq!(app.dialogs[0].field_text(transfer_field::MASK), "*.bak");
+        app.handle_input(key(KeyCode::Tab));
+        // Space in the checkbox "Keep the owner" changes it.
+        app.handle_input(key(KeyCode::Char(' ')));
+        assert_eq!(
+            app.dialogs[0].fields[transfer_field::OWNER].check,
+            Some(false)
+        );
+        app.handle_input(key(KeyCode::Enter));
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert_eq!(std::fs::read(d.join("a.bak")).expect("copy"), b"a");
+        assert!(d.join("a.txt").exists());
 
         // Shift+F6 renames. The cursor is before the extension.
         put_cursor_on(&mut app, "a.txt");
@@ -4715,6 +4773,7 @@ mod tests {
                 sources: vec![src],
                 dest: dst.clone(),
                 check_content: false,
+                copy: tuifile_core::ops::CopyOptions::default(),
             },
             source_panel: Some(0),
             select: None,
@@ -6388,7 +6447,7 @@ mod tests {
         // F5 copies a/x.txt to dest/x.txt. The second x.txt gives a
         // conflict. It does not replace the first copy.
         app.handle_input(key(KeyCode::F(5)));
-        assert_eq!(app.dialogs[0].text(), dest.to_string_lossy());
+        assert_eq!(app.dialogs[0].field_text(0), dest.to_string_lossy());
         app.handle_input(key(KeyCode::Enter));
         while !app
             .dialogs

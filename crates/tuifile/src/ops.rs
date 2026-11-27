@@ -17,9 +17,9 @@ use tokio::sync::{mpsc, oneshot};
 use tuifile_core::Location;
 use tuifile_core::entry::{Entry, EntryKind};
 use tuifile_core::ops::{
-    ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, PackFormat, Progress,
-    Report, move_to_trash, run_compare, run_delete, run_download, run_multi_rename, run_pack,
-    run_transfer, run_upload, run_vfs_delete,
+    ConflictChoice, Control, CopyOptions, ErrorChoice, Handler, Mode, OpError, Options, PackFormat,
+    Progress, Report, move_to_trash, run_compare, run_delete, run_download, run_multi_rename,
+    run_pack, run_transfer, run_upload, run_vfs_delete,
 };
 use tuifile_core::vfs::VfsError;
 
@@ -47,6 +47,8 @@ pub enum JobSpec {
         dest: PathBuf,
         /// Compare the BLAKE3 hashes after the copy.
         check_content: bool,
+        /// The options of the copy dialog.
+        copy: CopyOptions,
     },
     /// Copy entries from a VFS, for example an archive, into a local
     /// directory. A move removes the sources after the copy.
@@ -467,11 +469,12 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             sources,
             dest,
             check_content,
+            copy,
         } => {
             let opts = Options {
                 mode: *mode,
                 check_content: *check_content,
-                copy: tuifile_core::ops::CopyOptions::default(),
+                copy: copy.clone(),
             };
             run_transfer(sources, dest, opts, ctl, h)
         }
@@ -809,6 +812,7 @@ mod tests {
                 sources: vec![src.clone()],
                 dest: dst.clone(),
                 check_content: true,
+                copy: CopyOptions::default(),
             }),
             &tx,
         );
@@ -852,6 +856,7 @@ mod tests {
                 sources: vec![src.clone()],
                 dest: dst.clone(),
                 check_content: false,
+                copy: CopyOptions::default(),
             }),
             &tx,
         );

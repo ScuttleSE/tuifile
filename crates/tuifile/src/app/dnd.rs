@@ -10,7 +10,7 @@ use tuifile_core::ops::Mode;
 
 use super::{App, Severity};
 use crate::{
-    dialog::{Dialog, Purpose, TRANSFER_BUTTONS},
+    dialog::{Dialog, Purpose},
     mouse::{self, MouseInput, MouseKind},
     panel::Row,
     ui,
@@ -203,16 +203,16 @@ impl App {
             self.open_dialog(d);
             return;
         }
-        let mut d = Dialog::input(
+        let d = Dialog::transfer(
             title,
             format!("{title} {what}{origin} to:"),
             dest.path.to_string_lossy(),
+            mode,
             Purpose::Transfer {
                 mode,
                 sources: paths,
             },
         );
-        d.buttons = TRANSFER_BUTTONS.to_vec();
         self.open_dialog(d);
     }
 }
@@ -282,7 +282,10 @@ mod tests {
     /// The input line and the purpose of the top dialog.
     fn dialog(app: &App) -> (String, Purpose) {
         let d = app.dialogs.last().expect("dialog");
-        let text = d.input.as_ref().expect("input").text().to_string();
+        let text = match &d.input {
+            Some(i) => i.text().to_string(),
+            None => d.field_text(0).to_string(),
+        };
         (text, d.purpose.clone())
     }
 

@@ -760,7 +760,7 @@ impl DialogLayout {
         let text_lines = wrapped.len()
             + usize::from(d.gauge.is_some())
             + usize::from(d.input.is_some())
-            + 2 * d.fields.len();
+            + d.fields.iter().map(field_rows).sum::<usize>();
         let body = text_lines + 2;
         let height = (body as u16 + 2).min(area.height);
         let rect = Rect::new(
@@ -791,8 +791,14 @@ impl DialogLayout {
         let rows: Vec<u16> = if d.input.is_some() {
             vec![first]
         } else {
-            (0..d.fields.len() as u16)
-                .map(|i| first + 2 * i + 1)
+            let mut row = first;
+            d.fields
+                .iter()
+                .map(|f| {
+                    let n = field_rows(f) as u16;
+                    row += n;
+                    row - 1
+                })
                 .collect()
         };
         let inputs = rows
@@ -856,6 +862,12 @@ pub fn column_at(col: u16, width: u16) -> Option<SortKey> {
     None
 }
 
+/// The number of rows of a field of a form: a label and an input line,
+/// or one row for a checkbox.
+fn field_rows(f: &crate::dialog::Field) -> usize {
+    if f.check.is_some() { 1 } else { 2 }
+}
+
 /// Draw a dialog in the center of `area`. All dialogs use this layout.
 pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
     let DialogLayout { rect, wrapped, .. } = DialogLayout::new(area, d);
@@ -888,6 +900,21 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
         lines.push(input_line(input, w, t, true, d.secret));
     }
     for (i, f) in d.fields.iter().enumerate() {
+        if let Some(on) = f.check {
+            let mark = if on { "[x]" } else { "[ ]" };
+            let style = if d.focused_field() == Some(i) {
+                Style::default()
+                    .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
+                    .bg(t.accent)
+            } else {
+                base
+            };
+            lines.push(Line::from(vec![
+                Span::styled(" ", base),
+                Span::styled(fit(&format!("{mark} {}", f.label), w), style),
+            ]));
+            continue;
+        }
         lines.push(Line::from(Span::styled(
             format!(" {}", fit(&f.label, w)),
             Style::default().fg(t.muted),
@@ -2528,6 +2555,29 @@ mod tests {
         assert_eq!(l.rect.height, 2 + 4 + 2);
         assert_eq!(l.button_at(l.buttons[0].x, l.buttons[0].y), Some(0));
         assert!(l.buttons[1].y < l.rect.bottom());
+    }
+
+    #[test]
+    fn checkbox_takes_one_row() {
+        use crate::dialog::{Purpose, transfer_field as f};
+        use tuifile_core::ops::Mode;
+        let purpose = Purpose::Transfer {
+            mode: Mode::Copy,
+            sources: vec![],
+        };
+        let d = Dialog::transfer("Copy", "Copy a to:", "/t", Mode::Copy, purpose);
+        let l = DialogLayout::new(Rect::new(0, 0, 80, 30), &d);
+        // The border, the prompt, two text fields, four checkboxes, one
+        // empty line and the buttons.
+        assert_eq!(l.rect.height, 2 + 1 + 4 + 4 + 2);
+        assert_eq!(l.inputs[f::MASK].y, l.inputs[f::DEST].y + 2);
+        assert_eq!(l.inputs[f::OWNER].y, l.inputs[f::MASK].y + 1);
+        assert_eq!(l.inputs[f::FOLLOW].y, l.inputs[f::OWNER].y + 3);
+        assert_eq!(
+            l.input_at(l.inputs[f::TIMES].x, l.inputs[f::TIMES].y),
+            Some(f::TIMES)
+        );
+        assert!(l.inputs[f::FOLLOW].y < l.buttons[0].y);
     }
 
     #[test]

@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use tuifile_core::ops::Mode;
+use tuifile_core::ops::{CopyOptions, KEEP_NAME, Keep, MaskError, Mode, NameMask};
 
 use crate::ops::JobId;
 
@@ -35,6 +35,21 @@ pub const TRANSFER_BUTTONS: [Button; 3] = [
     Button::new("OK and check", 'k'),
     Button::new("Cancel", 'c'),
 ];
+/// The indices of the fields of the copy and the move dialog.
+pub mod transfer_field {
+    /// The target directory.
+    pub const DEST: usize = 0;
+    /// The name mask.
+    pub const MASK: usize = 1;
+    /// The checkbox "Keep the owner".
+    pub const OWNER: usize = 2;
+    /// The checkbox "Keep the permissions".
+    pub const PERMISSIONS: usize = 3;
+    /// The checkbox "Keep the times".
+    pub const TIMES: usize = 4;
+    /// The checkbox "Copy the targets of links". Only the copy dialog has it.
+    pub const FOLLOW: usize = 5;
+}
 /// The buttons of the permanent delete. "Cancel" is first and is the default.
 pub const DELETE_BUTTONS: [Button; 2] = [Button::new("Cancel", 'c'), Button::new("Delete", 'd')];
 /// The buttons of the error question.
@@ -437,15 +452,34 @@ pub struct Field {
     pub input: TextInput,
     /// True when the drawing shows `*` for each character.
     pub secret: bool,
+    /// The state of a checkbox. A checkbox has no input line. Space
+    /// changes the state.
+    pub check: Option<bool>,
 }
 
 impl Field {
+    /// Make a checkbox with a label and a start state.
+    pub fn checkbox(label: impl Into<String>, on: bool) -> Self {
+        Self {
+            label: label.into(),
+            input: TextInput::default(),
+            secret: false,
+            check: Some(on),
+        }
+    }
+
+    /// True for a checkbox that is on.
+    pub fn is_on(&self) -> bool {
+        self.check == Some(true)
+    }
+
     /// Make a field with a label and a start text.
     pub fn new(label: impl Into<String>, text: impl Into<String>) -> Self {
         Self {
             label: label.into(),
             input: TextInput::new(text),
             secret: false,
+            check: None,
         }
     }
 }
@@ -583,6 +617,54 @@ impl Dialog {
         }
     }
 
+    /// Make the copy or the move dialog. The fields are the target
+    /// directory, the name mask and the checkboxes of the options. Only
+    /// a copy has the checkbox for links.
+    pub fn transfer(
+        title: impl Into<String>,
+        prompt: impl Into<String>,
+        dest: impl Into<String>,
+        mode: Mode,
+        purpose: Purpose,
+    ) -> Self {
+        let mut fields = vec![
+            Field::new("Target directory:", dest),
+            Field::new(
+                "Target pattern (* is the old name, ? is one character):",
+                KEEP_NAME,
+            ),
+            Field::checkbox("Keep the owner", true),
+            Field::checkbox("Keep the permissions", true),
+            Field::checkbox("Keep the times", true),
+        ];
+        if mode == Mode::Copy {
+            fields.push(Field::checkbox("Copy the files that links point to", false));
+        }
+        Self::form(
+            title,
+            vec![prompt.into()],
+            fields,
+            &TRANSFER_BUTTONS,
+            purpose,
+        )
+    }
+
+    /// The copy options of the copy or the move dialog.
+    pub fn copy_options(&self) -> Result<CopyOptions, MaskError> {
+        use transfer_field as f;
+        let on = |i: usize| self.fields.get(i).is_some_and(Field::is_on);
+        let mask = NameMask::parse(self.field_text(f::MASK))?;
+        Ok(CopyOptions {
+            keep: Keep {
+                owner: on(f::OWNER),
+                permissions: on(f::PERMISSIONS),
+                times: on(f::TIMES),
+            },
+            follow_links: on(f::FOLLOW),
+            mask: (!mask.keeps_names()).then_some(mask),
+        })
+    }
+
     /// The text of a field of a form. An unknown index gives "".
     pub fn field_text(&self, index: usize) -> &str {
         self.fields.get(index).map_or("", |f| f.input.text())
@@ -598,10 +680,46 @@ impl Dialog {
         index == self.selected && (self.fields.is_empty() || self.focused_field().is_none())
     }
 
+    /// Change the state of the checkbox at `index`.
+    pub fn toggle(&mut self, index: usize) {
+        if let Some(f) = self.fields.get_mut(index)
+            && let Some(on) = f.check
+        {
+            f.check = Some(!on);
+        }
+    }
+
     fn handle_form(&mut self, action: DialogAction) -> Outcome {
         let nf = self.fields.len();
         let ring = nf + self.buttons.len();
-        let field = self.focused_field();
+        let focus = self.focused_field();
+        if let Some(i) = focus
+            && self.fields[i].check.is_some()
+        {
+            match action {
+                DialogAction::Char(' ') => {
+                    self.toggle(i);
+                    return Outcome::Open;
+                }
+                DialogAction::Char(c) => {
+                    let lower = c.to_ascii_lowercase();
+                    if let Some(k) = self.buttons.iter().position(|b| b.hotkey == lower) {
+                        self.selected = k;
+                        return Outcome::Pushed(k);
+                    }
+                    return Outcome::Open;
+                }
+                DialogAction::Left
+                | DialogAction::Right
+                | DialogAction::Home
+                | DialogAction::End
+                | DialogAction::Backspace
+                | DialogAction::Delete
+                | DialogAction::Edit(_) => return Outcome::Open,
+                _ => {}
+            }
+        }
+        let field = focus;
         match action {
             DialogAction::Confirm => {
                 return Outcome::Pushed(if field.is_some() { 0 } else { self.selected });
@@ -670,6 +788,11 @@ impl Dialog {
 
     /// The input line or the field that has the focus, if one exists.
     pub fn focused_input_mut(&mut self) -> Option<&mut TextInput> {
+        if let Some(i) = self.focused_field()
+            && self.fields[i].check.is_some()
+        {
+            return None;
+        }
         match self.focused_field() {
             Some(i) if !self.fields.is_empty() => Some(&mut self.fields[i].input),
             _ if !self.fields.is_empty() => None,
@@ -856,6 +979,54 @@ mod tests {
         let mut empty = TextInput::default();
         empty.select_word(3);
         assert_eq!(empty.selection(), None);
+    }
+
+    #[test]
+    #[allow(clippy::expect_used)]
+    fn transfer_dialog_gives_the_copy_options() {
+        use transfer_field as f;
+        let purpose = Purpose::Transfer {
+            mode: Mode::Copy,
+            sources: vec![],
+        };
+        let mut d = Dialog::transfer("Copy", "Copy a to:", "/t", Mode::Copy, purpose);
+        assert_eq!(d.fields.len(), 6);
+        assert_eq!(d.field_text(f::DEST), "/t");
+        assert_eq!(d.copy_options(), Ok(CopyOptions::default()));
+        // Tab goes to the first checkbox. Space changes it. Text keys do
+        // not write in a checkbox.
+        d.handle(DialogAction::NextButton);
+        d.handle(DialogAction::NextButton);
+        assert_eq!(d.focused_field(), Some(f::OWNER));
+        assert!(d.focused_input_mut().is_none());
+        assert_eq!(d.handle(DialogAction::Char(' ')), Outcome::Open);
+        assert_eq!(d.handle(DialogAction::Char('x')), Outcome::Open);
+        d.toggle(f::TIMES);
+        d.toggle(f::FOLLOW);
+        d.fields[f::MASK].input = TextInput::new("*.bak");
+        let o = d.copy_options().expect("options");
+        assert_eq!(
+            o.keep,
+            Keep {
+                owner: false,
+                permissions: true,
+                times: false,
+            }
+        );
+        assert!(o.follow_links);
+        assert_eq!(o.mask, Some(NameMask::parse("*.bak").expect("mask")));
+        // The hotkey of a button works in a checkbox.
+        assert_eq!(d.handle(DialogAction::Char('k')), Outcome::Pushed(1));
+        d.fields[f::MASK].input = TextInput::new(" ");
+        assert_eq!(d.copy_options(), Err(MaskError::Empty));
+
+        let purpose = Purpose::Transfer {
+            mode: Mode::Move,
+            sources: vec![],
+        };
+        let d = Dialog::transfer("Move", "Move a to:", "/t", Mode::Move, purpose);
+        assert_eq!(d.fields.len(), 5);
+        assert!(!d.copy_options().expect("options").follow_links);
     }
 
     #[test]
