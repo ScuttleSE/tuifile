@@ -106,6 +106,11 @@ use". The tool `doclint` finds these words.
 | **drop** | The end of a drag. The user releases the button on a drop target. | |
 | **drop target** | The directory that gets the files of a drop. | |
 | **bracketed paste** | A terminal mode that marks the start and the end of pasted text. | |
+| **file group** | A set of files with one color in the panels. The icon groups are the built-in file groups. The config adds more. | "file class" |
+| **panel style** | The set of columns and colors of the panels: classic or lsd. | "view mode" |
+| **lsd style** | The panel style with the columns of `lsd -l`: permissions, user, group, size, date, Git status and name. | |
+| **Git status** | The state of an entry in a Git repository, for example new, changed or ignored. | |
+| **encoding menu** | The menu of the viewer that selects the text encoding of a file. | |
 
 ## Words with a special use
 

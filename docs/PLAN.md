@@ -686,6 +686,8 @@ frame. A `notify` watcher reads the file again after each change.
 | `[[preview]]` | Previewers of the viewer. See "Previewers from the config". | No previewers. |
 | `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode. No icons in terminal mode. |
 | `[file_icons]` | More icons for extensions. See "Icons". | No changes. |
+| `[panel]` | The panel style and the file colors. See "Panel style". | The classic style. |
+| `[[file_group]]` | File groups with a color. See "File colors". | No groups. |
 | `trash` | `true` or `false`. `false` makes the action `trash` (F8, Delete) delete the entries permanently. A confirmation dialog shows each time. | `true` |
 | `size_base` | The base of the size units: `1000` or `1024`. The units are K, M and G for both bases. The panels, the status bar, the dialogs, the job progress and the viewer use it. The viewer uses the names `KiB` and `MiB` for 1024 and `KB` and `MB` for 1000. | 1024 |
 | `jobs_per_device` | The limit of jobs that run at the same time on one disk or one server. The range is 1 to 16. | 2 |
@@ -717,7 +719,8 @@ editors write a new file and rename it. When the changes stop for
   start a reload.
 
 The reload changes the keymap, the external programs, `[open]`, the
-icons, the size base, the connections and the font size of the window.
+icons, the panel style and the file groups. It also changes the size
+base, the connections and the font size of the window.
 The viewer reads `font_size` again for each file. It changes the theme only when the key `theme` changes.
 A change of `[open]` closes the menu "Open with" and the association
 editor. A change of the connections closes the connection menu. The
@@ -784,6 +787,8 @@ Example:
     [icon_colors]
     audio = "#f5c2e7"
 
+A theme also gives the colors of the lsd style. The optional table
+`[column_colors]` sets them. See "Column colors".
 ### Theme menu
 
 Alt+T opens the theme menu. The menu shows the built-in themes, then
@@ -860,6 +865,160 @@ Thus the icons are on in window mode.
 In terminal mode, the program cannot read the font of the terminal.
 Thus the icons are off. Set `icons = true` when the terminal uses a
 Nerd Font. Set `icons = false` to remove the icons in window mode.
+
+## File colors
+
+A file group is a set of files with one color. The icon groups are the
+built-in file groups. The user adds file groups in the config.
+
+The panels and the preview panel select the color of a name in this
+order:
+
+1. A broken link: Crit.
+2. A hidden entry: Muted.
+3. A directory: `dir`. A link: `symlink`.
+4. The first `[[file_group]]` of the config with a pattern that matches
+   the name.
+5. An executable file: `exec`.
+6. The icon group of the name or of the extension, when the file colors
+   are on.
+7. Other files: FG.
+
+The key `file_colors` in the section `[panel]` turns steps 4 and 6 on or
+off. The default is on in the lsd style and off in the classic style.
+
+Each entry `[[file_group]]` of the config adds a file group:
+
+| Key | Value | Default |
+|---|---|---|
+| `name` | The name of the group. The name of an icon group uses the color of that icon group. | Necessary. |
+| `pattern` | The patterns of the file names. The syntax is the syntax of `[open]`. | Necessary. |
+| `color` | `#rrggbb`. | The color of the icon group with the same name, else FG. |
+
+Example:
+
+    [[file_group]]
+    name = "notes"
+    pattern = "*.md;*.org;*.txt"
+    color = "#f5c2e7"
+
+    [[file_group]]
+    name = "image"
+    pattern = "*.kra;*.xcf"
+
+The second entry adds patterns to the icon group `image`. A bad pattern
+or a bad color is a config error. The file groups do not change the
+icons.
+
+## Panel style
+
+The section `[panel]` of the config selects the panel style. The
+classic style has the columns Name, Ext, Size and Date. The lsd style
+shows the columns of `lsd -l`. lsd is a version of `ls` with colors
+and icons. It has the Apache 2.0 license.
+
+| Key | Value | Default |
+|---|---|---|
+| `style` | `"classic"` or `"lsd"`. | `"classic"` |
+| `columns` | The columns of the lsd style, in order. The names are `permissions`, `user`, `group`, `size`, `date`, `git` and `name`. | All seven, in this order. |
+| `permissions` | `"text"`, for example `rwxr-xr-x`, or `"octal"`, for example `0755`. | `"text"` |
+| `size` | `"short"`, for example `4.2K`, or `"bytes"`, for example `4,301`. | `"short"` |
+| `date` | `"absolute"`, for example `2026-11-27 14:05`, or `"relative"`, for example `2 hours ago`. | `"absolute"` |
+| `file_colors` | `true` or `false`. See "File colors". | `true` for lsd, `false` for classic. |
+
+The list of `columns` must contain `name` one time. An unknown column
+name is a config error. The key `columns` and the keys `permissions`,
+`size` and `date` apply only to the lsd style. A reload of the config
+changes the style immediately.
+
+Example:
+
+    [panel]
+    style = "lsd"
+    columns = ["permissions", "size", "date", "git", "name"]
+    date = "relative"
+
+### Columns of the lsd style
+
+| Column | Content | Colors |
+|---|---|---|
+| `permissions` | The type and the permissions. | `perm_read` for `r`, `perm_write` for `w`, `perm_exec` for `x`, `s` and `t`, `perm_none` for `-`. Octal text uses `perm_read`. |
+| `user` | The name of the owner. The number when the name is not known. | `user` |
+| `group` | The name of the group. The number when the name is not known. | `group` |
+| `size` | The size. Directories show `-`. | `size_none` for 0 bytes and directories, `size_small` below 1 MiB, `size_medium` below 1 GiB, `size_large` for other sizes. |
+| `date` | The time of the last change. | `date_hour` for less than one hour, `date_day` for less than one day, `date_old` for older times. |
+| `git` | The Git status of the entry. Two characters: the index and the work tree. | See "Git status". |
+| `name` | The icon, the name and the link target, for example `lib -> /usr/lib`. | The color of the name. A broken link target uses `link_broken`. |
+
+The name column uses the width that the other columns do not use. When
+the panel is too narrow, the program removes columns from the left
+until the name has 12 columns. The parent row `..` shows only the
+name. A click on the header of `size`, `date` or `name` changes the
+sort order. The other headers have no sort order.
+
+Entries from SFTP and FTP have no owner names. They show the numbers,
+or `-` when the server does not send them. Entries in archives show
+`-`.
+
+The relative date uses these forms: `now`, `N minutes ago`,
+`N hours ago`, `N days ago`, `N months ago` and `N years ago`. A time
+in the future shows the absolute date.
+
+### Git status
+
+The program finds the Git repository of the directory of a local tab.
+A job reads the status in a background task with the crate `gix`. The
+panel shows the column `git` when the job is complete. The job runs
+again after each read of the directory. A directory outside a
+repository shows an empty column.
+
+| Text | Meaning | Color |
+|---|---|---|
+| `--` | No change. | `git_clean` |
+| `N` | New file. | `git_new` |
+| `M` | Changed file. | `git_modified` |
+| `D` | Deleted file. | `git_deleted` |
+| `R` | Renamed file. | `git_renamed` |
+| `I` | Ignored file. | `git_ignored` |
+| `C` | Conflict. | `git_conflict` |
+
+The first character is the status in the index. The second character is
+the status in the work tree. A directory shows the most important
+status of its entries. The order is conflict, deleted, changed,
+renamed, new, ignored and no change.
+
+### Column colors
+
+A theme gives the colors of the lsd columns. The optional table
+`[column_colors]` of a theme file sets these colors. An unknown key is
+an error.
+
+| Color | Default |
+|---|---|
+| `perm_read` | OK |
+| `perm_write` | Warn |
+| `perm_exec` | Crit |
+| `perm_none` | Dim |
+| `user` | Mix of FG and Warn |
+| `group` | Mix of FG and Muted |
+| `size_none` | Dim |
+| `size_small` | Mix of FG and Warn |
+| `size_medium` | Mix of Warn and Crit |
+| `size_large` | Warn |
+| `date_hour` | OK |
+| `date_day` | Mix of OK and Muted |
+| `date_old` | Muted |
+| `link_broken` | Crit |
+| `git_clean` | Dim |
+| `git_new` | OK |
+| `git_modified` | Warn |
+| `git_deleted` | Crit |
+| `git_renamed` | Accent2 |
+| `git_ignored` | Dim |
+| `git_conflict` | Crit |
+
+The icons of the lsd style are the icons of the section "Icons". They
+are Nerd Font icons, as in lsd.
 
 ## File associations
 
@@ -993,7 +1152,7 @@ show files in archives without extraction.
 
 | Type | Previewer | External tool |
 |---|---|---|
-| Text and code | `syntect`, line numbers, search, `chardetng` | |
+| Text and code | `syntect`, line numbers, search, `chardetng`, the encoding menu | |
 | Markdown | `egui_commonmark` | |
 | JSON, TOML, YAML | Formatted text | |
 | Images | `image`, `resvg` for SVG, EXIF data | `libheif` for HEIC and AVIF |
@@ -1066,6 +1225,42 @@ The top bar shows the command of the previewer. When the command is
 missing, is too slow, ends with an error or gives a bad image, the
 viewer shows the built-in preview. A note names the command and the
 problem. A bad entry in the config shows as a config error.
+
+### Keys of the viewer, part 3
+
+These keys of the viewer apply in focused mode and in follow mode.
+
+| Key | Action |
+|---|---|
+| `e` / F8 | Open the encoding menu of a text file. |
+| `l` | Show or hide the line numbers. |
+| `r` | Turn the image 90 degrees clockwise. |
+| Shift+`r` | Turn the image 90 degrees counterclockwise. |
+| `]` / Alt+Right | Show the next file in the directory. |
+| `[` / Alt+Left | Show the previous file in the directory. |
+
+The encoding menu shows "Automatic" and a list of encodings, for
+example UTF-8, UTF-16LE, UTF-16BE, windows-1252, ISO-8859-15,
+windows-1251, KOI8-R, Shift_JIS, EUC-JP, GBK, Big5 and EUC-KR. Up and
+Down select an encoding. Enter loads the file again with the encoding.
+Esc closes the menu. "Automatic" uses the detection: the byte order
+mark, then UTF-8, then `chardetng`. The top bar shows the encoding. The
+selection applies to the file until the viewer shows a different file.
+
+The line numbers are on at the start. The selection stays for the next
+files.
+
+The rotation applies to images and to the cover art of audio files. The
+rotation adds to the EXIF orientation. The rotation is 0 for each new
+file. The viewer does not change the file.
+
+The next file and the previous file come from the directory of the
+current file, in the order of the names. The viewer reads the directory
+in the loader thread. It skips directories. It skips hidden files when
+the current file is not hidden. The list does not go past the first
+file or the last file. In an archive, the directory is the directory in
+the archive. The panel cursor does not move. In follow mode, the next
+move of the panel cursor shows the file of the cursor again.
 
 ### Clipboard
 
