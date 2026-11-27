@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 20. Next step: 20.2. UAT 18 is open. Do it after milestone 20. |
-| Latest handoff | `docs/handoff/0077-lsd-style-viewer-3.md` |
+| Current milestone | 20. Next step: UAT 25. Then UAT 18. |
+| Latest handoff | `docs/handoff/0078-single-instance-inline-rename.md` |
 
 ## Milestones
 
@@ -43,10 +43,10 @@ each step.
 | Step | Content | State |
 |---|---|---|
 | 20.1 | `docs`: the design of the command line options, the single-instance mode and the inline rename. | Complete |
-| 20.2 | `tuifile-core`: the module `instance`. The request, the instance socket, the send and the path check. Tests. | Planned |
-| 20.3 | `tuifile`: the parser of the command line, the key `single_instance` and the instance socket task. The request opens the paths. Tests. | Planned |
-| 20.4 | `tuifile`: the inline rename (F2, Shift+F6) and the action `rename_dialog`. Tests. | Planned |
-| UAT 25 | The user tests milestone 20. `docs/uat/25-single-instance-inline-rename.md`. | Planned |
+| 20.2 | `tuifile-core`: the module `instance`. The request, the instance socket, the send and the path check. Tests. | Complete |
+| 20.3 | `tuifile`: the parser of the command line, the key `single_instance` and the instance socket task. The request opens the paths. Tests. | Complete |
+| 20.4 | `tuifile`: the inline rename (F2, Shift+F6) and the action `rename_dialog`. Tests. | Complete |
+| UAT 25 | The user tests milestone 20. `docs/uat/25-single-instance-inline-rename.md`. | Open |
 
 ## Steps of milestone 19
 
@@ -361,3 +361,4 @@ to 2.6.
 | 22 | 17 | Approved |
 | 23 | 18 | Approved |
 | 24 | 19 | Approved |
+| 25 | 20 | Open |
