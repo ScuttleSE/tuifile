@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 15. Next step: 15.1. UAT 18 is open. Do it after milestone 20. |
-| Latest handoff | `docs/handoff/0069-plan-milestones-15-20.md` |
+| Current milestone | 15. Next step: 15.2. UAT 18 is open. Do it after milestone 20. |
+| Latest handoff | `docs/handoff/0070-size-base.md` |
 
 ## Milestones
 
@@ -46,7 +46,7 @@ rules:
 
 | Step | Content | State |
 |---|---|---|
-| 15.1 | `tuifile-core` and `tuifile`: the key `size_base` (1000 or 1024) in the config. The panels, the status bar, the dialogs and the job progress use it. Tests. | Planned |
+| 15.1 | `tuifile-core` and `tuifile`: the key `size_base` (1000 or 1024) in the config. The panels, the status bar, the dialogs and the job progress use it. Tests. | Complete |
 | 15.2 | `tuifile-core` and `tuifile`: the copy options in the dialogs of F5 and F6. Rename with a pattern, keep the owner, the permissions and the times, links. Integrity tests. Review by Opus. | Planned |
 | 15.3 | `tuifile-core` and `tuifile`: split and combine as jobs, with a checksum file. Menu choices. Integrity tests. Review by Opus. | Planned |
 | 15.4 | `tuifile-core` and `tuifile`: secure delete as a job. The number of passes. A warning for SSDs and copy-on-write file systems. Menu choice. Tests. | Planned |
