@@ -85,8 +85,12 @@ pub enum Action {
     Copy,
     /// Move the marked entries or the cursor entry to the other panel.
     Move,
-    /// Rename the cursor entry.
+    /// Rename the cursor entry in the panel. The name becomes a text input.
     Rename,
+    /// Rename the cursor entry in a dialog.
+    RenameDialog,
+    /// An action in the inline rename.
+    InlineRename(DialogAction),
     /// Make a directory.
     MakeDir,
     /// Move the marked entries or the cursor entry to the trash.
@@ -256,7 +260,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 69] = [
+const NAMED: [(&str, Action); 70] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -282,6 +286,7 @@ const NAMED: [(&str, Action); 69] = [
     ("copy", Action::Copy),
     ("move", Action::Move),
     ("rename", Action::Rename),
+    ("rename_dialog", Action::RenameDialog),
     ("make_dir", Action::MakeDir),
     ("trash", Action::Trash),
     ("delete", Action::Delete),
@@ -392,7 +397,9 @@ impl Action {
             Self::UnmarkPattern => "Unmark the files with a name that matches a pattern.",
             Self::Copy => "Copy the selected entries to the other panel.",
             Self::Move => "Move the selected entries to the other panel.",
-            Self::Rename => "Rename the cursor entry.",
+            Self::Rename => "Rename the cursor entry in the panel.",
+            Self::RenameDialog => "Rename the cursor entry in a dialog.",
+            Self::InlineRename(a) => a.description(),
             Self::MakeDir => "Make a directory.",
             Self::Trash => {
                 "Move the selected entries to the trash. With `trash = false`, delete them."
@@ -493,6 +500,7 @@ mod tests {
             Action::Filter(FilterAction::Char('a')),
             Action::Dialog(DialogAction::Push(0)),
             Action::CommandLine(DialogAction::Char('a')),
+            Action::InlineRename(DialogAction::Cancel),
             Action::Menu(MenuAction::Select(0)),
             Action::MenuBarNav(MenuBarAction::Letter('a')),
             Action::MultiRenameDialog(RenameAction::Focus(0)),
@@ -523,6 +531,10 @@ mod tests {
         assert_eq!(Action::from_name("menu_bar"), Some(Action::MenuBar));
         assert_eq!(Action::from_name("quick_filter"), Some(Action::QuickFilter));
         assert_eq!(Action::from_name("multi_rename"), Some(Action::MultiRename));
+        assert_eq!(
+            Action::from_name("rename_dialog"),
+            Some(Action::RenameDialog)
+        );
         assert_eq!(Action::from_name("compare"), Some(Action::Compare));
         assert_eq!(Action::from_name("connect"), Some(Action::Connect));
         assert_eq!(Action::from_name("disconnect"), Some(Action::Disconnect));

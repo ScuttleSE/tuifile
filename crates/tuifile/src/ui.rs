@@ -196,6 +196,10 @@ fn draw_screen(frame: &mut Frame, app: &App) {
                 id == app.active,
                 &view,
                 hover,
+                app.inline_rename
+                    .as_ref()
+                    .filter(|r| r.panel == id)
+                    .and_then(|r| r.dialog.input.as_ref()),
                 t,
             );
         }
@@ -2338,6 +2342,7 @@ fn panel_title(tab: &crate::panel::Tab) -> String {
     title
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_panel(
     frame: &mut Frame,
     rect: Rect,
@@ -2345,6 +2350,7 @@ fn draw_panel(
     active: bool,
     view: &PanelView,
     hover: Option<(usize, Duration)>,
+    rename: Option<&crate::dialog::TextInput>,
     t: &Theme,
 ) {
     let tab = panel.tab();
@@ -2439,6 +2445,51 @@ fn draw_panel(
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
+    if let Some(input) = rename
+        && (tab.scroll()..end).contains(&tab.cursor())
+    {
+        let (offset, w) = name_cell(view, width);
+        let y = body.y + u16::try_from(tab.cursor() - tab.scroll()).unwrap_or(0);
+        let cell = Rect::new(
+            body.x + u16::try_from(offset).unwrap_or(0),
+            y,
+            u16::try_from(w).unwrap_or(0),
+            1,
+        );
+        let mut line = input_line(input, w, t, true, false);
+        // The first span is the space in front of a dialog input.
+        line.spans.remove(0);
+        let line = Line::from(line.spans);
+        frame.render_widget(Paragraph::new(line), cell);
+    }
+}
+
+/// The start and the width of the cells that the inline rename uses in a
+/// row of `width` cells. The cells are the name, without the icon. The
+/// classic style adds the extension column.
+fn name_cell(view: &PanelView, width: usize) -> (usize, usize) {
+    let icon = |w: usize| {
+        if view.icons && w > ICON_WIDTH {
+            ICON_WIDTH
+        } else {
+            0
+        }
+    };
+    if view.config.has_columns() {
+        let mut x = 0;
+        for s in lsd::layout(view.config, width) {
+            if s.column == Column::Name {
+                let i = icon(s.width);
+                return (x + i, s.width - i);
+            }
+            x += s.width + 1;
+        }
+        return (0, width);
+    }
+    let cols = Columns::new(width);
+    let i = icon(cols.name);
+    let ext = if cols.ext > 0 { 1 + cols.ext } else { 0 };
+    (i, cols.name - i + ext)
 }
 
 /// The number of lines above the body of the preview: the name, the

@@ -603,6 +603,51 @@ impl Keymap {
         text_char(event).map(|c| Action::Dialog(DialogAction::Char(c)))
     }
 
+    /// Make the keymap of the inline rename.
+    ///
+    /// [`Keymap::inline_rename_action`] adds the text keys. The keys that
+    /// move the cursor of the panel stop the rename.
+    pub fn inline_rename() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let table = [
+            (KeyCode::Enter, DialogAction::Confirm),
+            (KeyCode::Esc, DialogAction::Cancel),
+            (KeyCode::F(10), DialogAction::Cancel),
+            (KeyCode::Tab, DialogAction::Cancel),
+            (KeyCode::Up, DialogAction::Cancel),
+            (KeyCode::Down, DialogAction::Cancel),
+            (KeyCode::PageUp, DialogAction::Cancel),
+            (KeyCode::PageDown, DialogAction::Cancel),
+            (KeyCode::Left, DialogAction::Left),
+            (KeyCode::Right, DialogAction::Right),
+            (KeyCode::Home, DialogAction::Home),
+            (KeyCode::End, DialogAction::End),
+            (KeyCode::Backspace, DialogAction::Backspace),
+            (KeyCode::Delete, DialogAction::Delete),
+        ];
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::InlineRename(action));
+        }
+        k.bind(
+            KeyChord::new(KeyCode::Tab, KeyModifiers::SHIFT),
+            Action::InlineRename(DialogAction::Cancel),
+        );
+        for (chord, e) in text_edit_keys() {
+            k.bind(chord, Action::InlineRename(DialogAction::Edit(e)));
+        }
+        k
+    }
+
+    /// Find the action of a key in the inline rename. A text key gives a
+    /// character.
+    pub fn inline_rename_action(&self, event: &KeyEvent) -> Option<Action> {
+        if let Some(a) = self.action(event) {
+            return Some(a);
+        }
+        text_char(event).map(|c| Action::InlineRename(DialogAction::Char(c)))
+    }
+
     /// Make the keymap of the command line. It applies when the command line has text.
     ///
     /// [`text_char`] gives the text keys.
@@ -1134,5 +1179,25 @@ mod tests {
         e.kind = KeyEventKind::Release;
         assert_eq!(k.action(&e), None);
         assert_eq!(k.action(&key(KeyCode::Char('x'), KeyModifiers::NONE)), None);
+    }
+
+    #[test]
+    fn inline_rename_keys() {
+        let k = Keymap::inline_rename();
+        let key = |c| key(c, KeyModifiers::NONE);
+        assert_eq!(
+            k.inline_rename_action(&key(KeyCode::Enter)),
+            Some(Action::InlineRename(DialogAction::Confirm))
+        );
+        for c in [KeyCode::Esc, KeyCode::Up, KeyCode::Down, KeyCode::Tab] {
+            assert_eq!(
+                k.inline_rename_action(&key(c)),
+                Some(Action::InlineRename(DialogAction::Cancel))
+            );
+        }
+        assert_eq!(
+            k.inline_rename_action(&key(KeyCode::Char('x'))),
+            Some(Action::InlineRename(DialogAction::Char('x')))
+        );
     }
 }

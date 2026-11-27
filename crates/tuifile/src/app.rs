@@ -586,6 +586,19 @@ pub type FontListener = Box<dyn Fn(f32) + Send>;
 /// window gives it. The terminal mode has none.
 pub type DragOut = Box<dyn Fn(Vec<PathBuf>) + Send>;
 
+/// The inline rename of the cursor entry of a panel.
+///
+/// The dialog holds the text input and the purpose. The commit uses the
+/// code of the rename dialog.
+pub struct InlineRename {
+    /// The panel of the entry.
+    pub panel: PanelId,
+    /// The location of the entry.
+    pub source: Location,
+    /// The rename dialog. It does not open.
+    pub dialog: Dialog,
+}
+
 /// The state of the application.
 pub struct App {
     /// The two panels. The left panel is first.
@@ -699,6 +712,9 @@ pub struct App {
     stash: Arc<SearchVfs>,
     /// The multi-rename dialog, when it is open. It covers the panels.
     pub multi_rename: Option<MultiRename>,
+    /// The inline rename of the cursor entry, if one is active.
+    pub inline_rename: Option<InlineRename>,
+    inline_rename_keys: Keymap,
     rename_keys: Keymap,
     compare: Option<CompareRun>,
     compare_serial: u64,
@@ -848,7 +864,9 @@ impl App {
             view_generation: 0,
             searches: Vec::new(),
             multi_rename: None,
+            inline_rename: None,
             rename_keys: Keymap::multi_rename(),
+            inline_rename_keys: Keymap::inline_rename(),
             compare: None,
             compare_serial: 0,
             filter_keys: Keymap::quick_filter(),
@@ -1462,6 +1480,8 @@ impl App {
             Action::CopyPaths => self.copy_paths(),
             Action::Move => self.open_transfer(Mode::Move),
             Action::Rename => self.open_rename(),
+            Action::RenameDialog => self.open_rename_dialog(),
+            Action::InlineRename(a) => self.handle_inline_rename_action(a),
             Action::MakeDir => self.open_make_dir(),
             Action::Trash => self.open_remove(self.f8_deletes),
             Action::Delete => self.open_remove(true),
@@ -1597,6 +1617,7 @@ impl App {
         if self.active != id {
             self.panels[id].tab_mut().keep_filter();
         }
+        self.check_inline_rename();
         self.update_watch();
         self.dispatch_sorts();
         self.fix_scroll();
@@ -1660,6 +1681,9 @@ impl App {
         }
         if let Some(m) = &mut self.multi_rename {
             return m.focused_input_mut().map(|i| (i, false));
+        }
+        if let Some(ir) = &mut self.inline_rename {
+            return ir.dialog.input.as_mut().map(|i| (i, false));
         }
         let overlay = self.help.is_some()
             || self.job_list.is_some()
@@ -1773,6 +1797,7 @@ impl App {
     fn terminal_paste(&mut self, text: &str) {
         let editing = !self.dialogs.is_empty()
             || self.multi_rename.is_some()
+            || self.inline_rename.is_some()
             || !self.command.text().is_empty();
         if !editing && let Some(paths) = tuifile_core::clipfiles::parse_dropped_text(text) {
             self.handle_drop(DropTarget::ActivePanel, paths, Mode::Copy);
@@ -3154,6 +3179,11 @@ impl App {
 
     /// Change the state for a message from a background task.
     pub fn handle_app_event(&mut self, event: AppEvent) {
+        self.handle_app_event_inner(event);
+        self.check_inline_rename();
+    }
+
+    fn handle_app_event_inner(&mut self, event: AppEvent) {
         let show_hidden = self.show_hidden;
         match event {
             AppEvent::Open(open) => self.open_paths(open),
@@ -4016,45 +4046,93 @@ impl App {
         });
     }
 
-    fn open_rename(&mut self) {
+    /// Make the rename dialog for the cursor entry of the active panel.
+    /// The result has the location of the entry. It is `None` when the
+    /// panel is not writable or has no cursor entry.
+    fn rename_dialog(&mut self) -> Option<(Dialog, Location)> {
         if !self.active_writable() {
-            return;
+            return None;
         }
         let tab = self.panels[self.active].tab();
-        let Some(e) = tab.cursor_entry() else {
-            return;
-        };
-        if !tab.location().is_local() {
-            let from = tab.location().join(e.name());
+        let e = tab.cursor_entry()?;
+        let source = tab.location().join(e.name());
+        let (name, purpose) = if tab.location().is_local() {
+            let from = tab.location().path.join(e.name());
+            let name = from
+                .file_name()
+                .unwrap_or_else(|| e.name())
+                .to_string_lossy()
+                .into_owned();
+            (name, Purpose::Rename { from })
+        } else {
             let name = e.name().to_string_lossy().into_owned();
-            let mut d = Dialog::input(
-                "Rename",
-                format!("New name for \"{name}\":"),
+            (
                 name,
-                Purpose::VfsRename { from },
-            );
-            if let Some(i) = &mut d.input {
-                i.cursor_before_extension();
-            }
-            self.open_dialog(d);
-            return;
-        }
-        let from = tab.location().path.join(e.name());
-        let name = from
-            .file_name()
-            .unwrap_or_else(|| e.name())
-            .to_string_lossy()
-            .into_owned();
-        let mut d = Dialog::input(
-            "Rename",
-            format!("New name for \"{name}\":"),
-            name,
-            Purpose::Rename { from },
-        );
+                Purpose::VfsRename {
+                    from: source.clone(),
+                },
+            )
+        };
+        let mut d = Dialog::input("Rename", format!("New name for \"{name}\":"), name, purpose);
         if let Some(i) = &mut d.input {
             i.cursor_before_extension();
         }
-        self.open_dialog(d);
+        Some((d, source))
+    }
+
+    /// Open the rename dialog for the cursor entry.
+    fn open_rename_dialog(&mut self) {
+        if let Some((d, _)) = self.rename_dialog() {
+            self.open_dialog(d);
+        }
+    }
+
+    /// Start the inline rename of the cursor entry.
+    fn open_rename(&mut self) {
+        if let Some((dialog, source)) = self.rename_dialog() {
+            self.inline_rename = Some(InlineRename {
+                panel: self.active,
+                source,
+                dialog,
+            });
+            self.dirty = true;
+        }
+    }
+
+    /// Do an action of the inline rename.
+    fn handle_inline_rename_action(&mut self, action: DialogAction) {
+        let Some(ir) = &mut self.inline_rename else {
+            return;
+        };
+        match action {
+            DialogAction::Cancel => self.inline_rename = None,
+            DialogAction::Confirm => {
+                if let Some(ir) = self.inline_rename.take() {
+                    // The rename uses the code of the rename dialog.
+                    self.finish_dialog(ir.dialog, Some(0));
+                }
+            }
+            DialogAction::Edit(e) => {
+                ir.dialog.handle(action);
+                self.clip_edit(e);
+            }
+            other => {
+                ir.dialog.handle(other);
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Stop the inline rename when its entry is not the cursor entry
+    /// of the active panel.
+    fn check_inline_rename(&mut self) {
+        let Some(ir) = &self.inline_rename else {
+            return;
+        };
+        if ir.panel != self.active || self.cursor_location().as_ref() != Some(&ir.source) {
+            self.inline_rename = None;
+            self.dirty = true;
+        }
     }
 
     fn open_make_dir(&mut self) {
@@ -4587,6 +4665,7 @@ impl App {
             ("Dialogs", vec![&self.dialog_keys]),
             ("Menus", vec![&self.menu_keys, &self.menu_bar_keys]),
             ("Multi-rename", vec![&self.rename_keys]),
+            ("Inline rename", vec![&self.inline_rename_keys]),
             ("Quick filter", vec![&self.filter_keys]),
             ("Help screen", vec![&self.help_keys]),
             ("Job list", vec![&self.job_list_keys]),
@@ -4725,6 +4804,10 @@ impl App {
                     if let Some(action) = self.rename_keys.multi_rename_action(&key) {
                         self.handle_action(action);
                     }
+                } else if self.inline_rename.is_some() {
+                    if let Some(action) = self.inline_rename_keys.inline_rename_action(&key) {
+                        self.handle_action(action);
+                    }
                 } else if self.panels[self.active].tab().filter_open() {
                     if let Some(action) = self.filter_keys.filter_action(&key) {
                         self.handle_action(action);
@@ -4756,6 +4839,7 @@ impl App {
                 mode,
             } => self.handle_drop(target, paths, mode),
         }
+        self.check_inline_rename();
         self.stop_unseen_searches();
         self.sync_follow();
         self.sync_preview(preview::DEBOUNCE);
@@ -5063,6 +5147,10 @@ impl App {
     }
 
     fn handle_mouse(&mut self, m: MouseInput, now: std::time::Instant) {
+        if self.inline_rename.is_some() && matches!(m.kind, MouseKind::Left | MouseKind::Right) {
+            self.inline_rename = None;
+            self.dirty = true;
+        }
         if m.kind == MouseKind::Left {
             // A new push of the button ends an old drag.
             self.entry_drag = None;
@@ -8182,7 +8270,8 @@ mod tests {
             KeyCode::F(6),
             KeyModifiers::SHIFT,
         )));
-        assert_eq!(app.dialogs[0].text(), "x.txt");
+        let ir = app.inline_rename.as_ref().expect("inline rename");
+        assert_eq!(ir.dialog.text(), "x.txt");
         type_text(&mut app, "2");
         app.handle_input(key(KeyCode::Enter));
         run_jobs(&mut app, &mut rx).await;
@@ -8500,5 +8589,122 @@ mod tests {
         assert!(app.menu_bar.is_some());
         app.handle_mouse(at(90, 20), t);
         assert!(app.menu_bar.is_none());
+    }
+
+    async fn inline_app(
+        files: &[&str],
+    ) -> (tempfile::TempDir, App, mpsc::UnboundedReceiver<AppEvent>) {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for n in files {
+            std::fs::write(dir.path().join(n), n.as_bytes()).expect("write");
+        }
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(100, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, files[0]);
+        (dir, app, rx)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn f2_starts_the_inline_rename_before_the_extension() {
+        use crossterm::event::KeyCode;
+        let (_dir, mut app, _rx) = inline_app(&["a.txt"]).await;
+        app.handle_input(key(KeyCode::F(2)));
+        assert!(app.dialogs.is_empty());
+        let ir = app.inline_rename.as_ref().expect("inline rename");
+        let input = ir.dialog.input.as_ref().expect("input");
+        assert_eq!(input.text(), "a.txt");
+        assert_eq!(input.cursor(), 1);
+        let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        assert!(format!("{}", term.backend()).contains("a.txt"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_rename_renames_a_file() {
+        use crossterm::event::KeyCode;
+        let (dir, mut app, mut rx) = inline_app(&["a.txt"]).await;
+        app.handle_input(key(KeyCode::F(2)));
+        type_text(&mut app, "bc");
+        app.handle_input(key(KeyCode::Enter));
+        assert!(app.inline_rename.is_none());
+        run_jobs(&mut app, &mut rx).await;
+        settle(&mut app, &mut rx).await;
+        assert!(dir.path().join("abc.txt").is_file());
+        assert!(!dir.path().join("a.txt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_rename_stops_without_a_change() {
+        use crossterm::event::KeyCode;
+        let (dir, mut app, _rx) = inline_app(&["a.txt", "b.txt"]).await;
+        app.handle_input(key(KeyCode::F(2)));
+        type_text(&mut app, "x");
+        app.handle_input(key(KeyCode::Esc));
+        assert!(app.inline_rename.is_none());
+        assert!(app.jobs.is_idle());
+        app.handle_input(key(KeyCode::F(2)));
+        type_text(&mut app, "x");
+        app.handle_input(key(KeyCode::Down));
+        assert!(app.inline_rename.is_none());
+        assert!(app.jobs.is_idle());
+        assert!(dir.path().join("a.txt").is_file());
+        assert!(!dir.path().join("ax.txt").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_rename_stops_on_a_click() {
+        use crossterm::event::KeyCode;
+        let (_dir, mut app, _rx) = inline_app(&["a.txt"]).await;
+        app.handle_input(key(KeyCode::F(2)));
+        app.handle_mouse(
+            MouseInput {
+                kind: MouseKind::Left,
+                col: 1,
+                row: 1,
+            },
+            std::time::Instant::now(),
+        );
+        assert!(app.inline_rename.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rename_dialog_opens_the_dialog() {
+        let (_dir, mut app, _rx) = inline_app(&["a.txt"]).await;
+        app.handle_action(Action::RenameDialog);
+        assert!(app.inline_rename.is_none());
+        let d = app.dialogs.last().expect("dialog");
+        assert_eq!(d.text(), "a.txt");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn inline_rename_to_an_existing_name_keeps_both_files() {
+        use crossterm::event::KeyCode;
+        let (dir, mut app, mut rx) = inline_app(&["a.txt", "b.txt"]).await;
+        app.handle_input(key(KeyCode::F(2)));
+        app.handle_input(key(KeyCode::Backspace));
+        for _ in 0..4 {
+            app.handle_input(key(KeyCode::Delete));
+        }
+        type_text(&mut app, "b.txt");
+        app.handle_input(key(KeyCode::Enter));
+        // The job gives the same error as the dialog. Both files stay.
+        while !app
+            .dialogs
+            .iter()
+            .any(|d| matches!(d.purpose, Purpose::JobConflict(_) | Purpose::JobError(_)))
+        {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        assert_eq!(
+            std::fs::read(dir.path().join("a.txt")).expect("a"),
+            b"a.txt"
+        );
+        assert_eq!(
+            std::fs::read(dir.path().join("b.txt")).expect("b"),
+            b"b.txt"
+        );
     }
 }
