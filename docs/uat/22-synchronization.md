@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 17. Synchronization of directories |
 | Commit | `d524bc9` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -80,4 +80,6 @@ Write an answer to each question.
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+The user approved the UAT without changes. The user accepted the
+current behavior for the questions Q1 to Q3.
+

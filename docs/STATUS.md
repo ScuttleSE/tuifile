@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 17. Next step: UAT 22, `docs/uat/22-synchronization.md`. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 18. Next step: write the steps of milestone 18. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0075-synchronization.md` |
 
 ## Milestones
@@ -26,7 +26,7 @@
 | 14 | Complete |
 | 15 | Complete |
 | 16 | Complete |
-| 17 | In progress |
+| 17 | Complete |
 | 18 | Planned |
 | 19 | Planned |
 | 20 | Planned |
@@ -44,7 +44,7 @@ the section "Integrity of files" in `docs/PLAN.md` before each step.
 | 17.2 | `tuifile-core`: the tree walk, `sync::plan`, `sync::apply_content` and the filter. Tests of the plan without files. | Complete |
 | 17.3 | `tuifile-core` and `tuifile`: `ops::sync::run_sync` and `JobSpec::Sync`. Integrity tests: deletes after copies, a changed target, a stop, an archive as source, links. Review by Opus. The review is complete. | Complete |
 | 17.4 | `tuifile`: the action `synchronize` (Ctrl+F2), the menu choice, the sync dialog and the preview. | Complete |
-| UAT 22 | The user tests milestone 17. `docs/uat/22-synchronization.md`. | Open |
+| UAT 22 | The user tests milestone 17. `docs/uat/22-synchronization.md`. | Approved |
 
 ## Steps of milestone 16
 
@@ -315,4 +315,4 @@ to 2.6.
 | 19 | Text selection and clipboard | Approved |
 | 20 | 15 | Approved |
 | 21 | 16 | Approved |
-| 22 | 17 | Open |
+| 22 | 17 | Approved |
