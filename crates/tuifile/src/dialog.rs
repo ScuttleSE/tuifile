@@ -95,7 +95,12 @@ pub const DELETE_CHANGED_BUTTONS: [Button; 4] = [
 pub const DELETE_ANYWAY_BUTTONS: [Button; 2] =
     [Button::new("Delete anyway", 'd'), Button::new("Stop", 't')];
 /// The buttons of the find dialog.
-pub const FIND_BUTTONS: [Button; 2] = [Button::new("Find", 'f'), Button::new("Cancel", 'c')];
+pub const FIND_BUTTONS: [Button; 4] = [
+    Button::new("Find", 'f'),
+    Button::new("Load", 'l'),
+    Button::new("Save", 's'),
+    Button::new("Cancel", 'c'),
+];
 /// The buttons of the compare dialog.
 pub const COMPARE_BUTTONS: [Button; 4] = [
     Button::new("Time", 't'),
@@ -214,10 +219,10 @@ pub enum Purpose {
         /// Mark or unmark.
         on: bool,
     },
-    /// Search for files. The fields are the name patterns and the text.
+    /// Search for files. The fields are the values of the search.
     Find {
         /// The directory where the search starts.
-        start: PathBuf,
+        start: tuifile_core::Location,
     },
     /// Search in the terminal viewer. The input line has the text.
     ViewerSearch,

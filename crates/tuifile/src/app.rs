@@ -16,7 +16,6 @@ use tuifile_core::archive::{self, ArchiveVfs};
 use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::compare::Method;
 use tuifile_core::config::{Config, Connection, Settings};
-use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{
@@ -24,11 +23,12 @@ use tuifile_core::ops::{
     OpError, PackFormat, Report, checksum_for, parse_size, part_count,
 };
 use tuifile_core::theme::Theme as CoreTheme;
-use tuifile_core::vfs::{SearchVfs, hit_entry, relative_name};
+use tuifile_core::vfs::{SearchVfs, relative_name};
 use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsError};
 
 mod connect;
 mod dnd;
+mod find_dialog;
 
 pub use connect::{AppPrompter, Prompt, Session, connect_session};
 use connect::{RemoteState, ViewKey, remote_key, tab_local_dir};
@@ -42,8 +42,8 @@ use crate::{
     dialog::{
         COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_ANYWAY_BUTTONS, DELETE_BUTTONS,
         DELETE_CHANGED_BUTTONS, DELETE_QUEUE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS,
-        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose,
-        SYNC_RUN_BUTTONS, SYNC_SIDE_BUTTONS, TextInput, Tone, transfer_field,
+        EditAction, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, SYNC_RUN_BUTTONS,
+        SYNC_SIDE_BUTTONS, TextInput, Tone, transfer_field,
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
@@ -645,6 +645,8 @@ pub struct App {
     view_generation: u64,
     /// The searches that can still send results. A result tab shows each.
     searches: Vec<Arc<SearchVfs>>,
+    /// The search templates.
+    pub find_templates: Vec<crate::state::FindTemplate>,
     /// The multi-rename dialog, when it is open. It covers the panels.
     pub multi_rename: Option<MultiRename>,
     rename_keys: Keymap,
@@ -696,6 +698,7 @@ impl App {
             tab_index: [0; 2],
             hotlist: Vec::new(),
             preview_panel: false,
+            find_templates: Vec::new(),
         })
     }
 
@@ -744,6 +747,7 @@ impl App {
             theme_menu: None,
             dir_menu: None,
             hotlist: plan.hotlist.clone(),
+            find_templates: plan.find_templates.clone(),
             connect_menu: None,
             connections: Vec::new(),
             remote: RemoteState::default(),
@@ -829,6 +833,7 @@ impl App {
             right_tab: r.active_index(),
             hotlist: self.hotlist.clone(),
             preview_panel: self.preview.on,
+            find_templates: self.find_templates.clone(),
         }
     }
 
@@ -2128,120 +2133,6 @@ impl App {
         });
     }
 
-    /// Open the find dialog. The search starts in the directory of the
-    /// active panel. An archive gives an error.
-    fn open_find(&mut self) {
-        let location = self.panels[self.active].tab().location();
-        if !location.is_local() {
-            let text = if remote_key(location).is_some() {
-                "The search works only in local directories. Disconnect first."
-            } else {
-                "The search works only in local directories. Leave the archive first."
-            };
-            self.open_dialog(Dialog::confirm(
-                "Find files",
-                vec![text.into()],
-                &OK_BUTTON,
-                Tone::Danger,
-                Purpose::Notice,
-            ));
-            return;
-        }
-        let start = location.path.clone();
-        self.open_dialog(Dialog::form(
-            "Find files",
-            vec![format!("Search in {}", start.display())],
-            vec![
-                Field::new("Name (patterns, separated by ;)", "*"),
-                Field::new("Text in the file (empty: all files)", ""),
-            ],
-            &FIND_BUTTONS,
-            Purpose::Find { start },
-        ));
-    }
-
-    /// Start the search in a blocking task. The results show in a new
-    /// result tab of the inactive panel. That panel becomes the active
-    /// panel. A bad name pattern gives an error and no tab.
-    fn start_find(&mut self, start: PathBuf, names: String, text: String) {
-        let names = if names.is_empty() {
-            "*".to_string()
-        } else {
-            names
-        };
-        if let Err(e) = tuifile_core::config::pattern_set(&names) {
-            self.status_message = Some((format!("Pattern error: {e}"), Severity::Error));
-            return;
-        }
-        let search = Arc::new(SearchVfs::new(start.clone(), &names, &text));
-        let number = search.number();
-        let stop = search.stop_flag();
-        let vfs: Arc<dyn Vfs> = search.clone();
-        self.searches.push(search);
-        let other = 1 - self.active;
-        let mut tab = Tab::new(Location::new(vfs, start.clone()));
-        tab.set_order(self.panels[other].tab().order());
-        self.panels[other].open_tab(tab);
-        self.active = other;
-        let generation = self.panels[other].tab_mut().begin_load(false);
-        self.spawn_read(other, generation);
-        let mut spec = FindSpec::new(start.clone());
-        spec.names = names;
-        spec.text = text;
-        let tx = self.tx.clone();
-        tokio::task::spawn_blocking(move || {
-            let sink_tx = tx.clone();
-            let result = find::run(&spec, &stop, |event| {
-                let update = match event {
-                    FindEvent::Hits(hits) => FindUpdate::Hits(
-                        hits.iter()
-                            .filter_map(|h| hit_entry(&start, &relative_name(&start, &h.path)?))
-                            .collect(),
-                    ),
-                    FindEvent::Errors(n) => FindUpdate::Errors(n),
-                    FindEvent::Done {
-                        errors, stopped, ..
-                    } => FindUpdate::Done { errors, stopped },
-                };
-                let _ = sink_tx.send(AppEvent::Find {
-                    search: number,
-                    update,
-                });
-            });
-            if let Err(message) = result {
-                let _ = tx.send(AppEvent::FindFailed {
-                    search: number,
-                    message,
-                });
-            }
-        });
-    }
-
-    /// Use a message of a search. New results go to each tab that shows
-    /// the search or that reads it now.
-    fn apply_find(&mut self, number: u64, update: FindUpdate) {
-        let Some(search) = self.searches.iter().find(|s| s.number() == number).cloned() else {
-            return;
-        };
-        match update {
-            FindUpdate::Hits(entries) => {
-                search.add_hits(entries.iter().map(|e| Box::<OsStr>::from(e.name())));
-                let show_hidden = self.show_hidden;
-                for tab in self.panels.iter_mut().flat_map(|p| p.tabs_mut().iter_mut()) {
-                    if search_number(tab.load_location()) == Some(number) {
-                        let generation = tab.generation();
-                        tab.apply_batch(generation, entries.clone(), show_hidden);
-                    }
-                }
-            }
-            FindUpdate::Errors(n) => search.set_errors(n),
-            FindUpdate::Done { errors, stopped } => {
-                search.finish(stopped, errors);
-                self.searches.retain(|s| s.number() != number);
-            }
-        }
-    }
-
     /// The search did not start. Show the error in the status bar.
     fn find_failed(&mut self, number: u64, message: &str) {
         if let Some(s) = self.searches.iter().find(|s| s.number() == number) {
@@ -3377,11 +3268,8 @@ impl App {
             _ => {}
         }
         if let Purpose::Find { start } = &dialog.purpose {
-            if button == Some(0) {
-                let names = dialog.field_text(0).trim().to_string();
-                let text = dialog.field_text(1).to_string();
-                self.start_find(start.clone(), names, text);
-            }
+            let start = start.clone();
+            self.finish_find(&dialog, &start, button);
             return;
         }
         let mut text = dialog.text().to_string();
@@ -6925,6 +6813,11 @@ mod tests {
             tab_index: [1, 0],
             hotlist: vec!["/h".into()],
             preview_panel: true,
+            find_templates: vec![crate::state::FindTemplate {
+                name: "logs".into(),
+                names: "*.log".into(),
+                ..Default::default()
+            }],
         };
         let (app, _rx) = App::from_plan(&plan);
         assert_eq!(app.active, 1);
@@ -6971,6 +6864,12 @@ mod tests {
     }
 
     /// Handle messages until no search runs and the panels are settled.
+    /// Close the top dialog with the button `index`.
+    fn push_button(app: &mut App, index: usize) {
+        let d = app.dialogs.pop().expect("dialog");
+        app.finish_dialog(d, Some(index));
+    }
+
     async fn finish_find(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
         while !app.searches.is_empty() {
             let ev = rx.recv().await.expect("channel open");
@@ -7481,6 +7380,67 @@ mod tests {
         app.handle_input(key(KeyCode::Esc));
         assert!(!app.panels[0].tab().has_filter());
         assert_eq!(app.panels[0].tab().row_count(), 4);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn find_in_an_archive_and_templates() {
+        use crossterm::event::KeyCode;
+        use std::io::Write;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = std::fs::File::create(dir.path().join("a.zip")).expect("create");
+        let mut w = zip::ZipWriter::new(file);
+        let o = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        w.start_file("sub/f.txt", o).expect("start");
+        w.write_all(b"hello needle").expect("write");
+        w.start_file("g.txt", o).expect("start");
+        w.write_all(b"nothing").expect("write");
+        w.finish().expect("finish");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.set_screen_size(200, 40);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.panels[0].tab_mut().set_cursor(1);
+        app.handle_action(Action::Open);
+        settle(&mut app, &mut rx).await;
+        assert!(!app.panels[0].tab().location().is_local());
+
+        app.handle_input(alt_f7());
+        assert_eq!(app.dialogs.len(), 1);
+        app.handle_input(key(KeyCode::Tab));
+        type_text(&mut app, "needle");
+        app.handle_input(key(KeyCode::Enter));
+        finish_find(&mut app, &mut rx).await;
+        let tab = app.panels[1].tab();
+        assert_eq!(names(tab), ["sub/f.txt"]);
+        // A result is a real location in the archive.
+        let real = tab.location().join("sub/f.txt");
+        assert!(real.vfs.source().is_some());
+        assert_eq!(real.path, Path::new("/sub/f.txt"));
+        // A result tab of an archive is read-only.
+        app.handle_action(Action::Delete);
+        assert!(app.dialogs.is_empty());
+
+        // Save a template, then load it.
+        app.handle_input(alt_f7());
+        app.dialogs[0].fields[find_dialog::field::NAMES].input = TextInput::new("*.txt");
+        app.dialogs[0].fields[find_dialog::field::TEMPLATE].input = TextInput::new("texts");
+        push_button(&mut app, find_dialog::button::SAVE);
+        assert_eq!(app.find_templates.len(), 1);
+        assert_eq!(app.find_templates[0].names, "*.txt");
+        app.dialogs.clear();
+        app.handle_input(alt_f7());
+        app.dialogs[0].fields[find_dialog::field::TEMPLATE].input = TextInput::new("texts");
+        push_button(&mut app, find_dialog::button::LOAD);
+        assert_eq!(app.dialogs.len(), 1);
+        assert_eq!(
+            app.dialogs[0].field_text(find_dialog::field::NAMES),
+            "*.txt"
+        );
+        assert!(app.dialogs[0].lines.iter().any(|l| l.contains("texts")));
+        app.dialogs[0].fields[find_dialog::field::NAMES].input = TextInput::new("");
+        push_button(&mut app, find_dialog::button::SAVE);
+        assert!(app.find_templates.is_empty());
     }
 
     #[tokio::test(flavor = "multi_thread")]

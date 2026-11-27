@@ -76,6 +76,30 @@ impl From<SavedSort> for SortOrder {
     }
 }
 
+/// A search template: the values of the find dialog with a name.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FindTemplate {
+    /// The name of the template.
+    pub name: String,
+    /// The name patterns.
+    pub names: String,
+    /// The text in the files.
+    pub text: String,
+    /// True when the text is hexadecimal bytes.
+    pub hex: bool,
+    /// True to find the files without the text.
+    pub without_text: bool,
+    /// The size filter, for example `>10K`.
+    pub size: String,
+    /// The age filter, for example `<7d`.
+    pub age: String,
+    /// The permission pattern, for example `??x??????`.
+    pub perms: String,
+    /// The maximum depth. Empty has no limit.
+    pub depth: String,
+}
+
 /// The data in the state file. Each field has a default.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -106,6 +130,8 @@ pub struct SavedState {
     pub hotlist: Vec<PathBuf>,
     /// True when the preview panel is on.
     pub preview_panel: bool,
+    /// The search templates.
+    pub find_templates: Vec<FindTemplate>,
 }
 
 /// What the program needs at the start: the directories and the settings.
@@ -132,6 +158,8 @@ pub struct StartPlan {
     pub hotlist: Vec<PathBuf>,
     /// True when the preview panel is on.
     pub preview_panel: bool,
+    /// The search templates.
+    pub find_templates: Vec<FindTemplate>,
 }
 
 /// The directory of the state file and of the log file.
@@ -255,6 +283,7 @@ pub fn plan_start(
         tab_index: [saved.left_tab, saved.right_tab],
         hotlist: saved.hotlist.clone(),
         preview_panel: saved.preview_panel,
+        find_templates: saved.find_templates.clone(),
     }
 }
 
@@ -281,6 +310,12 @@ mod tests {
             right_tab: 0,
             hotlist: vec!["/srv".into()],
             preview_panel: true,
+            find_templates: vec![FindTemplate {
+                name: "big".into(),
+                names: "*".into(),
+                size: ">10M".into(),
+                ..FindTemplate::default()
+            }],
         }
     }
 
