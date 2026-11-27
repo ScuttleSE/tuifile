@@ -2,8 +2,8 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 16. Next step: write the steps of milestone 16. UAT 18 is open. Do it after milestone 20. |
-| Latest handoff | `docs/handoff/0073-secure-delete.md` |
+| Current milestone | 16. Next step: UAT 21. UAT 18 is open. Do it after milestone 20. |
+| Latest handoff | `docs/handoff/0074-job-queue-2.md` |
 
 ## Milestones
 
@@ -25,13 +25,35 @@
 | 13 | Complete |
 | 14 | Complete |
 | 15 | Complete |
-| 16 | Planned |
+| 16 | UAT open |
 | 17 | Planned |
 | 18 | Planned |
 | 19 | Planned |
 | 20 | Planned |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20.
+
+## Steps of milestone 16
+
+Job queue, part 2. Read `docs/BACKLOG.md`, the section "Job queue,
+part 2", and the section "Integrity of files" in `docs/PLAN.md` before
+each step. These rules apply:
+
+- "Start" runs a job immediately. "Add to queue" puts the job at the
+  end of queue 1. The job list can move a job that waits to queue 1 to
+  queue 9.
+- The key `jobs_per_device` in the config gives the limit of jobs that
+  run at the same time on one disk or one server. The default is 2.
+- A pause applies at the next check of the stop signal. Thus a paused
+  job keeps its files in a correct state.
+
+| Step | Content | State |
+|---|---|---|
+| 16.1 | `tuifile-core`: pause and continue in `Control`. Tests. | Complete |
+| 16.2 | `tuifile` and `tuifile-core`: the job queue with jobs that run at the same time, more than one queue, the order, pause and the device limit. The config key `jobs_per_device`. Tests. Review by Opus. | Complete |
+| 16.3 | `tuifile`: the job list dialog (F12). Questions of more than one job. | Complete |
+| 16.4 | `tuifile`: the button "Add to queue" in the dialogs of copy, move, delete and trash. | Complete |
+| UAT 21 | The user tests milestone 16. `docs/uat/21-job-queue-2.md`. | Open |
 
 ## Steps of milestone 15
 
@@ -279,3 +301,4 @@ to 2.6.
 | 18 | Refresh in one step | Open. Do it after milestone 20. |
 | 19 | Text selection and clipboard | Approved |
 | 20 | 15 | Approved |
+| 21 | 16 | Open |
