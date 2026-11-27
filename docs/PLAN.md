@@ -248,6 +248,48 @@ A failure during the renames of a split can keep some parts without a
 checksum file. A combine then shows an error. When the split replaces
 an old checksum file, the combine finds the bad parts by their hashes.
 
+### Secure delete
+
+The menu "File" has the choice "Wipe (secure delete)". It has no key. It
+works only in local directories. Another VFS shows an error.
+
+The secure delete uses the marked entries or the cursor entry. The
+dialog has the field "Number of passes". The default is 3. The maximum
+is 35. The dialog shows a warning: a secure delete is not reliable on
+SSDs and on flash memory. It also does not work on a copy-on-write file
+system. The focus starts in the field. Enter pushes "Cancel". The user
+must select the button "Delete".
+
+The job does these steps for each regular file:
+
+1. It writes over all the contents of the file one time for each pass.
+   The last pass writes zeros. The other passes write random data. Thus
+   a file that a secure delete stopped is easy to identify.
+2. It calls `fsync` on the file after each pass.
+3. It removes the file. It calls `fsync` on each directory of the
+   entries at the end.
+
+The job enters directories and removes them when they are empty. These
+rules keep the data safe:
+
+1. The job never follows a symbolic link. It opens each file with
+   `O_NOFOLLOW` and compares the device and the inode with the entry. It
+   removes a link, but it does not write to the target of the link.
+2. The job does not write to a device, a pipe or a socket. It only
+   removes the entry.
+3. A file with more than one hard link gives an error. A write would
+   change the data of the other names.
+4. A file on a copy-on-write file system gives an error. The job finds
+   btrfs, zfs, bcachefs, f2fs and nilfs2 with `statfs`. The user can
+   skip the file or stop the job. Then the user can use "Delete".
+5. Errors use the error dialog: retry, skip, skip all or stop.
+6. A stop keeps the current file. Its contents can be changed.
+
+The job opens each file for write. Thus a file without write
+permission gives an error, also when the directory has write
+permission. The job cannot detect an SSD. The dialog always shows the
+warning.
+
 ## Keymap
 
 The default keymap is the keymap of Double Commander.

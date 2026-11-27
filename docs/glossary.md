@@ -30,6 +30,9 @@ use". The tool `doclint` finds these words.
 | **target pattern** | The pattern that gives the name of a target in a copy or a move, for example `*.bak`. `*` is the original name. | "rename pattern" |
 | **copy options** | The fields of the copy and the move dialog: the target pattern and the checkboxes for the owner, the permissions, the times and the links. | |
 | **part** | One piece of a file after a split. The name is the file name with a number, for example `name.001`. | "chunk", "volume" |
+| **secure delete** | A delete that writes over the contents of each file before it removes the file. The menu choice is "Wipe (secure delete)". | "shred" |
+| **pass** | One write over all the contents of a file in a secure delete. | |
+| **copy-on-write file system** | A file system that writes changed data to new blocks and keeps the old blocks, for example btrfs or zfs. | "CoW" |
 | **checksum file** | The file `name.blake3` that a split writes. It has the BLAKE3 hash of the full file and of each part. | "CRC file" |
 | **checkbox** | A field of a dialog that is on or off. Space changes it. | "toggle", "tick box" |
 | **temporary file** | A file with the name `.tuifile-<random>.part`. A job writes the data to it first. Then the job renames it to the final name. | |
