@@ -274,6 +274,7 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     let search = crate::demo9::make(root)?;
     let audit = crate::demo_audit::make(root)?;
     let jobs = crate::demo16::make(root, (big_mib / 4).max(1))?;
+    let sync = crate::demo17::make(root)?;
 
     println!("Demo directory: {}", root.display());
     println!("Archives: {archives}");
@@ -281,7 +282,13 @@ pub fn generate(root: &Path, force: bool, many: usize, big_mib: usize) -> std::i
     println!("Fifo: {}", if fifo { "yes" } else { "skipped" });
     println!("No access: noaccess/secret.txt, noaccess-dir/, ops/errors/unreadable.txt");
     println!("Size of ops/big.bin: {big_mib} MiB");
-    for line in viewer2.into_iter().chain(search).chain(audit).chain(jobs) {
+    for line in viewer2
+        .into_iter()
+        .chain(search)
+        .chain(audit)
+        .chain(jobs)
+        .chain(sync)
+    {
         println!("{line}");
     }
     Ok(())
@@ -434,6 +441,8 @@ mod tests {
         assert!(root.join("compare/left/same.txt").is_file());
         assert!(root.join("compare/right/mixed").is_dir());
         assert!(root.join("rename/IMG_0001.JPG").is_file());
+        assert!(root.join("sync-left/left-only.txt").is_file());
+        assert!(root.join("sync-right/clash").is_dir());
         assert!(root.join("find/.hidden/secret.txt").is_file());
         assert!(fs::metadata(root.join("find/big/large.log")).unwrap().len() > 1 << 20);
         assert!(

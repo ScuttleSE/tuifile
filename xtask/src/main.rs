@@ -4,6 +4,7 @@
 
 mod demo;
 mod demo16;
+mod demo17;
 mod demo8;
 mod demo9;
 mod demo_audit;
