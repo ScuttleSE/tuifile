@@ -28,6 +28,9 @@ pub const HIDDEN: u8 = 2;
 /// The entry is a symbolic link and its target cannot be read.
 pub const LINK_BROKEN: u8 = 4;
 
+/// The value of a user or group number that is not known.
+const UNKNOWN_ID: u32 = u32::MAX;
+
 /// One name in a directory.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
@@ -36,7 +39,9 @@ pub struct Entry {
     size: u64,
     mtime_secs: i64,
     mtime_nsec: u32,
-    mode: u32,
+    uid: u32,
+    gid: u32,
+    mode: u16,
     kind: EntryKind,
     flags: u8,
 }
@@ -65,10 +70,21 @@ impl Entry {
             size,
             mtime_secs,
             mtime_nsec,
-            mode,
+            uid: UNKNOWN_ID,
+            gid: UNKNOWN_ID,
+            // The type bits and permission bits of `st_mode` use 16 bits.
+            mode: (mode & 0xffff) as u16,
             kind,
             flags,
         }
+    }
+
+    /// Set the numbers of the owner and of the group. `None` means that
+    /// the number is not known. The value `u32::MAX` also means unknown.
+    pub fn with_owner(mut self, uid: Option<u32>, gid: Option<u32>) -> Self {
+        self.uid = uid.unwrap_or(UNKNOWN_ID);
+        self.gid = gid.unwrap_or(UNKNOWN_ID);
+        self
     }
 
     /// Set a different name. The hidden flag does not change.
@@ -132,6 +148,7 @@ impl Entry {
         let nsec = u32::try_from(meta.mtime_nsec()).unwrap_or(0);
         Self::new(name, kind, meta.size(), meta.mtime(), nsec, mode)
             .with_link(link_target, link_to_dir)
+            .with_owner(Some(meta.uid()), Some(meta.gid()))
     }
 
     /// The name of the entry.
@@ -159,7 +176,18 @@ impl Entry {
 
     /// The permission bits and type bits.
     pub fn mode(&self) -> u32 {
-        self.mode
+        u32::from(self.mode)
+    }
+
+    /// The number of the owner. `None` when it is not known, for
+    /// example for FTP and for archives.
+    pub fn uid(&self) -> Option<u32> {
+        (self.uid != UNKNOWN_ID).then_some(self.uid)
+    }
+
+    /// The number of the group. `None` when it is not known.
+    pub fn gid(&self) -> Option<u32> {
+        (self.gid != UNKNOWN_ID).then_some(self.gid)
     }
 
     /// The target of a symbolic link. Other entries return `None`.
@@ -221,6 +249,15 @@ mod tests {
     #[test]
     fn size_is_small() {
         assert!(std::mem::size_of::<Entry>() <= 64);
+    }
+
+    #[test]
+    fn owner_is_unknown_by_default() {
+        let x = e("a");
+        assert_eq!((x.uid(), x.gid()), (None, None));
+        let x = x.with_owner(Some(0), Some(100));
+        assert_eq!((x.uid(), x.gid()), (Some(0), Some(100)));
+        assert_eq!(x.mode(), 0o644);
     }
 
     #[test]

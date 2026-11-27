@@ -242,6 +242,7 @@ fn base_entry(name: String, attrs: &FileAttributes) -> Entry {
         0,
         mode,
     )
+    .with_owner(attrs.uid, attrs.gid)
 }
 
 pub(super) fn random_hex() -> String {
