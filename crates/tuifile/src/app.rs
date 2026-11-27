@@ -67,6 +67,10 @@ use crate::{
 
 /// The error for a write operation in an archive.
 const READ_ONLY: &str = "An archive is read-only. Use F5 to copy from it";
+/// The default number of passes of a secure delete.
+const DEFAULT_WIPE_PASSES: u32 = 3;
+/// The maximum number of passes of a secure delete.
+const MAX_WIPE_PASSES: u32 = 35;
 
 /// A message of a running search to the event loop.
 #[derive(Debug)]
@@ -1133,6 +1137,7 @@ impl App {
             Action::Pack => self.open_pack(),
             Action::Split => self.open_split(),
             Action::Combine => self.open_combine(),
+            Action::SecureDelete => self.open_secure_delete(),
             Action::Follow => self.toggle_follow(),
             Action::ViewFocused => self.view_focused(),
             Action::ClipCopy => self.clip_copy(false),
@@ -2937,6 +2942,13 @@ impl App {
                 }
                 return;
             }
+            Purpose::SecureDelete { paths } => {
+                if button == Some(1) {
+                    let passes = dialog.field_text(0).to_string();
+                    self.finish_secure_delete(paths.clone(), &passes);
+                }
+                return;
+            }
             _ => {}
         }
         if let Purpose::Find { start } = &dialog.purpose {
@@ -3321,6 +3333,60 @@ impl App {
                 checksum,
                 dest: active_dir.join(expand_home(dest)),
             },
+            source_panel: Some(self.active),
+            select: None,
+        });
+    }
+
+    /// Open the dialog of the menu choice "Wipe (secure delete)".
+    fn open_secure_delete(&mut self) {
+        if !self.panels[self.active].tab().location().is_local() {
+            let text = "Secure delete works only in local directories";
+            self.status_message = Some((text.into(), Severity::Error));
+            return;
+        }
+        if !self.active_writable() {
+            return;
+        }
+        let paths = self.target_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let what = Self::describe(&paths);
+        let mut d = Dialog::form(
+            "Wipe (secure delete)",
+            vec![
+                format!("Write over the contents of {what}, then delete permanently?"),
+                "You cannot restore the entries.".to_string(),
+                "WARNING: secure delete is not reliable on SSDs and flash memory.".to_string(),
+                "It does not work on copy-on-write file systems, for example btrfs or zfs."
+                    .to_string(),
+                "The job does not follow links. It only removes them.".to_string(),
+            ],
+            vec![Field::new(
+                format!(
+                    "Number of passes (1 to {MAX_WIPE_PASSES}; the last pass writes zeros, the other passes write random data):"
+                ),
+                DEFAULT_WIPE_PASSES.to_string(),
+            )],
+            &DELETE_BUTTONS,
+            Purpose::SecureDelete { paths },
+        );
+        d.tone = Tone::Danger;
+        self.open_dialog(d);
+    }
+
+    fn finish_secure_delete(&mut self, paths: Vec<PathBuf>, passes: &str) {
+        let passes = match passes.trim().parse::<u32>() {
+            Ok(n @ 1..=MAX_WIPE_PASSES) => n,
+            _ => {
+                let text = format!("The number of passes must be 1 to {MAX_WIPE_PASSES}");
+                self.status_message = Some((text, Severity::Error));
+                return;
+            }
+        };
+        self.push_job(Job {
+            spec: JobSpec::SecureDelete { paths, passes },
             source_panel: Some(self.active),
             select: None,
         });
@@ -4743,6 +4809,34 @@ mod tests {
                 paths: vec![d.join("a")]
             }
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn secure_delete_dialog_has_the_passes_and_a_warning() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        std::fs::write(d.join("a"), "a").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a");
+        app.handle_action(Action::SecureDelete);
+        let dlg = &app.dialogs[0];
+        assert_eq!(
+            dlg.purpose,
+            Purpose::SecureDelete {
+                paths: vec![d.join("a")]
+            }
+        );
+        assert_eq!(dlg.field_text(0), DEFAULT_WIPE_PASSES.to_string());
+        assert!(dlg.lines.iter().any(|l| l.contains("SSD")));
+        assert!(dlg.lines.iter().any(|l| l.contains("copy-on-write")));
+        app.dialogs.clear();
+        app.finish_secure_delete(vec![d.join("a")], "0");
+        assert!(app.status_message.is_some());
+        app.status_message = None;
+        app.finish_secure_delete(vec![d.join("a")], "abc");
+        assert!(app.status_message.is_some());
     }
 
     /// A15: a refresh between the mark and the confirmation does not

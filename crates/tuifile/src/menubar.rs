@@ -76,6 +76,7 @@ pub const MENUS: [Menu; 6] = [
             item("Pack…", Action::Pack),
             item("Split file…", Action::Split),
             item("Combine files…", Action::Combine),
+            item("Wipe (secure delete)…", Action::SecureDelete),
             item("Multi-rename…", Action::MultiRename),
             item("Quit", Action::Quit),
         ],
@@ -352,7 +353,8 @@ mod tests {
         let b = MenuBar::new();
         assert_eq!(b.item_for_letter('m'), Some(4));
         assert_eq!(b.item_for_letter('M'), Some(4));
-        assert_eq!(b.item_for_letter('q'), Some(13));
+        assert_eq!(b.item_for_letter('q'), Some(14));
+        assert_eq!(b.item_for_letter('w'), Some(12));
         assert_eq!(b.item_for_letter('z'), None);
     }
 

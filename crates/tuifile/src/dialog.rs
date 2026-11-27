@@ -144,6 +144,12 @@ pub enum Purpose {
         /// The checksum file.
         checksum: PathBuf,
     },
+    /// Write over files, then delete them. The field is the number
+    /// of passes.
+    SecureDelete {
+        /// The entries.
+        paths: Vec<PathBuf>,
+    },
     /// Delete entries permanently.
     Delete {
         /// The entries.

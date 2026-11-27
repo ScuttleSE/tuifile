@@ -194,6 +194,8 @@ pub enum Action {
     Split,
     /// Combine the parts of the cursor part or checksum file into one file.
     Combine,
+    /// Write over the contents of the selected files, then delete them.
+    SecureDelete,
     /// Start or stop follow mode of the viewer.
     Follow,
     /// Open the cursor entry in the viewer in focused mode.
@@ -241,7 +243,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 64] = [
+const NAMED: [(&str, Action); 65] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -290,6 +292,7 @@ const NAMED: [(&str, Action); 64] = [
     ("pack", Action::Pack),
     ("split", Action::Split),
     ("combine", Action::Combine),
+    ("secure_delete", Action::SecureDelete),
     ("follow", Action::Follow),
     ("view_focused", Action::ViewFocused),
     ("clip_copy", Action::ClipCopy),
@@ -409,6 +412,7 @@ impl Action {
             Self::Pack => "Pack the selected entries into a new archive.",
             Self::Split => "Split the cursor file into parts and write a checksum file.",
             Self::Combine => "Combine the parts of the cursor file into one file.",
+            Self::SecureDelete => "Write over the selected files, then delete them permanently.",
             Self::Follow => "Start or stop follow mode of the viewer.",
             Self::ViewFocused => "Open the cursor entry in the viewer in focused mode.",
             Self::ClipCopy => "Put the selected entries in the clipboard.",

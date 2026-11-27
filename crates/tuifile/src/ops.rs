@@ -19,7 +19,8 @@ use tuifile_core::entry::{Entry, EntryKind};
 use tuifile_core::ops::{
     ConflictChoice, Control, CopyOptions, ErrorChoice, Handler, Mode, OpError, Options, PackFormat,
     Progress, Report, move_to_trash, run_combine, run_compare, run_delete, run_download,
-    run_multi_rename, run_pack, run_split, run_transfer, run_upload, run_vfs_delete,
+    run_multi_rename, run_pack, run_secure_delete, run_split, run_transfer, run_upload,
+    run_vfs_delete,
 };
 use tuifile_core::vfs::VfsError;
 
@@ -113,6 +114,13 @@ pub enum JobSpec {
         /// The directory of the new file.
         dest: PathBuf,
     },
+    /// Write over the contents of the files, then delete them.
+    SecureDelete {
+        /// The entries.
+        paths: Vec<PathBuf>,
+        /// The number of passes.
+        passes: u32,
+    },
     /// Delete entries permanently.
     Delete {
         /// The entries.
@@ -183,6 +191,7 @@ impl JobSpec {
             JobSpec::Pack { .. } => "Pack",
             JobSpec::Split { .. } => "Split",
             JobSpec::Combine { .. } => "Combine",
+            JobSpec::SecureDelete { .. } => "Secure delete",
             JobSpec::Delete { .. } => "Delete",
             JobSpec::Trash { .. } => "Trash",
             JobSpec::MakeDir { .. } => "Make directory",
@@ -542,6 +551,7 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             part_size,
         } => run_split(source, dest, *part_size, ctl, h),
         JobSpec::Combine { checksum, dest } => run_combine(checksum, dest, ctl, h),
+        JobSpec::SecureDelete { paths, passes } => run_secure_delete(paths, *passes, ctl, h),
         JobSpec::Delete { paths } => run_delete(paths, ctl, h),
         JobSpec::Trash { paths } => trash_all(h, paths, ctl),
         JobSpec::MakeDir { path } => single(h, ctl, || {
