@@ -158,6 +158,18 @@ keeps its files in a correct state. A stop ends a pause. A paused job
 keeps its place on the device. A paused job on a server can get a
 timeout. Then the job shows an error with retry.
 
+These limits apply:
+
+- The job queue does not lock files. Do not start two jobs on the same
+  files. An overwrite after a conflict can replace a file that a
+  different job wrote after the check.
+- The device is only the disk of the target. The disk of the source has
+  no limit.
+- Paused jobs can use all places of a device. Then the other jobs on
+  this device wait.
+- A paused job keeps its temporary file. When the program is killed
+  during a pause, the temporary file stays.
+
 More than one job can ask a question. One question shows at a time.
 The next question shows after the answer.
 
