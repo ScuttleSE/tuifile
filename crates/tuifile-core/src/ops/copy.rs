@@ -23,10 +23,10 @@ const RANGE_CHUNK: usize = 8 << 20;
 const BUFFER: usize = 1 << 20;
 
 /// Removes a temporary file when it goes out of scope, unless it is disarmed.
-struct TempGuard(Option<PathBuf>);
+pub(crate) struct TempGuard(pub(crate) Option<PathBuf>);
 
 impl TempGuard {
-    fn disarm(&mut self) {
+    pub(crate) fn disarm(&mut self) {
         self.0 = None;
     }
 }
@@ -359,7 +359,7 @@ fn umask() -> u32 {
 }
 
 /// The mode of a new file when the copy does not keep the permissions.
-fn default_file_mode() -> u32 {
+pub(crate) fn default_file_mode() -> u32 {
     0o666 & !umask()
 }
 

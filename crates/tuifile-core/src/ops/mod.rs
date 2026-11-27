@@ -1,5 +1,5 @@
-//! File operations: copy, move, delete, extract, pack and the transfer
-//! to a writable VFS.
+//! File operations: copy, move, delete, extract, pack, split, combine
+//! and the transfer to a writable VFS.
 //!
 //! The functions in this module block. Run them in a blocking task. They
 //! obey the rules in "Integrity of files" in `docs/PLAN.md`.
@@ -13,6 +13,7 @@ mod pack;
 mod plan;
 mod remove;
 mod run;
+mod split;
 mod trash;
 mod upload;
 
@@ -36,6 +37,10 @@ pub use remove::run_delete;
 pub use run::{
     ConflictChoice, CopyOptions, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space,
     run_transfer, run_transfer_by_copy,
+};
+pub use split::{
+    CHECKSUM_EXT, Checksums, MAX_PARTS, checksum_for, checksum_name, parse_size, part_count,
+    part_name, run_combine, run_split,
 };
 pub use trash::move_to_trash;
 pub use upload::{run_download, run_upload, run_vfs_delete};
@@ -99,6 +104,18 @@ pub enum OpError {
     TargetClash(PathBuf),
     /// A link points to a directory that contains the link.
     LinkLoop(PathBuf),
+    /// A split makes more than [`MAX_PARTS`] parts.
+    TooManyParts(u64),
+    /// The checksum file of a combine is not correct. `reason` tells
+    /// the problem.
+    ChecksumFile { path: PathBuf, reason: &'static str },
+    /// A part in the checksum file does not exist.
+    MissingPart(PathBuf),
+    /// The BLAKE3 hash of a part or of a combined file is not equal to
+    /// the hash in the checksum file.
+    ChecksumMismatch(PathBuf),
+    /// The source file changed during the job.
+    SourceChanged(PathBuf),
 }
 
 impl OpError {
@@ -163,6 +180,24 @@ impl fmt::Display for OpError {
                 "The link points to a directory that contains it: {}",
                 p.display()
             ),
+            OpError::TooManyParts(n) => write!(
+                f,
+                "The split makes {n} parts. The maximum is {MAX_PARTS}. Use a larger part size"
+            ),
+            OpError::ChecksumFile { path, reason } => write!(
+                f,
+                "The checksum file {} is not correct: {reason}",
+                path.display()
+            ),
+            OpError::MissingPart(p) => write!(f, "The part {} does not exist", p.display()),
+            OpError::ChecksumMismatch(p) => write!(
+                f,
+                "The checksum of {} is not correct. The job did not make the target",
+                p.display()
+            ),
+            OpError::SourceChanged(p) => {
+                write!(f, "The file {} changed during the job", p.display())
+            }
         }
     }
 }
