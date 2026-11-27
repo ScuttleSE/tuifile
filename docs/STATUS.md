@@ -41,7 +41,7 @@ the section "Integrity of files" in `docs/PLAN.md` before each step.
 | Step | Content | State |
 |---|---|---|
 | 17.1 | `docs`: the design of the synchronization. | Complete |
-| 17.2 | `tuifile-core`: the tree walk, `sync::plan`, `sync::apply_content` and the filter. Tests of the plan without files. | Planned |
+| 17.2 | `tuifile-core`: the tree walk, `sync::plan`, `sync::apply_content` and the filter. Tests of the plan without files. | Complete |
 | 17.3 | `tuifile-core` and `tuifile`: `ops::sync::run_sync` and `JobSpec::Sync`. Integrity tests: deletes after copies, a changed target, a stop, an archive as source, links. Review by Opus. | Planned |
 | 17.4 | `tuifile`: the action `synchronize` (Ctrl+F2), the menu choice, the sync dialog and the preview. | Planned |
 | UAT 22 | The user tests milestone 17. `docs/uat/22-synchronization.md`. | Planned |

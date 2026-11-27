@@ -20,6 +20,7 @@ pub mod rename;
 pub mod safe_fs;
 pub mod size;
 pub mod sort;
+pub mod sync;
 pub mod theme;
 pub mod vfs;
 

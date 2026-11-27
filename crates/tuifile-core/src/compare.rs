@@ -59,15 +59,25 @@ pub struct Diff {
     pub pairs: Vec<(usize, usize)>,
 }
 
-enum Verdict {
+/// The state of a pair of entries with the same name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    /// The entries are equal.
     Equal,
+    /// The left entry is newer. Only the method Time gives this.
     Left,
+    /// The right entry is newer. Only the method Time gives this.
     Right,
+    /// The entries are different and no side is newer. The types can
+    /// be different.
     Both,
+    /// The sizes are equal. The caller must compare the bytes.
     Check,
 }
 
-fn judge(l: &Entry, r: &Entry, method: Method) -> Verdict {
+/// Judge a pair of entries with the same name. The rules in the
+/// description of the module apply.
+pub fn judge_pair(l: &Entry, r: &Entry, method: Method) -> Verdict {
     if l.kind() != r.kind() {
         return Verdict::Both;
     }
@@ -117,7 +127,7 @@ pub fn compare(left: &[Entry], right: &[Entry], method: Method) -> Diff {
             continue;
         };
         seen[ri] = true;
-        match judge(l, &right[ri], method) {
+        match judge_pair(l, &right[ri], method) {
             Verdict::Equal => {}
             Verdict::Left => diff.left.push(li),
             Verdict::Right => diff.right.push(ri),
