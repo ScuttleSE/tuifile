@@ -490,7 +490,12 @@ impl Runner<'_> {
             self.w.expected.clear();
             self.w.note(&root.join(&row.path).path);
             if walked.kind() == EntryKind::Dir {
-                self.delete_dir(root, &row.path)?;
+                // The walk follows a link at its root. Thus check that the
+                // directory is still a directory and not a link.
+                let top = root.join(&row.path);
+                if let Check::Go = self.recheck_kind(&top, walked)? {
+                    self.delete_dir(root, &row.path)?;
+                }
             } else {
                 self.delete_files(vec![(root.join(&row.path), walked.clone())])?;
             }
@@ -545,18 +550,51 @@ impl Runner<'_> {
 
     /// Read the metadata of a target again, just before a delete.
     fn recheck(&mut self, loc: &Location, walked: &Entry) -> Flow<Check> {
+        let Some(now) = self.read_again(loc, walked)? else {
+            return Ok(Check::Leave);
+        };
+        if same(walked, &now) {
+            return Ok(Check::Go);
+        }
+        let path = &loc.path;
+        match self
+            .w
+            .ask_changed(|h| h.conflict_entries(path, walked, path, &now))
+        {
+            ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => Ok(Check::Go),
+            ConflictChoice::Stop => Err(Stop),
+            _ => {
+                self.report.skipped += 1;
+                Ok(Check::Leave)
+            }
+        }
+    }
+
+    /// Read the metadata of a target again and check only its type. The
+    /// size and the time of a directory change with its content.
+    fn recheck_kind(&mut self, loc: &Location, walked: &Entry) -> Flow<Check> {
+        Ok(match self.read_again(loc, walked)? {
+            Some(_) => Check::Go,
+            None => Check::Leave,
+        })
+    }
+
+    /// Read the metadata of a target again. Give `None` when the target
+    /// is gone, when its type changed or when the user skipped an error.
+    /// The metadata does not follow links.
+    fn read_again(&mut self, loc: &Location, walked: &Entry) -> Flow<Option<Entry>> {
         loop {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
             let now = match self.rt.block_on(loc.vfs.metadata(&loc.path)) {
                 Ok(n) => n,
-                Err(VfsError::NotFound(_)) => return Ok(Check::Leave),
+                Err(VfsError::NotFound(_)) => return Ok(None),
                 Err(e) => {
                     if self.ask(&vfs_error("read", &loc.path)(e))? {
                         continue;
                     }
-                    return Ok(Check::Leave);
+                    return Ok(None);
                 }
             };
             if now.kind() != walked.kind() {
@@ -564,23 +602,9 @@ impl Runner<'_> {
                 if self.ask(&OpError::SourceChanged(loc.path.clone()))? {
                     continue;
                 }
-                return Ok(Check::Leave);
+                return Ok(None);
             }
-            if same(walked, &now) {
-                return Ok(Check::Go);
-            }
-            let path = &loc.path;
-            return match self
-                .w
-                .ask_changed(|h| h.conflict_entries(path, walked, path, &now))
-            {
-                ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => Ok(Check::Go),
-                ConflictChoice::Stop => Err(Stop),
-                _ => {
-                    self.report.skipped += 1;
-                    Ok(Check::Leave)
-                }
-            };
+            return Ok(Some(now));
         }
     }
 
@@ -977,6 +1001,97 @@ mod tests {
         assert!(!rep.stopped);
         assert!(!f.r.path().join("d").exists());
         assert_eq!(read(out.path(), "keep/file").as_deref(), Some("precious"));
+    }
+
+    #[test]
+    fn file_copy_over_a_directory_keeps_the_directory_content() {
+        let f = fx();
+        put(f.l.path(), "x", "file");
+        put(f.r.path(), "x/inner", "precious");
+        let mut job = local_job(&f, opts(Direction::Both, false), WalkOptions::default());
+        let row = job
+            .rows
+            .iter_mut()
+            .find(|r| r.path == Path::new("x"))
+            .unwrap();
+        row.action = SyncAction::CopyRight;
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!((rep.skipped, h.errors.len()), (1, 1));
+        assert_eq!(read(f.r.path(), "x/inner").as_deref(), Some("precious"));
+    }
+
+    #[test]
+    fn remote_directory_that_became_a_link_is_not_followed() {
+        use crate::remote::test_server::{SftpOptions, SftpServer};
+        use crate::remote::{Prompter, RemoteUrl, SecretKind, SftpConfig, SftpVfs};
+        use std::time::Duration;
+
+        struct Accept;
+        #[async_trait::async_trait]
+        impl Prompter for Accept {
+            async fn confirm_host_key(&self, _: &str, _: u16, _: &str, _: &str) -> bool {
+                true
+            }
+            async fn ask_secret(&self, _: SecretKind, _: &str) -> Option<String> {
+                Some("test".into())
+            }
+        }
+
+        let f = fx();
+        let out = tempfile::tempdir().unwrap();
+        put(out.path(), "file", "precious");
+        put(f.r.path(), "d/file", "x");
+        let (_server, vfs) = f.rt.block_on(async {
+            let server = SftpServer::start(SftpOptions::new(f.r.path()))
+                .await
+                .unwrap();
+            let url =
+                RemoteUrl::parse(&format!("sftp://test@127.0.0.1:{}", server.addr.port())).unwrap();
+            let mut cfg = SftpConfig::new(url, None);
+            cfg.known_hosts = f.l.path().join("known_hosts");
+            cfg.default_keys = Vec::new();
+            cfg.use_agent = false;
+            cfg.timeout = Duration::from_secs(5);
+            let vfs = SftpVfs::connect(cfg, Arc::new(Accept)).await.unwrap();
+            (server, vfs)
+        });
+        fs::remove_file(f.l.path().join("known_hosts")).ok();
+        let right = Location::new(Arc::new(vfs), "/");
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            right,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::remove_dir_all(f.r.path().join("d")).unwrap();
+        symlink(out.path(), f.r.path().join("d")).unwrap();
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(read(out.path(), "file").as_deref(), Some("precious"));
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!(rep.skipped, 1);
+    }
+
+    #[test]
+    fn directory_that_became_a_link_is_not_followed() {
+        let f = fx();
+        let out = tempfile::tempdir().unwrap();
+        put(out.path(), "file", "precious");
+        put(f.r.path(), "d/file", "x");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::remove_dir_all(f.r.path().join("d")).unwrap();
+        symlink(out.path(), f.r.path().join("d")).unwrap();
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(read(out.path(), "file").as_deref(), Some("precious"));
+        assert_eq!(h.errors.len(), 1);
+        assert_eq!(rep.skipped, 1);
     }
 
     #[test]
