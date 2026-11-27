@@ -191,6 +191,63 @@ These rules keep the data safe:
 
 The dialogs for archives and remote VFS types do not have the options.
 
+### Split and combine
+
+The menu "File" has the choices "Split file" and "Combine files". They
+have no keys. They work only in local directories.
+
+"Split file" splits the file at the cursor into parts. The dialog has
+two fields:
+
+| Field | Default | Function |
+|---|---|---|
+| Target directory | The directory of the inactive panel, when it is local. Else the active directory. | The directory that gets the parts. |
+| Part size | `100M` | The size of each part. The last part can be smaller. |
+
+The part size is a number with an optional unit K, M, G or T, for
+example `700M` or `1.5G`. The size base gives the value of the units.
+The text can end with `B` or `iB`. A number without a unit is a number
+of bytes. A split makes a maximum of 9999 parts.
+
+The parts have the names of Double Commander: `name.001`, `name.002`
+and so on. A part number with more than three digits has more digits.
+The split also writes the checksum file `name.blake3`. Each line of the
+checksum file has a BLAKE3 hash in hexadecimal, two spaces and a file
+name. The first line is the full file. The other lines are the parts in
+their sequence. This is the format of `b3sum`. Thus the command
+`b3sum --check name.blake3` checks the parts.
+
+"Combine files" needs the cursor on a part or on the checksum file. The
+dialog has the field "Target directory". The job reads the checksum
+file. The parts must be in the directory of the checksum file. The new
+file gets the name in the first line.
+
+These rules keep the data safe:
+
+1. The jobs run in the job queue. The progress dialog shows them. The
+   user can stop them.
+2. The jobs do not write to the source file, the parts or the checksum
+   file of a combine.
+3. A split writes all parts and the checksum file to temporary files
+   first. Then it renames the parts. The checksum file is the last
+   rename. A stop or an error before the renames removes all temporary
+   files. Thus no part stays.
+4. A combine writes the new file to a temporary file. It compares the
+   hash of each part and of the full file before the rename. A bad hash,
+   a missing part, a stop or an error removes the temporary file. Thus
+   no new file stays.
+5. A target that exists gives a conflict. "Skip" ends the job and
+   changes nothing. An overwrite also uses a temporary file.
+6. A name in the checksum file must be a name in the directory. A name
+   with `/` gives an error. The new file of a combine must not be a part
+   or the checksum file.
+7. When the source file changes during a split, the job stops with an
+   error.
+
+A failure during the renames of a split can keep some parts without a
+checksum file. A combine then shows an error. When the split replaces
+an old checksum file, the combine finds the bad parts by their hashes.
+
 ## Keymap
 
 The default keymap is the keymap of Double Commander.
@@ -380,7 +437,7 @@ The menus have these choices:
 
 | Menu | Choices |
 |---|---|
-| File | View, Edit, Open with, Copy, Move, Rename, New directory, Move to trash, Delete, Pack, Multi-rename, Quit |
+| File | View, Edit, Open with, Copy, Move, Rename, New directory, Move to trash, Delete, Pack, Split file, Combine files, Multi-rename, Quit |
 | Mark | Mark/unmark, Mark all, Invert marks, Mark by pattern, Unmark by pattern, Copy paths |
 | Commands | Find, Compare directories, Quick filter, Hotlist, History, Connect, Disconnect, Jobs |
 | Show | Hidden files, Sort by name, Sort by extension, Sort by size, Sort by time, Preview panel, Refresh, Swap panels, New tab, Close tab |

@@ -29,6 +29,8 @@ use". The tool `doclint` finds these words.
 | **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
 | **target pattern** | The pattern that gives the name of a target in a copy or a move, for example `*.bak`. `*` is the original name. | "rename pattern" |
 | **copy options** | The fields of the copy and the move dialog: the target pattern and the checkboxes for the owner, the permissions, the times and the links. | |
+| **part** | One piece of a file after a split. The name is the file name with a number, for example `name.001`. | "chunk", "volume" |
+| **checksum file** | The file `name.blake3` that a split writes. It has the BLAKE3 hash of the full file and of each part. | "CRC file" |
 | **checkbox** | A field of a dialog that is on or off. Space changes it. | "toggle", "tick box" |
 | **temporary file** | A file with the name `.tuifile-<random>.part`. A job writes the data to it first. Then the job renames it to the final name. | |
 | **stash** | A virtual list of entries from different directories and VFS types. The user does commands on all the entries together. | |
