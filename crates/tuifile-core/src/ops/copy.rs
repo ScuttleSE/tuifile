@@ -276,6 +276,7 @@ fn ignorable_attr_error(e: Errno) -> bool {
 fn copy_xattrs(
     src: &Path,
     dst: &Path,
+    keep_acl: bool,
     mut set: impl FnMut(&OsStr, &[u8]) -> Result<(), Errno>,
 ) -> Result<(), OpError> {
     use std::os::unix::ffi::OsStrExt;
@@ -293,6 +294,9 @@ fn copy_xattrs(
     };
     for name in names[..n].split(|&b| b == 0).filter(|s| !s.is_empty()) {
         let name = OsStr::from_bytes(name);
+        if !keep_acl && is_acl(name) {
+            continue;
+        }
         let len = match rfs::lgetxattr_query(src, name) {
             Ok(len) => len,
             Err(e) if ignorable_attr_error(e) => continue,
@@ -311,6 +315,52 @@ fn copy_xattrs(
         }
     }
     Ok(())
+}
+
+/// The metadata that a copy keeps. The default keeps all metadata.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Keep {
+    /// Keep the owner and the group, when the user has the permission.
+    pub owner: bool,
+    /// Keep the permissions and the ACLs. When false, a new file gets
+    /// the mode `0o666` without the bits of the umask.
+    pub permissions: bool,
+    /// Keep the access time and the modification time.
+    pub times: bool,
+}
+
+impl Default for Keep {
+    fn default() -> Self {
+        Self {
+            owner: true,
+            permissions: true,
+            times: true,
+        }
+    }
+}
+
+/// True for the extended attributes that hold an ACL.
+fn is_acl(name: &OsStr) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    name.as_bytes().starts_with(b"system.posix_acl_")
+}
+
+/// The umask of the process. The function reads `/proc/self/status`,
+/// because a call of `umask` changes the value for all threads.
+fn umask() -> u32 {
+    fs::read_to_string("/proc/self/status")
+        .ok()
+        .and_then(|s| {
+            s.lines()
+                .find_map(|l| l.strip_prefix("Umask:"))
+                .and_then(|v| u32::from_str_radix(v.trim(), 8).ok())
+        })
+        .unwrap_or(0o022)
+}
+
+/// The mode of a new file when the copy does not keep the permissions.
+fn default_file_mode() -> u32 {
+    0o666 & !umask()
 }
 
 fn owner(meta: &Metadata) -> (Option<Uid>, Option<Gid>) {
@@ -418,6 +468,7 @@ pub fn copy_file(
     dst: &Path,
     replace: bool,
     check_content: bool,
+    keep: Keep,
     ctl: &Control,
     on_bytes: &mut dyn FnMut(u64),
 ) -> Result<(), OpError> {
@@ -441,15 +492,24 @@ pub fn copy_file(
 
     copy_data(&from, &to, src, dst, meta.len(), ctl, on_bytes)?;
 
-    let (uid, gid) = owner(&meta);
-    // The owner is kept only when the user has the permission.
-    let _ = rfs::fchown(&to, uid, gid);
-    to.set_permissions(Permissions::from_mode(meta.mode() & 0o7777))
+    if keep.owner {
+        let (uid, gid) = owner(&meta);
+        // The owner is kept only when the user has the permission.
+        let _ = rfs::fchown(&to, uid, gid);
+    }
+    let mode = if keep.permissions {
+        meta.mode() & 0o7777
+    } else {
+        default_file_mode()
+    };
+    to.set_permissions(Permissions::from_mode(mode))
         .map_err(OpError::io("set the permissions of", dst))?;
-    copy_xattrs(src, dst, |name, value| {
+    copy_xattrs(src, dst, keep.permissions, |name, value| {
         rfs::fsetxattr(&to, name, value, XattrFlags::empty())
     })?;
-    rfs::futimens(&to, &timestamps(&meta)).map_err(OpError::io("set the time of", dst))?;
+    if keep.times {
+        rfs::futimens(&to, &timestamps(&meta)).map_err(OpError::io("set the time of", dst))?;
+    }
     to.sync_all().map_err(OpError::io("sync", dst))?;
 
     let now = from.metadata().map_err(OpError::io("read", src))?;
@@ -472,7 +532,8 @@ pub fn copy_file(
 /// Copy the symbolic link `src` to `dst` as a link. Do not follow it.
 ///
 /// The function makes the link with a temporary name and renames it.
-pub fn copy_symlink(src: &Path, dst: &Path, replace: bool) -> Result<(), OpError> {
+/// `keep` selects the owner and the times. A link has no permissions.
+pub fn copy_symlink(src: &Path, dst: &Path, replace: bool, keep: Keep) -> Result<(), OpError> {
     let meta = fs::symlink_metadata(src).map_err(OpError::io("read", src))?;
     let target = fs::read_link(src).map_err(OpError::io("read", src))?;
     if !replace && fs::symlink_metadata(dst).is_ok() {
@@ -492,12 +553,16 @@ pub fn copy_symlink(src: &Path, dst: &Path, replace: bool) -> Result<(), OpError
         }
     }
     let mut guard = TempGuard(Some(tmp.clone()));
-    let (uid, gid) = owner(&meta);
-    let _ = rfs::chownat(CWD, &tmp, uid, gid, AtFlags::SYMLINK_NOFOLLOW);
-    copy_xattrs(src, dst, |name, value| {
+    if keep.owner {
+        let (uid, gid) = owner(&meta);
+        let _ = rfs::chownat(CWD, &tmp, uid, gid, AtFlags::SYMLINK_NOFOLLOW);
+    }
+    copy_xattrs(src, dst, keep.permissions, |name, value| {
         rfs::lsetxattr(&tmp, name, value, XattrFlags::empty())
     })?;
-    let _ = rfs::utimensat(CWD, &tmp, &timestamps(&meta), AtFlags::SYMLINK_NOFOLLOW);
+    if keep.times {
+        let _ = rfs::utimensat(CWD, &tmp, &timestamps(&meta), AtFlags::SYMLINK_NOFOLLOW);
+    }
     install(&tmp, dst, replace)?;
     guard.disarm();
     Ok(())
@@ -507,18 +572,27 @@ pub fn copy_symlink(src: &Path, dst: &Path, replace: bool) -> Result<(), OpError
 /// call `fsync` on `dst`.
 ///
 /// Call it after the copy of all entries in the directory. A read-only
-/// source directory thus does not stop the copy of its entries.
-pub fn finish_dir(src: &Path, dst: &Path) -> Result<(), OpError> {
-    let meta = fs::symlink_metadata(src).map_err(OpError::io("read", src))?;
-    let (uid, gid) = owner(&meta);
-    let _ = rfs::chownat(CWD, dst, uid, gid, AtFlags::SYMLINK_NOFOLLOW);
-    copy_xattrs(src, dst, |name, value| {
+/// source directory thus does not stop the copy of its entries. `keep`
+/// selects the metadata. Without the permissions, `dst` keeps the mode
+/// that it got when it was made.
+pub fn finish_dir(src: &Path, dst: &Path, keep: Keep) -> Result<(), OpError> {
+    // `src` can be a link to a directory when the copy follows links.
+    let meta = fs::metadata(src).map_err(OpError::io("read", src))?;
+    if keep.owner {
+        let (uid, gid) = owner(&meta);
+        let _ = rfs::chownat(CWD, dst, uid, gid, AtFlags::SYMLINK_NOFOLLOW);
+    }
+    copy_xattrs(src, dst, keep.permissions, |name, value| {
         rfs::lsetxattr(dst, name, value, XattrFlags::empty())
     })?;
-    fs::set_permissions(dst, Permissions::from_mode(meta.mode() & 0o7777))
-        .map_err(OpError::io("set the permissions of", dst))?;
-    rfs::utimensat(CWD, dst, &timestamps(&meta), AtFlags::SYMLINK_NOFOLLOW)
-        .map_err(OpError::io("set the time of", dst))?;
+    if keep.permissions {
+        fs::set_permissions(dst, Permissions::from_mode(meta.mode() & 0o7777))
+            .map_err(OpError::io("set the permissions of", dst))?;
+    }
+    if keep.times {
+        rfs::utimensat(CWD, dst, &timestamps(&meta), AtFlags::SYMLINK_NOFOLLOW)
+            .map_err(OpError::io("set the time of", dst))?;
+    }
     sync_dir(dst)
 }
 
@@ -570,9 +644,15 @@ mod tests {
         .unwrap();
         let dst = d.path().join("b");
         let mut bytes = 0;
-        copy_file(&src, &dst, false, true, &Control::new(), &mut |n| {
-            bytes += n
-        })
+        copy_file(
+            &src,
+            &dst,
+            false,
+            true,
+            Keep::default(),
+            &Control::new(),
+            &mut |n| bytes += n,
+        )
         .unwrap();
         assert_eq!(bytes, data.len() as u64);
         assert_eq!(fs::read(&dst).unwrap(), data);
@@ -583,15 +663,94 @@ mod tests {
     }
 
     #[test]
+    fn copy_without_keep_uses_new_metadata() {
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a");
+        fs::write(&src, b"data").unwrap();
+        fs::set_permissions(&src, Permissions::from_mode(0o700)).unwrap();
+        let old = rfs::Timespec {
+            tv_sec: 1_000_000,
+            tv_nsec: 0,
+        };
+        let ts = Timestamps {
+            last_access: old,
+            last_modification: old,
+        };
+        rfs::utimensat(CWD, &src, &ts, AtFlags::empty()).unwrap();
+        let keep = Keep {
+            owner: false,
+            permissions: false,
+            times: false,
+        };
+        let dst = d.path().join("b");
+        copy_file(&src, &dst, false, true, keep, &Control::new(), &mut |_| {}).unwrap();
+        let m = fs::metadata(&dst).unwrap();
+        assert_eq!(m.mode() & 0o7777, default_file_mode());
+        assert!(m.mtime() > 1_000_000);
+        assert_eq!(m.uid(), rustix::process::geteuid().as_raw());
+        assert_eq!(fs::read(&dst).unwrap(), b"data");
+        assert!(temp_files(d.path()).is_empty());
+
+        // Only the times: the permissions stay.
+        let keep = Keep {
+            times: false,
+            ..Keep::default()
+        };
+        let dst = d.path().join("c");
+        copy_file(&src, &dst, false, false, keep, &Control::new(), &mut |_| {}).unwrap();
+        let m = fs::metadata(&dst).unwrap();
+        assert_eq!(m.mode() & 0o7777, 0o700);
+        assert!(m.mtime() > 1_000_000);
+
+        let (s, t) = (d.path().join("sd"), d.path().join("td"));
+        fs::create_dir(&s).unwrap();
+        fs::create_dir(&t).unwrap();
+        fs::set_permissions(&s, Permissions::from_mode(0o750)).unwrap();
+        rfs::utimensat(CWD, &s, &ts, AtFlags::empty()).unwrap();
+        let before = fs::metadata(&t).unwrap().mode() & 0o7777;
+        let keep = Keep {
+            owner: false,
+            permissions: false,
+            times: false,
+        };
+        finish_dir(&s, &t, keep).unwrap();
+        let m = fs::metadata(&t).unwrap();
+        assert_eq!(m.mode() & 0o7777, before);
+        assert!(m.mtime() > 1_000_000);
+    }
+
+    #[test]
+    fn umask_is_read() {
+        assert_eq!(umask() & !0o777, 0);
+    }
+
+    #[test]
     fn existing_target_is_not_changed_without_replace() {
         let d = tempfile::tempdir().unwrap();
         let (src, dst) = (d.path().join("a"), d.path().join("b"));
         fs::write(&src, b"new").unwrap();
         fs::write(&dst, b"old").unwrap();
-        let r = copy_file(&src, &dst, false, false, &Control::new(), &mut |_| {});
+        let r = copy_file(
+            &src,
+            &dst,
+            false,
+            false,
+            Keep::default(),
+            &Control::new(),
+            &mut |_| {},
+        );
         assert!(matches!(r, Err(OpError::Exists(_))));
         assert_eq!(fs::read(&dst).unwrap(), b"old");
-        copy_file(&src, &dst, true, false, &Control::new(), &mut |_| {}).unwrap();
+        copy_file(
+            &src,
+            &dst,
+            true,
+            false,
+            Keep::default(),
+            &Control::new(),
+            &mut |_| {},
+        )
+        .unwrap();
         assert_eq!(fs::read(&dst).unwrap(), b"new");
         assert!(temp_files(d.path()).is_empty());
     }
@@ -606,7 +765,9 @@ mod tests {
         let stopper = ctl.clone();
         // Stop after the first chunk. A reflink copies all at once, so
         // the stop before the rename must also work.
-        let r = copy_file(&src, &dst, true, true, &ctl, &mut |_| stopper.stop());
+        let r = copy_file(&src, &dst, true, true, Keep::default(), &ctl, &mut |_| {
+            stopper.stop()
+        });
         assert!(matches!(r, Err(OpError::Stopped)), "{r:?}");
         assert_eq!(fs::read(&dst).unwrap(), b"old");
         assert!(temp_files(d.path()).is_empty());
@@ -627,6 +788,7 @@ mod tests {
             &d.path().join("b"),
             false,
             false,
+            Keep::default(),
             &Control::new(),
             &mut |_| {},
         );
@@ -665,10 +827,10 @@ mod tests {
         let src = d.path().join("l");
         symlink("missing-target", &src).unwrap();
         let dst = d.path().join("m");
-        copy_symlink(&src, &dst, false).unwrap();
+        copy_symlink(&src, &dst, false, Keep::default()).unwrap();
         assert_eq!(fs::read_link(&dst).unwrap(), Path::new("missing-target"));
         assert!(matches!(
-            copy_symlink(&src, &dst, false),
+            copy_symlink(&src, &dst, false, Keep::default()),
             Err(OpError::Exists(_))
         ));
         assert!(temp_files(d.path()).is_empty());
@@ -682,6 +844,7 @@ mod tests {
             &d.path().join("n"),
             false,
             false,
+            Keep::default(),
             &Control::new(),
             &mut |_| {},
         );
@@ -823,7 +986,7 @@ mod tests {
         fs::create_dir(&src).unwrap();
         fs::create_dir(&dst).unwrap();
         fs::set_permissions(&src, Permissions::from_mode(0o750)).unwrap();
-        finish_dir(&src, &dst).unwrap();
+        finish_dir(&src, &dst, Keep::default()).unwrap();
         assert_eq!(fs::metadata(&dst).unwrap().mode() & 0o7777, 0o750);
     }
 }

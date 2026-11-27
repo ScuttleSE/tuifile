@@ -343,10 +343,7 @@ fn stage_and_move(
         }
     }
     finish_dirs(items, stage);
-    let opts = Options {
-        mode: Mode::Move,
-        check_content: false,
-    };
+    let opts = Options::new(Mode::Move);
     let moved = run_transfer(&tops, dest_dir, opts, ctl, h);
     Report {
         done: report.done,

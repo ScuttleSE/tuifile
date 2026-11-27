@@ -471,6 +471,7 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             let opts = Options {
                 mode: *mode,
                 check_content: *check_content,
+                copy: tuifile_core::ops::CopyOptions::default(),
             };
             run_transfer(sources, dest, opts, ctl, h)
         }

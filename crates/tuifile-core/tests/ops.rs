@@ -7,8 +7,8 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use tuifile_core::ops::{
-    ConflictChoice, Control, ErrorChoice, Handler, Mode, OpError, Options, Progress, TEMP_PREFIX,
-    run_delete, run_transfer, run_transfer_by_copy,
+    ConflictChoice, Control, CopyOptions, ErrorChoice, Handler, Keep, Mode, NameMask, OpError,
+    Options, Progress, TEMP_PREFIX, run_delete, run_transfer, run_transfer_by_copy,
 };
 
 type OnProgress = Box<dyn FnMut(&Progress)>;
@@ -49,16 +49,13 @@ impl Handler for Script {
 }
 
 fn copy_opts() -> Options {
-    Options {
-        mode: Mode::Copy,
-        check_content: false,
-    }
+    Options::new(Mode::Copy)
 }
 
 fn move_opts() -> Options {
     Options {
-        mode: Mode::Move,
         check_content: true,
+        ..Options::new(Mode::Move)
     }
 }
 
@@ -711,4 +708,258 @@ fn stopped_move_merge_keeps_all_data() {
     assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"alpha");
     assert_eq!(fs::read(s.join("sub/b.bin")).unwrap().len(), 100_000);
     assert_eq!(fs::read(s.join("sub/deep/c")).unwrap(), b"c");
+}
+
+fn with_copy(mut opts: Options, copy: CopyOptions) -> Options {
+    opts.copy = copy;
+    opts
+}
+
+fn masked(mask: &str) -> CopyOptions {
+    CopyOptions {
+        mask: Some(NameMask::parse(mask).unwrap()),
+        ..CopyOptions::default()
+    }
+}
+
+#[test]
+fn mask_copies_into_the_same_directory() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let f = s.join("a.txt");
+    let mut h = Script::default();
+    let opts = with_copy(copy_opts(), masked("*.bak"));
+    let r = run_transfer(
+        &[f.clone(), s.join("sub")],
+        &s,
+        opts,
+        &Control::new(),
+        &mut h,
+    );
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(s.join("a.bak")).unwrap(), b"alpha");
+    assert_eq!(fs::read(&f).unwrap(), b"alpha");
+    // Only the selected entry gets the new name. Its entries keep their names.
+    assert_eq!(fs::read(s.join("sub.bak/deep/c")).unwrap(), b"c");
+    assert!(s.join("sub/deep/c").exists());
+    no_temp_files(d.path());
+}
+
+#[test]
+fn mask_move_renames_and_removes_the_source() {
+    for by_copy in [false, true] {
+        let d = tempfile::tempdir().unwrap();
+        let s = tree(d.path());
+        let t = d.path().join("dst");
+        fs::create_dir(&t).unwrap();
+        let mut h = Script::default();
+        let opts = with_copy(move_opts(), masked("new_*.*"));
+        let srcs = [s.join("a.txt"), s.join("sub")];
+        let r = if by_copy {
+            run_transfer_by_copy(&srcs, &t, opts, &Control::new(), &mut h)
+        } else {
+            run_transfer(&srcs, &t, opts, &Control::new(), &mut h)
+        };
+        assert!(!r.stopped, "{:?}", h.errors);
+        assert_eq!(fs::read(t.join("new_a.txt")).unwrap(), b"alpha");
+        assert_eq!(fs::read(t.join("new_sub/deep/c")).unwrap(), b"c");
+        assert!(!s.join("a.txt").exists() && !s.join("sub").exists());
+        no_temp_files(d.path());
+    }
+}
+
+#[test]
+fn conflict_with_a_renamed_target_asks_and_keeps_the_old_file() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    fs::write(s.join("a.bak"), b"old").unwrap();
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Skip],
+        ..Default::default()
+    };
+    let opts = with_copy(move_opts(), masked("*.bak"));
+    let r = run_transfer_by_copy(
+        &[s.join("a.txt")],
+        &s,
+        opts.clone(),
+        &Control::new(),
+        &mut h,
+    );
+    assert!(!r.stopped);
+    assert_eq!(h.conflicts, [s.join("a.bak")]);
+    assert_eq!(fs::read(s.join("a.bak")).unwrap(), b"old");
+    // A skip keeps the source of a move.
+    assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
+
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Default::default()
+    };
+    let r = run_transfer_by_copy(&[s.join("a.txt")], &s, opts, &Control::new(), &mut h);
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(s.join("a.bak")).unwrap(), b"alpha");
+    assert!(!s.join("a.txt").exists());
+    no_temp_files(d.path());
+}
+
+#[test]
+fn mask_that_gives_one_name_for_two_sources_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    fs::write(s.join("b.txt"), b"beta").unwrap();
+    let t = d.path().join("dst");
+    fs::create_dir(&t).unwrap();
+    let mut h = Script::default();
+    let opts = with_copy(move_opts(), masked("x.*"));
+    let srcs = [s.join("a.txt"), s.join("b.txt")];
+    let r = run_transfer(&srcs, &t, opts, &Control::new(), &mut h);
+    assert!(r.stopped);
+    assert!(h.errors[0].contains("same target"), "{:?}", h.errors);
+    assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(s.join("b.txt")).unwrap(), b"beta");
+    assert!(fs::read_dir(&t).unwrap().next().is_none());
+}
+
+#[test]
+fn mask_that_targets_a_different_source_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    fs::write(s.join("a.bak"), b"backup").unwrap();
+    // The move of `a.txt` to `a.bak` can replace the source `a.bak`
+    // before its own move.
+    let mut h = Script {
+        on_conflict: vec![ConflictChoice::OverwriteAll],
+        ..Default::default()
+    };
+    let opts = with_copy(move_opts(), masked("*.bak"));
+    let srcs = [s.join("a.txt"), s.join("a.bak")];
+    let r = run_transfer(&srcs, &s, opts, &Control::new(), &mut h);
+    assert!(r.stopped);
+    assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
+    assert_eq!(fs::read(s.join("a.bak")).unwrap(), b"backup");
+}
+
+#[test]
+fn mask_that_makes_an_empty_name_is_refused() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let mut h = Script::default();
+    let opts = with_copy(copy_opts(), masked("."));
+    let r = run_transfer(&[s.join("a.txt")], &s, opts, &Control::new(), &mut h);
+    assert!(r.stopped);
+    assert!(h.errors[0].contains("incorrect name"), "{:?}", h.errors);
+    no_temp_files(d.path());
+}
+
+#[test]
+fn copy_without_keep_gives_new_times_and_mode() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    fs::set_permissions(s.join("a.txt"), fs::Permissions::from_mode(0o700)).unwrap();
+    let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+    fs::File::options()
+        .write(true)
+        .open(s.join("a.txt"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let t = d.path().join("dst");
+    fs::create_dir(&t).unwrap();
+    let copy = CopyOptions {
+        keep: Keep {
+            owner: false,
+            permissions: false,
+            times: false,
+        },
+        ..CopyOptions::default()
+    };
+    let mut h = Script::default();
+    let r = run_transfer(
+        std::slice::from_ref(&s),
+        &t,
+        with_copy(copy_opts(), copy),
+        &Control::new(),
+        &mut h,
+    );
+    assert!(!r.stopped, "{:?}", h.errors);
+    let m = fs::metadata(t.join("src/a.txt")).unwrap();
+    assert_ne!(m.modified().unwrap(), old);
+    assert_eq!(m.permissions().mode() & 0o111, 0);
+    // The links stay links.
+    assert!(
+        fs::symlink_metadata(t.join("src/sub/link"))
+            .unwrap()
+            .is_symlink()
+    );
+    no_temp_files(d.path());
+}
+
+#[test]
+fn follow_links_copies_the_target_of_each_link() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    symlink("sub", s.join("dirlink")).unwrap();
+    symlink("missing", s.join("broken")).unwrap();
+    symlink("..", s.join("sub/deep/up")).unwrap();
+    let t = d.path().join("dst");
+    fs::create_dir(&t).unwrap();
+    let copy = CopyOptions {
+        follow_links: true,
+        ..CopyOptions::default()
+    };
+    let mut h = Script {
+        on_error: vec![ErrorChoice::SkipAll],
+        ..Default::default()
+    };
+    let r = run_transfer(
+        &[s.join("sub/link"), s.join("dirlink"), s.join("broken")],
+        &t,
+        with_copy(copy_opts(), copy),
+        &Control::new(),
+        &mut h,
+    );
+    assert!(!r.stopped, "{:?}", h.errors);
+    let link = t.join("link");
+    assert!(fs::symlink_metadata(&link).unwrap().is_file());
+    assert_eq!(fs::read(&link).unwrap(), b"alpha");
+    let dir = t.join("dirlink");
+    assert!(fs::symlink_metadata(&dir).unwrap().is_dir());
+    assert_eq!(fs::read(dir.join("deep/c")).unwrap(), b"c");
+    assert!(fs::symlink_metadata(dir.join("link")).unwrap().is_file());
+    // A link that points to no entry stays a link.
+    assert!(fs::symlink_metadata(t.join("broken")).unwrap().is_symlink());
+    // The loop `deep/up` -> `sub` gives one error and no copy.
+    assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+    assert!(h.errors[0].contains("contains it"), "{:?}", h.errors);
+    assert!(!dir.join("deep/up").exists());
+    // The sources do not change.
+    assert!(
+        fs::symlink_metadata(s.join("dirlink"))
+            .unwrap()
+            .is_symlink()
+    );
+    no_temp_files(d.path());
+}
+
+#[test]
+fn move_never_follows_links() {
+    let d = tempfile::tempdir().unwrap();
+    let s = tree(d.path());
+    let t = d.path().join("dst");
+    fs::create_dir(&t).unwrap();
+    let copy = CopyOptions {
+        follow_links: true,
+        ..CopyOptions::default()
+    };
+    let mut h = Script::default();
+    let r = run_transfer_by_copy(
+        &[s.join("sub/link")],
+        &t,
+        with_copy(move_opts(), copy),
+        &Control::new(),
+        &mut h,
+    );
+    assert!(!r.stopped, "{:?}", h.errors);
+    assert!(fs::symlink_metadata(t.join("link")).unwrap().is_symlink());
+    assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha");
 }

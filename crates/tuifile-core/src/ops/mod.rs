@@ -7,6 +7,7 @@
 mod compare;
 mod copy;
 mod extract;
+mod mask;
 mod multi_rename;
 mod pack;
 mod plan;
@@ -23,16 +24,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use compare::run_compare;
 pub use copy::{
-    TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file, rename_no_replace,
-    sync_dir,
+    Keep, TEMP_PREFIX, TEMP_SUFFIX, copy_file, copy_symlink, finish_dir, hash_file,
+    rename_no_replace, sync_dir,
 };
 pub use extract::run_extract;
+pub use mask::{KEEP_NAME, MaskError, NameMask, valid_target_name};
 pub use multi_rename::{RENAME_SUFFIX, run_multi_rename};
 pub use pack::{PackFormat, run_pack};
-pub use plan::{Item, ItemKind, Plan, scan};
+pub use plan::{Item, ItemKind, Plan, ScanOptions, check_targets, scan, scan_with, target_name};
 pub use remove::run_delete;
 pub use run::{
-    ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space,
+    ConflictChoice, CopyOptions, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space,
     run_transfer, run_transfer_by_copy,
 };
 pub use trash::move_to_trash;
@@ -89,6 +91,14 @@ pub enum OpError {
     TypeConflict(PathBuf),
     /// The archive format cannot store the entry, for example a link in a 7z archive.
     Unsupported { what: &'static str, path: PathBuf },
+    /// The name mask makes an incorrect name for the entry, for example
+    /// an empty name.
+    BadName(PathBuf),
+    /// Two entries have the same target, or a target is a different
+    /// source. The transfer does not start.
+    TargetClash(PathBuf),
+    /// A link points to a directory that contains the link.
+    LinkLoop(PathBuf),
 }
 
 impl OpError {
@@ -137,6 +147,21 @@ impl fmt::Display for OpError {
                 f,
                 "Cannot store {what} in this archive format: {}",
                 path.display()
+            ),
+            OpError::BadName(p) => write!(
+                f,
+                "The target pattern makes an incorrect name for {}",
+                p.display()
+            ),
+            OpError::TargetClash(p) => write!(
+                f,
+                "Two entries have the same target, or the target is a different source: {}",
+                p.display()
+            ),
+            OpError::LinkLoop(p) => write!(
+                f,
+                "The link points to a directory that contains it: {}",
+                p.display()
             ),
         }
     }

@@ -8,8 +8,11 @@ use std::path::{Path, PathBuf};
 use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
 
-use super::copy::{copy_file, copy_symlink, finish_dir, sync_dir};
-use super::plan::{ItemKind, Plan, scan, scan_dir_into};
+use super::copy::{Keep, copy_file, copy_symlink, finish_dir, sync_dir};
+use super::mask::NameMask;
+use super::plan::{
+    ItemKind, Plan, ScanOptions, check_targets, scan_dir_into, scan_with, target_name,
+};
 use super::remove::remove_rel;
 use super::{Control, OpError};
 
@@ -23,12 +26,41 @@ pub enum Mode {
 }
 
 /// The options of a transfer.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Options {
     /// Copy or move.
     pub mode: Mode,
     /// Compare the BLAKE3 hashes of the source and the target of each file.
     pub check_content: bool,
+    /// The options of the copy dialog.
+    pub copy: CopyOptions,
+}
+
+impl Options {
+    /// The options for `mode` without a check and with the default
+    /// copy options.
+    pub fn new(mode: Mode) -> Self {
+        Self {
+            mode,
+            check_content: false,
+            copy: CopyOptions::default(),
+        }
+    }
+}
+
+/// The options that the user selects in the copy and the move dialog.
+///
+/// The default is the behavior without options: keep all metadata, copy
+/// a link as a link and keep the names.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CopyOptions {
+    /// The metadata to keep. A move with `rename` keeps all metadata.
+    pub keep: Keep,
+    /// Copy the entry that a link points to. Only a copy uses it. A move
+    /// moves the link.
+    pub follow_links: bool,
+    /// The mask for the names of the entries that the user selected.
+    pub mask: Option<NameMask>,
 }
 
 /// The decision of the user after an error.
@@ -147,6 +179,15 @@ struct Runner<'a> {
 }
 
 impl Runner<'_> {
+    /// True when the copy follows links. A move never follows links.
+    fn follow_links(&self) -> bool {
+        self.opts.copy.follow_links && self.opts.mode == Mode::Copy
+    }
+
+    fn keep(&self) -> Keep {
+        self.opts.copy.keep
+    }
+
     fn on_error(&mut self, e: &OpError) -> Next {
         if matches!(e, OpError::Stopped) || self.ctl.is_stopped() {
             return Next::Stop;
@@ -330,6 +371,17 @@ fn transfer(
             },
         }
     }
+    let mask = r.opts.copy.mask.clone();
+    let is_move = r.opts.mode == Mode::Move;
+    loop {
+        match check_targets(sources, dest_dir, mask.as_ref(), is_move) {
+            Ok(()) => break,
+            Err(e) => match r.on_error(&e) {
+                Next::Retry => {}
+                _ => return Err(Stop),
+            },
+        }
+    }
     let sources = if r.opts.mode == Mode::Move && rename {
         move_by_rename(r, sources, dest_dir)?
     } else {
@@ -342,7 +394,11 @@ fn transfer(
     let mut plan = Plan::default();
     for src in &sources {
         loop {
-            match scan(std::slice::from_ref(src), dest_dir, r.ctl) {
+            let opts = ScanOptions {
+                follow_links: r.follow_links(),
+                mask: mask.as_ref(),
+            };
+            match scan_with(std::slice::from_ref(src), dest_dir, opts, r.ctl) {
                 Ok(p) => {
                     plan.bytes += p.bytes;
                     plan.files += p.files;
@@ -398,8 +454,10 @@ fn move_by_rename(
 ) -> Result<Vec<PathBuf>, Stop> {
     let mut rest = Vec::new();
     let mut moved = false;
+    let mask: Option<NameMask> = r.opts.copy.mask.clone();
     for src in sources {
-        let Some(name) = src.file_name() else {
+        // `check_targets` checked each name before.
+        let Ok(name) = target_name(src, mask.as_ref()) else {
             continue;
         };
         let dst = dest_dir.join(name);
@@ -634,7 +692,7 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                     match r.on_error(&e) {
                         Next::Retry => {
                             let mut sub = Plan::default();
-                            match scan_dir_into(&mut sub, &src, &dst, r.ctl) {
+                            match scan_dir_into(&mut sub, &src, &dst, r.follow_links(), r.ctl) {
                                 Ok(()) => {}
                                 Err(OpError::Stopped) => return Err(Stop),
                                 Err(e2) => {
@@ -666,14 +724,22 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
             }
             _ if parent_skipped => {
                 r.report.skipped += 1;
-                if matches!(kind, ItemKind::File | ItemKind::Symlink | ItemKind::Special) {
+                if matches!(
+                    kind,
+                    ItemKind::File | ItemKind::Symlink | ItemKind::Special | ItemKind::Loop
+                ) {
                     r.progress.bytes_done += size;
                     r.progress.files_done += 1;
                 }
             }
-            ItemKind::File | ItemKind::Symlink | ItemKind::Special | ItemKind::Unreadable => {
+            ItemKind::File
+            | ItemKind::Symlink
+            | ItemKind::Special
+            | ItemKind::Unreadable
+            | ItemKind::Loop => {
                 let start = r.progress.bytes_done;
                 let check = r.opts.check_content;
+                let keep = r.keep();
                 let ok = r.attempt(&src, &dst, |r, replace| {
                     r.progress.bytes_done = start;
                     match kind {
@@ -682,7 +748,7 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                             let ctl = r.ctl;
                             let progress = &mut r.progress;
                             let h = &mut *r.h;
-                            copy_file(&src, &dst, replace, check, ctl, &mut |n| {
+                            copy_file(&src, &dst, replace, check, keep, ctl, &mut |n| {
                                 progress.bytes_done += n;
                                 if last.elapsed().as_millis() >= 50 {
                                     last = std::time::Instant::now();
@@ -690,7 +756,8 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                                 }
                             })
                         }
-                        ItemKind::Symlink => copy_symlink(&src, &dst, replace),
+                        ItemKind::Symlink => copy_symlink(&src, &dst, replace, keep),
+                        ItemKind::Loop => Err(OpError::LinkLoop(src.clone())),
                         _ => Err(OpError::Special(src.clone())),
                     }
                 })?;
@@ -740,8 +807,9 @@ fn finish_frame(
     is_move: bool,
     dest_dir: &Path,
 ) -> Result<bool, Stop> {
+    let keep = r.keep();
     if !r.attempt(&frame.src, &frame.dst, |_, _| {
-        finish_dir(&frame.src, &frame.dst)
+        finish_dir(&frame.src, &frame.dst, keep)
     })? {
         return Ok(false);
     }

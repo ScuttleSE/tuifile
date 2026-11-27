@@ -5,6 +5,10 @@ use std::io;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
+use std::collections::HashSet;
+use std::ffi::OsString;
+
+use super::mask::{NameMask, valid_target_name};
 use super::{Control, OpError};
 
 /// The type of one item of a plan.
@@ -22,6 +26,88 @@ pub enum ItemKind {
     Special,
     /// A directory that the scan cannot read.
     Unreadable,
+    /// A link to a directory that contains the link. Only a scan that
+    /// follows links makes this item. The copy shows an error for it.
+    Loop,
+}
+
+/// The options of a scan.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ScanOptions<'a> {
+    /// Copy the entry that a link points to, not the link. A link that
+    /// points to no entry stays a link.
+    pub follow_links: bool,
+    /// The mask for the names of the entries that the user selected.
+    pub mask: Option<&'a NameMask>,
+}
+
+/// The name of the target of `src`. The mask applies to it.
+pub fn target_name(src: &Path, mask: Option<&NameMask>) -> Result<OsString, OpError> {
+    let Some(name) = src.file_name() else {
+        return Err(OpError::SameFile(src.to_path_buf()));
+    };
+    let name = match mask {
+        Some(m) => m.apply(name),
+        None => name.to_os_string(),
+    };
+    if !valid_target_name(&name) {
+        return Err(OpError::BadName(src.to_path_buf()));
+    }
+    Ok(name)
+}
+
+/// Check the targets of all sources before a transfer.
+///
+/// Give [`OpError::TargetClash`] when a target is a different source,
+/// and for a move when two sources have the same target. Such a transfer
+/// can replace a source before its copy. A copy with two equal targets
+/// asks about the conflict. Give [`OpError::BadName`] when the mask makes
+/// an incorrect name.
+pub fn check_targets(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    mask: Option<&NameMask>,
+    is_move: bool,
+) -> Result<(), OpError> {
+    let id = |p: &Path| fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()));
+    let ids: Vec<_> = sources.iter().map(|s| id(s)).collect();
+    let mut seen = HashSet::new();
+    for (i, src) in sources.iter().enumerate() {
+        let dst = dest_dir.join(target_name(src, mask)?);
+        if !seen.insert(dst.clone()) && is_move {
+            return Err(OpError::TargetClash(dst));
+        }
+        let Some(t) = id(&dst) else {
+            continue;
+        };
+        let other = sources
+            .iter()
+            .zip(&ids)
+            .enumerate()
+            .any(|(j, (s, sid))| j != i && (s == &dst || *sid == Some(t)));
+        if other && ids[i] != Some(t) {
+            return Err(OpError::TargetClash(dst));
+        }
+    }
+    Ok(())
+}
+
+/// The metadata of `path`. With `follow`, the metadata of the entry that
+/// a link points to. A link that points to no entry gives the metadata of
+/// the link.
+fn stat(path: &Path, follow: bool) -> io::Result<fs::Metadata> {
+    if follow && let Ok(m) = fs::metadata(path) {
+        return Ok(m);
+    }
+    fs::symlink_metadata(path)
+}
+
+/// The state of a walk through the directories.
+struct Walk<'c> {
+    ctl: &'c Control,
+    follow: bool,
+    /// The device and the inode of each open directory.
+    open: Vec<(u64, u64)>,
 }
 
 /// One step of a transfer.
@@ -83,13 +169,22 @@ pub(super) fn is_inside(dst: &Path, src: &Path) -> bool {
 /// [`OpError::IntoItself`] when `dest_dir` is in a source directory and
 /// [`OpError::SameFile`] when a target is equal to its source.
 pub fn scan(sources: &[PathBuf], dest_dir: &Path, ctl: &Control) -> Result<Plan, OpError> {
+    scan_with(sources, dest_dir, ScanOptions::default(), ctl)
+}
+
+/// Do the same work as [`scan`] with options. The mask changes only the
+/// names of the entries that the user selected. The entries in a
+/// directory keep their names.
+pub fn scan_with(
+    sources: &[PathBuf],
+    dest_dir: &Path,
+    opts: ScanOptions<'_>,
+    ctl: &Control,
+) -> Result<Plan, OpError> {
     let mut plan = Plan::default();
     for src in sources {
-        let Some(name) = src.file_name() else {
-            return Err(OpError::SameFile(src.clone()));
-        };
-        let dst = dest_dir.join(name);
-        let meta = fs::symlink_metadata(src).map_err(OpError::io("read", src))?;
+        let dst = dest_dir.join(target_name(src, opts.mask)?);
+        let meta = stat(src, opts.follow_links).map_err(OpError::io("read", src))?;
         if meta.is_dir() && is_inside(dest_dir, src) {
             return Err(OpError::IntoItself {
                 src: src.clone(),
@@ -102,7 +197,12 @@ pub fn scan(sources: &[PathBuf], dest_dir: &Path, ctl: &Control) -> Result<Plan,
             return Err(OpError::SameFile(src.clone()));
         }
         let start = plan.items.len();
-        add(&mut plan, src.clone(), dst, &meta, ctl)?;
+        let mut walk = Walk {
+            ctl,
+            follow: opts.follow_links,
+            open: Vec::new(),
+        };
+        add(&mut plan, &mut walk, src.clone(), dst, &meta)?;
         plan.items[start].top = true;
         if meta.is_dir()
             && let Some(end) = plan.items.last_mut()
@@ -116,12 +216,12 @@ pub fn scan(sources: &[PathBuf], dest_dir: &Path, ctl: &Control) -> Result<Plan,
 /// Add one entry and, for a directory, all entries in it.
 fn add(
     plan: &mut Plan,
+    walk: &mut Walk<'_>,
     src: PathBuf,
     dst: PathBuf,
     meta: &fs::Metadata,
-    ctl: &Control,
 ) -> Result<(), OpError> {
-    if ctl.is_stopped() {
+    if walk.ctl.is_stopped() {
         return Err(OpError::Stopped);
     }
     let ft = meta.file_type();
@@ -136,9 +236,18 @@ fn add(
         id,
     };
     if ft.is_dir() {
+        let key = (meta.dev(), meta.ino());
+        if walk.open.contains(&key) {
+            plan.files += 1;
+            plan.items.push(item(ItemKind::Loop, 0, src, dst));
+            return Ok(());
+        }
         plan.items
             .push(item(ItemKind::Dir, 0, src.clone(), dst.clone()));
-        scan_dir_into(plan, &src, &dst, ctl)?;
+        walk.open.push(key);
+        let r = scan_dir_walk(plan, walk, &src, &dst);
+        walk.open.pop();
+        r?;
         plan.items.push(item(ItemKind::DirEnd, 0, src, dst));
         return Ok(());
     }
@@ -149,6 +258,16 @@ fn add(
     } else {
         (ItemKind::Special, 0)
     };
+    // The copy of a file opens the path without following a link. Thus a
+    // followed link gets the resolved path.
+    let src = if walk.follow
+        && ft.is_file()
+        && fs::symlink_metadata(&src).is_ok_and(|m| m.is_symlink())
+    {
+        fs::canonicalize(&src).unwrap_or(src)
+    } else {
+        src
+    };
     plan.files += 1;
     plan.bytes += size;
     plan.items.push(item(kind, size, src, dst));
@@ -156,12 +275,30 @@ fn add(
 }
 
 /// Add the entries of the directory `src`. When the directory cannot be
-/// read, add one [`ItemKind::Unreadable`] item.
+/// read, add one [`ItemKind::Unreadable`] item. With `follow`, the scan
+/// follows links.
 pub(super) fn scan_dir_into(
     plan: &mut Plan,
     src: &Path,
     dst: &Path,
+    follow: bool,
     ctl: &Control,
+) -> Result<(), OpError> {
+    let mut walk = Walk {
+        ctl,
+        follow,
+        open: fs::metadata(src)
+            .map(|m| vec![(m.dev(), m.ino())])
+            .unwrap_or_default(),
+    };
+    scan_dir_walk(plan, &mut walk, src, dst)
+}
+
+fn scan_dir_walk(
+    plan: &mut Plan,
+    walk: &mut Walk<'_>,
+    src: &Path,
+    dst: &Path,
 ) -> Result<(), OpError> {
     let read = fs::read_dir(src).and_then(|it| {
         let mut names = Vec::new();
@@ -188,12 +325,12 @@ pub(super) fn scan_dir_into(
     names.sort();
     for name in names {
         let s = src.join(&name);
-        let meta = match fs::symlink_metadata(&s) {
+        let meta = match stat(&s, walk.follow) {
             Ok(m) => m,
             Err(e) if e.kind() == io::ErrorKind::NotFound => continue,
             Err(e) => return Err(OpError::io("read", &s)(e)),
         };
-        add(plan, s, dst.join(&name), &meta, ctl)?;
+        add(plan, walk, s, dst.join(&name), &meta)?;
     }
     Ok(())
 }
