@@ -123,6 +123,7 @@ struct Metrics {
 
 /// What the application thread needs. The window starts the thread at the first frame.
 struct Launch {
+    open: Option<crate::app::OpenPaths>,
     plan: StartPlan,
     settings: Settings,
     state_path: Option<PathBuf>,
@@ -180,7 +181,12 @@ fn start_dnd(
 }
 
 /// Show the TUI in a window. The function returns when the window closes.
-pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> anyhow::Result<()> {
+pub fn run(
+    plan: StartPlan,
+    open: Option<crate::app::OpenPaths>,
+    settings: Settings,
+    state_path: Option<PathBuf>,
+) -> anyhow::Result<()> {
     let env_font_size = std::env::var("TUIFILE_FONT_SIZE")
         .ok()
         .and_then(|v| v.parse::<f32>().ok())
@@ -216,6 +222,7 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
                 last_size: (0, 0),
                 mouse: keys::MouseState::default(),
                 launch: Some(Launch {
+                    open,
                     plan,
                     settings,
                     state_path,
@@ -239,6 +246,7 @@ pub fn run(plan: StartPlan, settings: Settings, state_path: Option<PathBuf>) -> 
 /// Run the application on a thread with its own runtime.
 fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc<AtomicBool>) {
     let Launch {
+        open,
         plan,
         settings,
         state_path,
@@ -266,6 +274,8 @@ fn app_thread(launch: Launch, shared: Arc<Shared>, ctx: egui::Context, done: Arc
             // The window has a built-in Nerd Font.
             app.icon_font = true;
             app.configure(settings, plan.theme.as_deref());
+            app.start_paths = open;
+            app.listen_instance = true;
             app.drag_out =
                 drag.map(|d| -> crate::app::DragOut { Box::new(move |paths| d.start_drag(paths)) });
             let notify_ctx = ctx.clone();

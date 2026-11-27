@@ -1,34 +1,17 @@
 //! tuifile: a terminal file manager with two panels.
 
-use std::{
-    env,
-    path::{Path, PathBuf},
-};
+use std::{env, path::Path};
 
 use anyhow::Context;
 use tuifile::{
-    app, process_start,
+    app::{self, OpenPaths},
+    cli::{self, Mode},
+    process_start,
     state::{self, StartPlan},
     terminal, window,
 };
 use tuifile_core::config::{Settings, config_dir};
-
-const HELP: &str = "tuifile: a terminal file manager with two panels
-
-Usage: tuifile [OPTIONS] [DIRECTORY]
-
-Without DIRECTORY, tuifile opens the directories of the last run.
-When the variable WAYLAND_DISPLAY is set, tuifile opens its own
-window. Otherwise it runs in the terminal. In an SSH session, it runs
-in the terminal. Use --window to open a window.
-
-Options:
-  --window       Open a window. Stop with an error when Wayland is not
-                 available.
-  --terminal     Run in the terminal. Do not open a window.
-  -h, --help     Show this text.
-  -V, --version  Show the version.
-";
+use tuifile_core::instance::{self, PanelSide};
 
 fn init_logging() -> anyhow::Result<()> {
     let dir = state::state_dir().context("HOME is not set")?;
@@ -44,37 +27,31 @@ fn init_logging() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Where the program shows the TUI.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Mode {
-    Auto,
-    Terminal,
-    Window,
-}
-
 fn main() -> anyhow::Result<()> {
     process_start();
-    let mut start: Option<PathBuf> = None;
-    let mut mode = Mode::Auto;
-    for arg in env::args().skip(1) {
-        match arg.as_str() {
-            "-h" | "--help" => {
-                print!("{HELP}");
+    let cli = cli::parse(env::args_os().skip(1)).map_err(anyhow::Error::msg)?;
+    if cli.help {
+        print!("{}", cli::HELP);
+        return Ok(());
+    }
+    if cli.version {
+        println!("tuifile {}", env!("TUIFILE_VERSION"));
+        return Ok(());
+    }
+    let cwd = env::current_dir()?;
+    let request = cli.request(&cwd);
+    let settings = Settings::load(config_dir().as_deref());
+    if cli.sends(settings.config.single_instance == Some(true)) {
+        match instance::send(&instance::socket_path(), &request) {
+            Ok(true) => {
+                println!("tuifile: Sent the paths to the tuifile that runs.");
                 return Ok(());
             }
-            "-V" | "--version" => {
-                println!("tuifile {}", env!("TUIFILE_VERSION"));
-                return Ok(());
-            }
-            "--window" => mode = Mode::Window,
-            "--terminal" => mode = Mode::Terminal,
-            other if other.starts_with('-') && other.len() > 1 => {
-                anyhow::bail!("Unknown option {other}. Use --help.")
-            }
-            _ => start = Some(PathBuf::from(arg)),
+            Ok(false) => {}
+            Err(e) => eprintln!("tuifile: Cannot send the paths ({e}). Start a new tuifile."),
         }
     }
-    let window_mode = match mode {
+    let window_mode = match cli.mode {
         Mode::Terminal => false,
         Mode::Window if !window::is_available() => {
             anyhow::bail!("Wayland is not available. Set WAYLAND_DISPLAY or use --terminal.")
@@ -82,20 +59,21 @@ fn main() -> anyhow::Result<()> {
         Mode::Window => true,
         Mode::Auto => window::auto_window(window::is_available(), window::is_ssh()),
     };
-    let cwd = env::current_dir()?;
-    let arg = match start {
-        Some(p) => Some(
-            std::fs::canonicalize(&p)
-                .with_context(|| format!("Cannot open directory {}", p.display()))?,
-        ),
-        None => None,
+    let open = if request.is_empty() {
+        None
+    } else {
+        request.place(PanelSide::Left).map_err(anyhow::Error::msg)?;
+        let open = OpenPaths::resolve(request);
+        if let Some((path, Err(e))) = open.targets.iter().find(|(_, t)| t.is_err()) {
+            anyhow::bail!("Cannot open {}: {e}", path.display());
+        }
+        Some(open)
     };
 
     init_logging()?;
     let state_path = state::state_path();
     let saved = state_path.as_deref().and_then(state::load);
-    let plan = state::plan_start(saved.as_ref(), arg.as_deref(), &cwd, Path::is_dir);
-    let settings = Settings::load(config_dir().as_deref());
+    let plan = state::plan_start(saved.as_ref(), None, &cwd, Path::is_dir);
     tracing::info!(
         "start in {} and {} ({} mode)",
         plan.left.display(),
@@ -103,14 +81,15 @@ fn main() -> anyhow::Result<()> {
         if window_mode { "window" } else { "terminal" }
     );
     if window_mode {
-        window::run(plan, settings, state_path)
+        window::run(plan, open, settings, state_path)
     } else {
-        run_terminal(&plan, settings, state_path.as_deref())
+        run_terminal(&plan, open, settings, state_path.as_deref())
     }
 }
 
 fn run_terminal(
     plan: &StartPlan,
+    open: Option<OpenPaths>,
     settings: Settings,
     state_path: Option<&Path>,
 ) -> anyhow::Result<()> {
@@ -123,6 +102,8 @@ fn run_terminal(
     let (mut app, rx) = app::App::from_plan(plan);
     app.terminal_mode = true;
     app.configure(settings, plan.theme.as_deref());
+    app.start_paths = open;
+    app.listen_instance = true;
     let result = runtime.block_on(app.run(&mut tui, app::terminal_input(), rx));
     drop(guard);
     // A blocked task must not hold the exit. Wait at most one second.

@@ -61,6 +61,9 @@ pub struct Config {
     /// The action `trash` (F8) moves the entries to the trash. `false`
     /// makes F8 delete the entries permanently. `None` uses the trash.
     pub trash: Option<bool>,
+    /// A start of tuifile sends its paths to the tuifile that runs.
+    /// `None` is `false`.
+    pub single_instance: Option<bool>,
     /// The base of the size units: 1000 or 1024. `None` uses 1024.
     pub size_base: Option<u16>,
     /// The limit of jobs that run at the same time on one disk or one
@@ -750,6 +753,9 @@ pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "
 
 # F8 moves the entries to the trash. "false" makes F8 delete them permanently.
 # trash = false
+
+# A start of tuifile sends its paths to the tuifile that runs.
+# single_instance = true
 
 # The base of the size units: 1000 or 1024. The units are K, M and G for both.
 # size_base = 1024

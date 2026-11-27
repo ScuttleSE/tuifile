@@ -4,6 +4,7 @@
 
 pub mod action;
 pub mod app;
+pub mod cli;
 pub mod clipboard;
 pub mod compare;
 pub mod config_watch;

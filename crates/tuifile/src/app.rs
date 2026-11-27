@@ -19,6 +19,7 @@ use tuifile_core::config::{Column, Config, Connection, PanelConfig, PanelStyle, 
 use tuifile_core::filegroup::FileGroups;
 use tuifile_core::git::DirStatusMap;
 use tuifile_core::icon;
+use tuifile_core::instance::{self, OpenRequest, PanelSide, Target};
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{
     CHECKSUM_EXT, ConflictChoice, Control, CopyOptions, ErrorChoice, MAX_PARTS, MaskError, Mode,
@@ -95,10 +96,41 @@ pub enum FindUpdate {
     },
 }
 
+/// The paths of a request and the result of the check of each path.
+#[derive(Debug)]
+pub struct OpenPaths {
+    /// The request.
+    pub request: OpenRequest,
+    /// The result of the check of each path of the request.
+    pub targets: Vec<(PathBuf, Result<Target, String>)>,
+}
+
+impl OpenPaths {
+    /// Check each path of a request. This function blocks.
+    pub fn resolve(request: OpenRequest) -> Self {
+        let all = request
+            .left
+            .iter()
+            .chain(request.right.iter())
+            .chain(&request.paths);
+        let targets = all
+            .map(|w| {
+                let path = w.to_path();
+                let t = instance::resolve(&path).map_err(|e| e.to_string());
+                (path, t)
+            })
+            .collect();
+        Self { request, targets }
+    }
+}
+
 /// A message from a background task to the event loop.
 #[derive(Debug)]
 #[allow(clippy::enum_variant_names)] // All messages are about directories.
 pub enum AppEvent {
+    /// A request of a different start of tuifile, or of the command
+    /// line of this start.
+    Open(OpenPaths),
     /// A batch of entries from a directory read.
     DirBatch {
         /// The number of the read. It identifies the tab. Older numbers
@@ -686,6 +718,11 @@ pub struct App {
     applied_config: Config,
     keymap: Keymap,
     first_frame_logged: bool,
+    /// The paths of the command line. [`App::start`] opens them.
+    pub start_paths: Option<OpenPaths>,
+    /// Listen on the instance socket. [`App::start`] makes it.
+    pub listen_instance: bool,
+    instance_task: Option<tokio::task::AbortHandle>,
     tx: mpsc::UnboundedSender<AppEvent>,
     /// The link to the viewer program.
     pub view_link: ViewLink,
@@ -822,6 +859,9 @@ impl App {
             applied_config: Config::default(),
             keymap: Keymap::double_commander(),
             first_frame_logged: false,
+            start_paths: None,
+            listen_instance: false,
+            instance_task: None,
             tx,
             view_link: ViewLink::default(),
             follow: false,
@@ -1118,6 +1158,108 @@ impl App {
             let generation = self.panels[id].tab_mut().begin_load(false);
             self.spawn_read(id, generation);
         }
+        if let Some(open) = self.start_paths.take() {
+            self.open_paths(open);
+        }
+        if self.listen_instance {
+            self.start_instance_socket();
+        }
+    }
+
+    fn start_instance_socket(&mut self) {
+        let path = instance::socket_path();
+        let server = match instance::Server::bind(&path) {
+            Ok(Some(s)) => s,
+            Ok(None) => {
+                tracing::info!("a different tuifile has the instance socket");
+                return;
+            }
+            Err(e) => {
+                tracing::warn!("cannot make the instance socket {}: {e}", path.display());
+                return;
+            }
+        };
+        let tx = self.tx.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                let req = match server.next().await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        tracing::warn!("bad request on the instance socket: {e}");
+                        continue;
+                    }
+                };
+                let resolved = tokio::task::spawn_blocking(move || OpenPaths::resolve(req)).await;
+                match resolved {
+                    Ok(open) => {
+                        if tx.send(AppEvent::Open(open)).is_err() {
+                            break;
+                        }
+                    }
+                    Err(e) => tracing::error!("the path check failed: {e}"),
+                }
+            }
+        });
+        self.instance_task = Some(task.abort_handle());
+    }
+
+    /// Open the paths of a request in the panels.
+    fn open_paths(&mut self, open: OpenPaths) {
+        let current = if self.active == 0 {
+            PanelSide::Left
+        } else {
+            PanelSide::Right
+        };
+        let (active, placements) = match open.request.place(current) {
+            Ok(p) => p,
+            Err(e) => {
+                self.status_message = Some((e, Severity::Error));
+                return;
+            }
+        };
+        let mut errors = Vec::new();
+        for pl in placements {
+            let target = open
+                .targets
+                .iter()
+                .find(|(p, _)| *p == pl.path)
+                .map(|(_, t)| t);
+            let target = match target {
+                Some(Ok(t)) => t.clone(),
+                Some(Err(e)) => {
+                    errors.push(format!("{}: {e}", pl.path.display()));
+                    continue;
+                }
+                None => continue,
+            };
+            let id = match pl.side {
+                PanelSide::Left => 0,
+                PanelSide::Right => 1,
+            };
+            let location = Location::local(target.dir);
+            if pl.new_tab {
+                let mut new = Tab::new(location.clone());
+                new.set_order(self.panels[id].tab().order());
+                self.panels[id].open_tab(new);
+                let generation = self.panels[id].tab_mut().reload(target.select);
+                self.spawn_read(id, generation);
+            } else {
+                self.navigate_panel(id, Some((location, target.select)));
+            }
+        }
+        self.active = match active {
+            PanelSide::Left => 0,
+            PanelSide::Right => 1,
+        };
+        if let Some(first) = errors.first() {
+            let text = if errors.len() == 1 {
+                format!("Cannot open {first}")
+            } else {
+                format!("Cannot open {} paths. The first is {first}", errors.len())
+            };
+            self.status_message = Some((text, Severity::Error));
+        }
+        self.dirty = true;
     }
 
     /// Set the size of the lists from the height of the terminal.
@@ -3014,6 +3156,7 @@ impl App {
     pub fn handle_app_event(&mut self, event: AppEvent) {
         let show_hidden = self.show_hidden;
         match event {
+            AppEvent::Open(open) => self.open_paths(open),
             AppEvent::DirBatch { generation, batch } => {
                 if let Some(t) = self.tab_by_generation(generation) {
                     t.apply_batch(generation, batch, show_hidden);
@@ -5219,6 +5362,9 @@ impl App {
             }
         }
         self.view_link.quit();
+        if let Some(task) = self.instance_task.take() {
+            task.abort();
+        }
         self.close_connections().await;
         // Give the task time to send the message before the runtime stops.
         tokio::task::yield_now().await;
@@ -5310,6 +5456,57 @@ mod tests {
         app.handle_action(Action::Quit);
         assert!(app.quit);
         assert!(app.dirty);
+    }
+
+    fn open_request(paths: &[&std::path::Path], new_tab: bool) -> OpenPaths {
+        OpenPaths::resolve(OpenRequest {
+            paths: paths
+                .iter()
+                .map(|p| tuifile_core::ipc::WirePath::new(p))
+                .collect(),
+            new_tab,
+            ..Default::default()
+        })
+    }
+
+    #[tokio::test]
+    async fn start_paths_open_dirs_and_files() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        std::fs::create_dir_all(d.join("a")).expect("mkdir");
+        std::fs::create_dir_all(d.join("b")).expect("mkdir");
+        std::fs::write(d.join("b/f.txt"), b"x").expect("write");
+        let (mut app, mut rx) = App::new(d.clone());
+        app.start_paths = Some(open_request(&[&d.join("a"), &d.join("b/f.txt")], false));
+        app.start();
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tab().location().path, d.join("a"));
+        assert_eq!(app.panels[1].tab().location().path, d.join("b"));
+        let cursor = app.panels[1]
+            .tab()
+            .cursor_entry()
+            .map(|e| e.name().to_os_string());
+        assert_eq!(cursor.as_deref(), Some(std::ffi::OsStr::new("f.txt")));
+    }
+
+    #[tokio::test]
+    async fn request_opens_new_tabs_and_reports_missing_paths() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        std::fs::create_dir_all(d.join("a")).expect("mkdir");
+        let (mut app, mut rx) = App::new(d.clone());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_app_event(AppEvent::Open(open_request(
+            &[&d.join("a"), &d.join("missing")],
+            true,
+        )));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tabs().len(), 2);
+        assert_eq!(app.panels[0].tab().location().path, d.join("a"));
+        assert_eq!(app.panels[1].tabs().len(), 1);
+        let (text, _) = app.status_message.clone().expect("message");
+        assert!(text.contains("missing"), "{text}");
     }
 
     #[tokio::test]
