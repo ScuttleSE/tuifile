@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 20. Next step: write the steps of milestone 20. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 20. Next step: 20.2. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0077-lsd-style-viewer-3.md` |
 
 ## Milestones
@@ -29,9 +29,24 @@
 | 17 | Complete |
 | 18 | Complete |
 | 19 | Complete |
-| 20 | Planned |
+| 20 | In progress |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20.
+
+## Steps of milestone 20
+
+The command line options, the single-instance mode and the inline
+rename (Gitea issue 3). Read the sections "Command line and
+single-instance mode" and "Inline rename" in `docs/PLAN.md` before
+each step.
+
+| Step | Content | State |
+|---|---|---|
+| 20.1 | `docs`: the design of the command line options, the single-instance mode and the inline rename. | Complete |
+| 20.2 | `tuifile-core`: the module `instance`. The request, the instance socket, the send and the path check. Tests. | Planned |
+| 20.3 | `tuifile`: the parser of the command line, the key `single_instance` and the instance socket task. The request opens the paths. Tests. | Planned |
+| 20.4 | `tuifile`: the inline rename (F2, Shift+F6) and the action `rename_dialog`. Tests. | Planned |
+| UAT 25 | The user tests milestone 20. `docs/uat/25-single-instance-inline-rename.md`. | Planned |
 
 ## Steps of milestone 19
 

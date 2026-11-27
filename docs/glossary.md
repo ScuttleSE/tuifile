@@ -110,6 +110,9 @@ use". The tool `doclint` finds these words.
 | **panel style** | The set of columns and colors of the panels: classic or lsd. | "view mode" |
 | **lsd style** | The panel style with the columns of `lsd -l`: permissions, user, group, size, date, Git status and name. | |
 | **Git status** | The state of an entry in a Git repository, for example new, changed or ignored. | |
+| **single-instance mode** | The mode in which a start of tuifile sends its paths to the tuifile that runs. The config key `single_instance` sets it. | |
+| **instance socket** | The Unix socket of the tuifile that runs. Other starts send their paths to it. | |
+| **inline rename** | A rename in the panel. The name cell of the cursor row becomes a text input. | |
 | **encoding menu** | The menu of the viewer that selects the text encoding of a file. | |
 
 ## Words with a special use

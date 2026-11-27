@@ -373,7 +373,7 @@ The default keymap is the keymap of Double Commander.
 | Shift+F3 | Open the file in the viewer in focused mode. |
 | F4 | Edit the file with `$EDITOR`. |
 | F5 / F6 | Copy or move to the inactive panel. |
-| Shift+F6 / F2 | Rename the cursor entry. |
+| Shift+F6 / F2 | Rename the cursor entry in the panel (inline rename). |
 | F7 | Make a directory. |
 | F8 / Shift+F8 | Move to the trash. Delete permanently. |
 | Delete / Shift+Delete | Move to the trash. Delete permanently. |
@@ -2035,6 +2035,81 @@ The key stays the same between runs, so the `known_hosts` entry stays
 valid. The tests of the
 remote VFS use the same servers in the process of the test.
 
+## Command line and single-instance mode
+
+### Command line options
+
+    tuifile [OPTIONS] [PATH...]
+
+| Option | Function |
+|---|---|
+| `-L PATH`, `--left PATH` | Show PATH in the left panel. |
+| `-R PATH`, `--right PATH` | Show PATH in the right panel. |
+| `-P SIDE`, `--active-panel SIDE` | Make the panel SIDE the active panel. SIDE is `left` or `right`. |
+| `-T`, `--new-tab` | Open each path in a new tab. |
+| `-c`, `--client` | Send the paths to the tuifile that runs. |
+| `--new-instance` | Start a new tuifile. Do not send the paths. |
+
+The first PATH goes to the active panel. The second PATH goes to the
+inactive panel. With `-T`, each PATH opens in a new tab of the active
+panel. More than two paths without `-T` is an error.
+
+A PATH can be a directory or a file. For a file, the panel shows the
+directory of the file and puts the cursor on the file. tuifile makes
+each PATH absolute with the current directory of the start.
+
+Without a PATH, `-L` and `-R`, tuifile shows the directories of the
+last run.
+
+### Single-instance mode
+
+The config key `single_instance` sets the single-instance mode. The
+default is `false`.
+
+Each tuifile makes the instance socket when no other tuifile has it.
+The path is `$XDG_RUNTIME_DIR/tuifile-instance.sock`. The rules of
+the IPC socket apply to its directory.
+
+A start sends its paths to the instance socket when one of these
+conditions is true:
+
+- The option `-c` is set.
+- The config has `single_instance = true` and `--new-instance` is not
+  set.
+
+When the send is successful, the start stops with exit code 0. When
+no tuifile answers, the start continues as a new tuifile.
+
+The message is one line of JSON: the paths, the active panel and the
+value of `-T`. The answer is one line `ok`. The limit of a message is
+64 KiB. The tuifile that runs uses the same rules as a start. It
+checks each path in a background task. It ignores a path that does
+not exist and shows a message in the status bar.
+
+A socket file that no process accepts is old. A new tuifile removes
+it and makes the socket again.
+
+Limits:
+
+- A Wayland program cannot make its own window active. The window of
+  the tuifile that runs does not come to the front.
+- When two programs start at the same time, they can both start as a
+  new tuifile.
+
+## Inline rename
+
+Shift+F6 and F2 rename the cursor entry in the panel. The name cell
+of the cursor row becomes a text input. The text is the full name. The
+cursor of the text is before the extension.
+
+The keys of a text input apply. Enter renames the entry. Esc stops the
+rename. A click outside the name cell stops the rename. The rules of
+the rename dialog apply: the same checks, the same errors and the same
+job. On a remote VFS, the inline rename uses the remote rename.
+
+The action `rename_dialog` opens the rename dialog. It has no key.
+The menu "File" uses the inline rename.
+
 ## Milestones
 
 | No. | Milestone |
@@ -2059,7 +2134,7 @@ remote VFS use the same servers in the process of the test.
 | 17 | Add the synchronization of directories. |
 | 18 | Add the stash and the search, part 2. |
 | 19 | Add the display in the style of lsd, the file colors by pattern and the viewer, part 3. |
-| 20 | Add the single-instance mode and the command line options for the start paths. |
+| 20 | Add the single-instance mode, the command line options for the start paths and the inline rename (issue 3). |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20. Write the
 steps of a milestone in `docs/STATUS.md` when the milestone starts.
