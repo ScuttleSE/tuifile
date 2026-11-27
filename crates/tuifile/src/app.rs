@@ -40,9 +40,9 @@ use crate::{
     clipboard,
     compare::{self, CompareRun},
     dialog::{
-        COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_BUTTONS, DELETE_QUEUE_BUTTONS, Dialog,
-        DialogAction, ERROR_BUTTONS, EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome,
-        PROGRESS_BUTTONS, Purpose, TextInput, Tone, transfer_field,
+        COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_ANYWAY_BUTTONS, DELETE_BUTTONS,
+        DELETE_QUEUE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, EditAction, FIND_BUTTONS, Field,
+        OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TextInput, Tone, transfer_field,
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
@@ -2856,7 +2856,7 @@ impl App {
         let before = self.dialogs.len();
         let jobs = &self.jobs;
         self.dialogs.retain(|d| match d.purpose {
-            Purpose::JobError(i) | Purpose::JobConflict(i) => {
+            Purpose::JobError(i) | Purpose::JobConflict(i) | Purpose::JobDeleteAnyway(i) => {
                 jobs.get(i).is_some_and(|j| j.question.is_some())
             }
             _ => true,
@@ -2869,10 +2869,12 @@ impl App {
         };
         let title = self.jobs.get(id).map_or("Job", |j| j.job.spec.title());
         // One question shows at a time. The next shows after the answer.
-        let shown = self
-            .dialogs
-            .iter()
-            .any(|d| matches!(d.purpose, Purpose::JobError(_) | Purpose::JobConflict(_)));
+        let shown = self.dialogs.iter().any(|d| {
+            matches!(
+                d.purpose,
+                Purpose::JobError(_) | Purpose::JobConflict(_) | Purpose::JobDeleteAnyway(_)
+            )
+        });
         if shown {
             return;
         }
@@ -2883,6 +2885,13 @@ impl App {
                 &ERROR_BUTTONS,
                 Tone::Danger,
                 Purpose::JobError(id),
+            ),
+            Question::DeleteAnyway(message) => Dialog::confirm(
+                format!("{title}: delete anyway?"),
+                vec![message.clone()],
+                &DELETE_ANYWAY_BUTTONS,
+                Tone::Danger,
+                Purpose::JobDeleteAnyway(id),
             ),
             Question::Conflict {
                 src,
@@ -3015,6 +3024,10 @@ impl App {
                     _ => ConflictChoice::Stop,
                 };
                 self.jobs.answer(id, Answer::Conflict(choice));
+            }
+            Purpose::JobDeleteAnyway(id) => {
+                self.jobs
+                    .answer(id, Answer::DeleteAnyway(button == Some(0)));
             }
             Purpose::Quit => {
                 if button == Some(0) {

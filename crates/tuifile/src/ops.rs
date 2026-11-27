@@ -23,8 +23,8 @@ use tuifile_core::Location;
 use tuifile_core::entry::{Entry, EntryKind};
 use tuifile_core::ops::{
     ConflictChoice, Control, CopyOptions, ErrorChoice, Handler, Mode, OpError, Options, PackFormat,
-    Progress, Report, move_to_trash, run_combine, run_compare, run_delete, run_download,
-    run_multi_rename, run_pack, run_secure_delete, run_split, run_transfer, run_upload,
+    Progress, Report, SyncJob, move_to_trash, run_combine, run_compare, run_delete, run_download,
+    run_multi_rename, run_pack, run_secure_delete, run_split, run_sync, run_transfer, run_upload,
     run_vfs_delete,
 };
 use tuifile_core::vfs::VfsError;
@@ -166,6 +166,12 @@ pub enum JobSpec {
         /// The name and the size of each file.
         names: Vec<(OsString, u64)>,
     },
+    /// Copy and delete entries to make two directory trees equal. The
+    /// copies come before the deletes.
+    Sync {
+        /// The roots, the rows of the sync plan and the options.
+        job: Box<SyncJob>,
+    },
 }
 
 impl JobSpec {
@@ -203,6 +209,7 @@ impl JobSpec {
             JobSpec::Rename { .. } => "Rename",
             JobSpec::MultiRename { .. } => "Multi-rename",
             JobSpec::Compare { .. } => "Compare",
+            JobSpec::Sync { .. } => "Sync",
         }
     }
 }
@@ -223,6 +230,10 @@ pub struct Job {
 pub enum Question {
     /// An error. The answer is an [`ErrorChoice`].
     Error(String),
+    /// A copy failed or the user skipped it. The answer is an
+    /// [`Answer::DeleteAnyway`]: true for "Delete anyway", false for
+    /// "Stop". Only the sync job asks.
+    DeleteAnyway(String),
     /// The target exists. The answer is a [`ConflictChoice`].
     Conflict {
         /// The source.
@@ -278,6 +289,8 @@ pub enum Answer {
     Error(ErrorChoice),
     /// The answer to [`Question::Conflict`].
     Conflict(ConflictChoice),
+    /// The answer to [`Question::DeleteAnyway`].
+    DeleteAnyway(bool),
 }
 
 /// A message from a job to the event loop.
@@ -388,6 +401,17 @@ impl Handler for ChannelHandler {
             Some(Answer::Conflict(c)) => c,
             _ => ConflictChoice::Stop,
         }
+    }
+
+    fn confirm_delete(&mut self, problems: usize) -> bool {
+        let text = format!(
+            "{problems} copies failed or the user skipped them. A delete can remove the only \
+             good copy of an entry."
+        );
+        matches!(
+            self.ask(Question::DeleteAnyway(text)),
+            Some(Answer::DeleteAnyway(true))
+        )
     }
 }
 
@@ -576,6 +600,10 @@ fn run_job(spec: &JobSpec, ctl: &Control, h: &mut ChannelHandler) -> Report {
             // The job runs in a blocking task of the runtime.
             let rt = tokio::runtime::Handle::current();
             run_compare(&rt, left, right, names, ctl, h)
+        }
+        JobSpec::Sync { job } => {
+            let rt = tokio::runtime::Handle::current();
+            run_sync(&rt, job, ctl, h)
         }
         JobSpec::MultiRename { dir, pairs } => match run_multi_rename(dir, pairs, h, ctl) {
             Ok(report) => report,
@@ -838,6 +866,18 @@ fn device_key(spec: &JobSpec) -> String {
         JobSpec::Rename { from, .. } => local_device(from),
         JobSpec::MultiRename { dir, .. } => local_device(dir),
         JobSpec::Compare { left, .. } => location_device(left),
+        JobSpec::Sync { job } => {
+            use tuifile_core::sync::SyncAction;
+            // The target is the right side, also for the direction Both.
+            let left_only =
+                job.rows
+                    .iter()
+                    .any(|r| matches!(r.action, SyncAction::CopyLeft | SyncAction::DeleteLeft))
+                    && !job.rows.iter().any(|r| {
+                        matches!(r.action, SyncAction::CopyRight | SyncAction::DeleteRight)
+                    });
+            location_device(if left_only { &job.left } else { &job.right })
+        }
     }
 }
 
@@ -1327,6 +1367,58 @@ mod tests {
         assert!(report.stopped);
         assert_eq!(fs::read(&src).unwrap(), b"new");
         assert_eq!(fs::read(dst.join("s")).unwrap(), b"old");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_job_asks_before_the_deletes_after_a_failed_copy() {
+        use tuifile_core::compare::Method;
+        use tuifile_core::sync::{Direction, SyncOptions, WalkOptions, plan, walk};
+        for agree in [false, true] {
+            let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            fs::write(l.path().join("a"), b"new").unwrap();
+            fs::write(l.path().join("b"), b"bb").unwrap();
+            fs::write(r.path().join("extra"), b"x").unwrap();
+            let (left, right) = (Location::local(l.path()), Location::local(r.path()));
+            let wo = WalkOptions::default();
+            let ctl = Control::new();
+            let tl = walk(left.vfs.clone(), l.path(), &wo, &ctl).await.unwrap();
+            let tr = walk(right.vfs.clone(), r.path(), &wo, &ctl).await.unwrap();
+            let o = SyncOptions {
+                method: Method::Size,
+                direction: Direction::LeftToRight,
+                delete: true,
+            };
+            let rows = plan(&tl, &tr, &o).rows;
+            // The copy of `a` fails because its source is gone.
+            fs::remove_file(l.path().join("a")).unwrap();
+            let spec = JobSpec::Sync {
+                job: Box::new(SyncJob {
+                    left,
+                    right,
+                    rows,
+                    verify: false,
+                    walk: wo,
+                }),
+            };
+            assert_eq!(spec.title(), "Sync");
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            let mut q = JobQueue::default();
+            q.push(job(spec), Placement::Now, &tx);
+            let mut asked = Vec::new();
+            let (_, report) = run_until_done(&mut q, &tx, &mut rx, |q, id, question| {
+                asked.push(question.clone());
+                match question {
+                    Question::Error(_) => q.answer(id, Answer::Error(ErrorChoice::Skip)),
+                    Question::DeleteAnyway(_) => q.answer(id, Answer::DeleteAnyway(agree)),
+                    Question::Conflict { .. } => unreachable!(),
+                }
+            })
+            .await;
+            assert!(matches!(asked.last(), Some(Question::DeleteAnyway(_))));
+            assert_eq!(report.stopped, !agree);
+            assert_eq!(r.path().join("extra").exists(), !agree);
+            assert_eq!(fs::read(r.path().join("b")).unwrap(), b"bb");
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

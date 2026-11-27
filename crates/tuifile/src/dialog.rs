@@ -83,6 +83,9 @@ pub const CONFLICT_BUTTONS: [Button; 5] = [
     Button::new("Skip all", 'a'),
     Button::new("Stop", 't'),
 ];
+/// The buttons of the question of the sync job after a failed copy.
+pub const DELETE_ANYWAY_BUTTONS: [Button; 2] =
+    [Button::new("Delete anyway", 'd'), Button::new("Stop", 't')];
 /// The buttons of the find dialog.
 pub const FIND_BUTTONS: [Button; 2] = [Button::new("Find", 'f'), Button::new("Cancel", 'c')];
 /// The buttons of the compare dialog.
@@ -235,6 +238,8 @@ pub enum Purpose {
     JobError(JobId),
     /// The conflict question of a job.
     JobConflict(JobId),
+    /// The question of the sync job: delete after a failed copy.
+    JobDeleteAnyway(JobId),
     /// Quit while jobs run.
     Quit,
     /// The progress dialog of the running job.
