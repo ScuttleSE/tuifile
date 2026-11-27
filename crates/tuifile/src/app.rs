@@ -2793,9 +2793,10 @@ impl App {
         self.dirty = true;
     }
 
-    /// Add a job to the job queue. The job starts immediately.
+    /// Add a job at the end of queue 1. The job starts after the jobs
+    /// before it.
     pub fn push_job(&mut self, job: Job) {
-        self.push_job_at(job, Placement::Now);
+        self.push_job_at(job, Placement::Queue(1));
     }
 
     /// Add a job to the job queue with a placement.
@@ -3624,7 +3625,7 @@ impl App {
             self.handle_viewer_action(ViewerAction::SearchNext);
             return;
         }
-        let queued = matches!(
+        let now = matches!(
             (&purpose, button),
             (Purpose::Transfer { .. }, Some(2))
                 | (Purpose::Delete { .. }, Some(2))
@@ -3760,10 +3761,10 @@ impl App {
             }
             _ => return,
         };
-        let placement = if queued {
-            Placement::Queue(1)
-        } else {
+        let placement = if now {
             Placement::Now
+        } else {
+            Placement::Queue(1)
         };
         let job = Job {
             spec,
@@ -4933,7 +4934,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn add_to_queue_puts_the_delete_in_queue_1() {
+    async fn start_now_runs_the_delete_outside_the_queue() {
         use crate::ops::Placement;
         use crossterm::event::KeyCode;
         let dir = tempfile::tempdir().expect("tempdir");
@@ -4945,15 +4946,15 @@ mod tests {
         settle(&mut app, &mut rx).await;
         put_cursor_on(&mut app, "a");
         app.handle_action(Action::Delete);
-        app.handle_input(key(KeyCode::Char('q')));
+        app.handle_input(key(KeyCode::Char('d')));
         assert!(app.dialogs.is_empty());
         let j = &app.jobs.jobs()[0];
         assert_eq!(j.placement, Placement::Queue(1));
         assert!(matches!(j.job.spec, JobSpec::Delete { .. }));
-        // "Delete" starts the job immediately.
+        // "Start now" runs the job outside the queue.
         put_cursor_on(&mut app, "b");
         app.handle_action(Action::Delete);
-        app.handle_input(key(KeyCode::Char('d')));
+        app.handle_input(key(KeyCode::Char('n')));
         assert_eq!(app.jobs.jobs()[1].placement, Placement::Now);
         run_jobs(&mut app, &mut rx).await;
         assert!(!d.join("a").exists());
@@ -5250,7 +5251,7 @@ mod tests {
             std::fs::create_dir(&t).expect("dir");
             std::fs::write(dir.path().join(n), b"new").expect("write");
             std::fs::write(t.join(n), b"old").expect("write");
-            app.push_job(Job {
+            let job = Job {
                 spec: JobSpec::Transfer {
                     mode: Mode::Copy,
                     sources: vec![dir.path().join(n)],
@@ -5260,7 +5261,8 @@ mod tests {
                 },
                 source_panel: None,
                 select: None,
-            });
+            };
+            app.push_job_at(job, crate::ops::Placement::Now);
         }
         // The two jobs run at the same time. Each job asks.
         while app

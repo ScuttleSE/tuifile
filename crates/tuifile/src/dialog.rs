@@ -33,7 +33,7 @@ pub const OK_BUTTON: [Button; 1] = [Button::new("OK", 'o')];
 pub const TRANSFER_BUTTONS: [Button; 4] = [
     Button::new("OK", 'o'),
     Button::new("OK and check", 'k'),
-    Button::new("Add to queue", 'q'),
+    Button::new("Start now", 'n'),
     Button::new("Cancel", 'c'),
 ];
 /// The indices of the fields of the copy and the move dialog.
@@ -54,16 +54,18 @@ pub mod transfer_field {
 /// The buttons of the permanent delete. "Cancel" is first and is the default.
 pub const DELETE_BUTTONS: [Button; 2] = [Button::new("Cancel", 'c'), Button::new("Delete", 'd')];
 /// The buttons of the permanent delete of local entries. "Cancel" is
-/// first and is the default. "Add to queue" puts the job in queue 1.
+/// first and is the default. "Delete" puts the job in queue 1. "Start
+/// now" runs the job immediately, outside the queue.
 pub const DELETE_QUEUE_BUTTONS: [Button; 3] = [
     Button::new("Cancel", 'c'),
     Button::new("Delete", 'd'),
-    Button::new("Add to queue", 'q'),
+    Button::new("Start now", 'n'),
 ];
-/// The buttons of the trash dialog. "Add to queue" puts the job in queue 1.
+/// The buttons of the trash dialog. "OK" puts the job in queue 1. "Start
+/// now" runs the job immediately, outside the queue.
 pub const TRASH_BUTTONS: [Button; 3] = [
     Button::new("OK", 'o'),
-    Button::new("Add to queue", 'q'),
+    Button::new("Start now", 'n'),
     Button::new("Cancel", 'c'),
 ];
 /// The buttons of the error question.

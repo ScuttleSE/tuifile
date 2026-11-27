@@ -143,9 +143,10 @@ placement:
   job at a time, in the order of the list. Different queues run at the
   same time.
 
-The buttons "OK", "OK and check" and "Delete" give the placement "now".
-The button "Add to queue" in the dialogs of copy, move, delete and trash
-gives queue 1. Other jobs, for example pack and rename, use "now".
+Each new job goes to the end of queue 1. Thus the jobs run one after
+the other. The button "Start now" in the dialogs of copy, move, delete
+and trash gives the placement "now". The job list can move a job that
+waits to a different queue.
 
 Each job takes a place on its device before its work starts. The device
 is the disk of the target, or the server of a remote location. The
