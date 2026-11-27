@@ -263,11 +263,17 @@ impl Tab {
         (*dir == self.location.path).then(|| map.get(name))
     }
 
+    /// True when the tab shows a directory of the local file system.
+    /// A search tab, a stash, an archive and a remote tab give false.
+    pub fn git_eligible(&self) -> bool {
+        self.location.is_local() && self.location.vfs.search().is_none()
+    }
+
     /// Store the Git status of the directory `dir`. `None` means that
     /// `dir` is not in a repository. Return false and drop the result
-    /// when the tab is not local or shows another directory now.
+    /// when the tab is not eligible or shows another directory now.
     pub fn set_git(&mut self, dir: &Path, status: Option<DirStatusMap>) -> bool {
-        if !self.location.is_local() || self.location.path != dir {
+        if !self.git_eligible() || self.location.path != dir {
             return false;
         }
         self.git = status.map(|m| (dir.to_path_buf(), m));

@@ -17,6 +17,7 @@ use tuifile_core::clipfiles::ClipFiles;
 use tuifile_core::compare::Method;
 use tuifile_core::config::{Column, Config, Connection, PanelConfig, PanelStyle, Settings};
 use tuifile_core::filegroup::FileGroups;
+use tuifile_core::git::DirStatusMap;
 use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{
@@ -162,6 +163,15 @@ pub enum AppEvent {
         /// The config, `None` for a missing file, or the text of the
         /// error.
         result: Result<Option<Config>, String>,
+    },
+    /// The job for the Git status of a directory is complete.
+    GitStatus {
+        /// The number of the read that the job follows.
+        generation: u64,
+        /// The directory that the job read.
+        dir: PathBuf,
+        /// The status. `None` when the directory is not in a repository.
+        status: Option<DirStatusMap>,
     },
     /// The calculation of the size of a directory is complete.
     DirSize {
@@ -858,6 +868,58 @@ impl App {
         }
     }
 
+    /// True when the panels show the column `git`.
+    fn git_wanted(&self) -> bool {
+        self.panel_config.style == PanelStyle::Lsd
+            && self.panel_config.columns.contains(&Column::Git)
+    }
+
+    /// Read the Git status of the directory of the tab with the read
+    /// number `generation` in a background task. Do nothing when the
+    /// panels do not show the column `git` or when the tab is not local.
+    fn start_git_status(&mut self, generation: u64) {
+        if !self.git_wanted() || tokio::runtime::Handle::try_current().is_err() {
+            return;
+        }
+        let Some(tab) = self.tab_by_generation(generation) else {
+            return;
+        };
+        if !tab.git_eligible() {
+            return;
+        }
+        let dir = tab.location().path.clone();
+        let tx = self.tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let status = tuifile_core::git::dir_status(&dir);
+            let _ = tx.send(AppEvent::GitStatus {
+                generation,
+                dir,
+                status,
+            });
+        });
+    }
+
+    /// Start the Git status job for each tab, or drop the status when
+    /// the panels do not show the column `git`.
+    fn restart_git_status(&mut self) {
+        let generations: Vec<u64> = self
+            .panels
+            .iter()
+            .flat_map(|p| p.tabs().iter().map(Tab::generation))
+            .collect();
+        if !self.git_wanted() {
+            for p in &mut self.panels {
+                for t in p.tabs_mut() {
+                    t.clear_git();
+                }
+            }
+            return;
+        }
+        for g in generations {
+            self.start_git_status(g);
+        }
+    }
+
     /// Read the user and group names in a background task. The lsd
     /// style needs them for the columns `user` and `group`.
     fn refresh_owners(&self) {
@@ -1000,6 +1062,7 @@ impl App {
         self.panel_config = config.panel.clone();
         self.file_groups = file_groups;
         self.refresh_owners();
+        self.restart_git_status();
         self.f8_deletes = config.trash == Some(false);
         tuifile_core::size::set_base(config.size_base);
         self.jobs.set_device_limit(config.jobs_per_device());
@@ -2957,8 +3020,19 @@ impl App {
                 }
             }
             AppEvent::DirDone { generation } => {
+                if let Some(t) = self.tab_by_generation(generation)
+                    && t.finish_load(generation)
+                {
+                    self.start_git_status(generation);
+                }
+            }
+            AppEvent::GitStatus {
+                generation,
+                dir,
+                status,
+            } => {
                 if let Some(t) = self.tab_by_generation(generation) {
-                    t.finish_load(generation);
+                    t.set_git(&dir, status);
                 }
             }
             AppEvent::DirError {
@@ -6817,6 +6891,115 @@ mod tests {
         );
         let class = tuifile_core::filegroup::name_class(&md, &app.file_groups, true);
         assert!(matches!(class, tuifile_core::filegroup::NameClass::User(_)));
+    }
+
+    fn git_event(app: &App, dir: &std::path::Path) -> AppEvent {
+        AppEvent::GitStatus {
+            generation: app.panels[0].tab().generation(),
+            dir: dir.to_path_buf(),
+            status: Some(DirStatusMap::default()),
+        }
+    }
+
+    #[test]
+    fn git_result_for_the_tab_directory_is_accepted() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        let name = std::ffi::OsStr::new("x");
+        assert!(app.panels[0].tab().git_status(name).is_none());
+        let ev = git_event(&app, std::path::Path::new("/tmp"));
+        app.handle_app_event(ev);
+        assert!(app.panels[0].tab().git_status(name).is_some());
+    }
+
+    #[test]
+    fn git_result_for_another_directory_is_dropped() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        let ev = git_event(&app, std::path::Path::new("/usr"));
+        app.handle_app_event(ev);
+        assert!(
+            app.panels[0]
+                .tab()
+                .git_status(std::ffi::OsStr::new("x"))
+                .is_none()
+        );
+        let ev = AppEvent::GitStatus {
+            generation: app.panels[0].tab().generation() + 100,
+            dir: "/tmp".into(),
+            status: Some(DirStatusMap::default()),
+        };
+        app.handle_app_event(ev);
+        assert!(
+            app.panels[0]
+                .tab()
+                .git_status(std::ffi::OsStr::new("x"))
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn the_git_job_runs_only_for_the_lsd_style_with_the_git_column() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        assert!(!app.git_wanted());
+        reloaded(
+            &mut app,
+            "[panel]\nstyle = \"lsd\"\ncolumns = [\"size\", \"name\"]\n",
+        );
+        assert!(!app.git_wanted());
+        reloaded(&mut app, "[panel]\nstyle = \"lsd\"\n");
+        assert!(app.git_wanted());
+        reloaded(&mut app, "[panel]\ncolumns = [\"git\", \"name\"]\n");
+        assert!(!app.git_wanted());
+    }
+
+    #[test]
+    fn dropping_the_git_column_clears_the_status() {
+        let (mut app, _rx) = App::new("/tmp".into());
+        let ev = git_event(&app, std::path::Path::new("/tmp"));
+        app.handle_app_event(ev);
+        reloaded(&mut app, "editor = \"hx\"\n");
+        assert!(
+            app.panels[0]
+                .tab()
+                .git_status(std::ffi::OsStr::new("x"))
+                .is_none()
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_git_job_shows_the_status_of_a_repository() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        let init = std::process::Command::new("git")
+            .arg("init")
+            .arg("-q")
+            .arg(d)
+            .status();
+        if !init.is_ok_and(|s| s.success()) {
+            return;
+        }
+        std::fs::write(d.join("a.txt"), "a").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        reloaded(&mut app, "[panel]\nstyle = \"lsd\"\n");
+        app.start();
+        settle(&mut app, &mut rx).await;
+        for _ in 0..100 {
+            if app.panels[0]
+                .tab()
+                .git_status(std::ffi::OsStr::new("a.txt"))
+                .is_some()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            while let Ok(ev) = rx.try_recv() {
+                app.handle_app_event(ev);
+            }
+        }
+        let st = app.panels[0]
+            .tab()
+            .git_status(std::ffi::OsStr::new("a.txt"))
+            .expect("status");
+        assert_eq!(st.worktree, tuifile_core::git::GitState::New);
     }
 
     #[test]
