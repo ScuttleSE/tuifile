@@ -66,6 +66,8 @@ use". The tool `doclint` finds these words.
 | **form dialog** | A dialog with more than one input line. Tab moves the focus through the fields and the buttons. | |
 | **find dialog** | The dialog that Alt+F7 opens. It starts a search for files. | |
 | **result tab** | A tab that shows the results of a search. The name of each entry is its path relative to the start directory. | "result window", "listbox" |
+| **search template** | A saved set of the values of the find dialog. It has a name. The state file keeps it. | "search preset" |
+| **stash tab** | A tab that shows the stash. It is a result tab. | |
 | **quick filter** | A filter of the entries of the active panel. Ctrl+S opens it. | |
 | **name pattern** | The pattern of the new names in the multi-rename dialog, for example `[N].[E]`. | |
 | **multi-rename dialog** | The dialog that Ctrl+M opens. It gives new names to many entries. | |

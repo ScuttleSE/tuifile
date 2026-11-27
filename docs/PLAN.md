@@ -1131,12 +1131,32 @@ active panel. The dialog has these fields:
 
 | Field | Function | Default |
 |---|---|---|
+| Template | The name of a search template. The buttons "Load" and "Save" use it. | Empty |
 | Name | The patterns of the file names. The syntax is the syntax of `+` and `-`. | `*` |
 | Text | Text in the content of the file. Lower-case text ignores the case. Empty text finds all files. | Empty |
+| Hexadecimal | The text is hexadecimal bytes, for example `7f 45 4c 46`. The case of the bytes is important. | Off |
+| Without the text | Find the files that do not contain the text. | Off |
+| Size | `>N` and `<N`, for example `>10K <2M`. The units K, M, G and T use the key `size_base`. Only files match. | Empty |
+| Age | `>N` and `<N` for the age of the last change, for example `<7d`. The units are `s`, `m` (minutes), `h`, `d`, `w` and `y`. | Empty |
+| Permissions | Nine characters in the form of `ls`, for example `rwxr-x---`. The character `?` matches all values. Three octal digits, for example `755`, are also correct. | Empty |
+| Depth | The maximum depth. The entries in the start directory have the depth 1. Empty has no limit. | Empty |
 
 Tab and Shift+Tab move between the fields and the buttons. Enter starts
 the search. The dialog is a form dialog. The focus moves through the
-fields and then through the buttons.
+fields and then through the buttons. The buttons are "Find", "Load",
+"Save" and "Cancel".
+
+### Search templates
+
+A search template keeps the values of all fields of the find dialog
+except the template name. The state file keeps the templates. The find
+dialog shows the names of the templates.
+
+- "Save" keeps the fields with the name in the field "Template". A
+  template with the same name changes.
+- "Load" opens the find dialog again with the values of the template.
+  An unknown name gives an error in the status bar.
+- "Save" with the name and an empty field "Name" removes the template.
 
 The module `find` of `tuifile-core` does the search in a background
 thread. These rules apply:
@@ -1151,8 +1171,12 @@ thread. These rules apply:
   search immediately.
 - An error on a directory or a file does not stop the search. The
   result tab shows the number of errors.
-- The search operates only on local directories. In an archive, the
-  dialog shows an error.
+- The search operates in all VFS types: local directories, archives
+  and servers. `find::run` walks a local tree in a blocking thread.
+  `find::run_vfs` walks the tree of a different VFS with `read_dir` and
+  `open_read`. The two functions use the same filters.
+- On a server, the text search reads each file through the network.
+  This can be slow.
 
 The search opens a new result tab in the inactive panel. That panel
 becomes the active panel. The result tab is a normal tab. Double
@@ -1162,8 +1186,10 @@ tab while the search continues.
 The VFS of a result tab is `SearchVfs` in `tuifile-core`. The location
 of the tab is this VFS and the start directory. The name of each entry
 is the path relative to the start directory, for example `src/main.rs`.
-A join of the location and a name gives the real local location. Thus
-the file operations use the real paths.
+A join of the location and a name gives the real location in the VFS
+of the start directory. Thus the file operations use the real paths.
+The result tab of an archive or a server has the same rules as the
+archive or the server. For example, F5 from an archive extracts.
 
 The panel title shows the name patterns, the text, the start directory,
 the number of results and the state: searching, done or stopped. The
@@ -1225,6 +1251,36 @@ marks change only the entries that show. A command uses only the marked
 entries that show. The state file does not keep the filter. The filter
 line shows in the bottom border at the left. It uses the accent color
 while it is open and the muted color when the filter is kept.
+
+### Stash
+
+The stash is a list of entries from different directories and from
+different VFS types. It is in memory. The state file does not keep it.
+The stash uses `SearchVfs` with a list of real locations. The name of
+each entry is the full text of its location, for example
+`/home/a/x.txt` or `sftp://u@h/srv/y`.
+
+| Key | Action |
+|---|---|
+| Alt+A | Add the marked entries, or the cursor entry, to the stash. This also operates in a result tab. |
+| Alt+S | Show the stash in the active panel. When a tab of the active panel shows the stash, that tab becomes active. Otherwise a new tab opens. |
+| Alt+Delete | In the stash tab, remove the marked entries, or the cursor entry, from the stash. The files do not change. |
+
+The menu "Commands" has the same three choices. These rules apply:
+
+- The stash tab is a result tab. The rules of the result tab apply. For
+  example, F5, F6, F8, Shift+F8 and Alt+F5 operate on the real entries.
+  The stash cannot be the target of F5 or F6.
+- The label in the tab bar is "Stash". The panel title shows "Stash"
+  and the number of entries.
+- An entry that does not exist now does not show. It stays in the list.
+  Alt+Delete removes it.
+- When all entries are local, the stash tab is a local directory for
+  the file operations. When one entry is in an archive or on a server,
+  the stash tab is read-only, as an archive is. F5 to a local panel
+  then extracts the entries.
+- Backspace in the stash tab does nothing. The stash has no parent.
+- The state file keeps the home directory for a stash tab.
 
 ## Multi-rename
 

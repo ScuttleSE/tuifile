@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 18. Next step: write the steps of milestone 18. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 18. Next step: step 18.2. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0075-synchronization.md` |
 
 ## Milestones
@@ -27,11 +27,25 @@
 | 15 | Complete |
 | 16 | Complete |
 | 17 | Complete |
-| 18 | Planned |
+| 18 | In work |
 | 19 | Planned |
 | 20 | Planned |
 
 `docs/BACKLOG.md` gives the content of milestones 15 to 20.
+
+## Steps of milestone 18
+
+The stash and the search, part 2. Read the sections "Search" and
+"Stash" in `docs/PLAN.md` before each step.
+
+| Step | Content | State |
+|---|---|---|
+| 18.1 | `docs`: the design of the search filters, the templates and the stash. | Complete |
+| 18.2 | `tuifile-core`: the filters for size, age and permissions, the depth, hexadecimal bytes, files without the text and `find::run_vfs`. Tests. | Planned |
+| 18.3 | `tuifile-core`: `SearchVfs` in all VFS types and the stash. Tests. | Planned |
+| 18.4 | `tuifile`: the new fields of the find dialog, the search in archives and on servers, and the search templates. Tests. | Planned |
+| 18.5 | `tuifile`: the stash actions, the stash tab and the menu choices. Tests. | Planned |
+| UAT 23 | The user tests milestone 18. `docs/uat/23-stash-search-2.md`. | Planned |
 
 ## Steps of milestone 17
 
