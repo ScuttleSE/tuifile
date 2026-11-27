@@ -234,6 +234,7 @@ impl ViewerApp {
             .spawn(move || {
                 let config = load::preview::configured();
                 views::set_font_size(config.font_size());
+                tuifile_core::size::set_base(config.size_base);
                 let options = load::Options {
                     dark,
                     previewers: config.preview,

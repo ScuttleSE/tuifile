@@ -189,20 +189,7 @@ pub fn is_text(head: &[u8]) -> bool {
     !head.iter().take(HEAD).any(|&b| b == 0)
 }
 
-/// Make a size as text, for example `1.5 MiB`.
-pub fn format_size(size: u64) -> String {
-    const UNITS: [&str; 5] = ["B", "KiB", "MiB", "GiB", "TiB"];
-    if size < 1024 {
-        return format!("{size} B");
-    }
-    let mut v = size as f64;
-    let mut unit = 0;
-    while v >= 1024.0 && unit < UNITS.len() - 1 {
-        v /= 1024.0;
-        unit += 1;
-    }
-    format!("{v:.1} {}", UNITS[unit])
-}
+pub use tuifile_core::size::format_size;
 
 /// Run a call into a library. A panic of the library gives an error text.
 ///

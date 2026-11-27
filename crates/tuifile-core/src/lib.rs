@@ -18,6 +18,7 @@ pub mod ops;
 pub mod remote;
 pub mod rename;
 pub mod safe_fs;
+pub mod size;
 pub mod sort;
 pub mod theme;
 pub mod vfs;

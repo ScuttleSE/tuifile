@@ -460,6 +460,7 @@ frame. A `notify` watcher reads the file again after each change.
 | `icons` | `true` or `false`. Show an icon in front of each name. See "Icons". | Icons in window mode. No icons in terminal mode. |
 | `[file_icons]` | More icons for extensions. See "Icons". | No changes. |
 | `trash` | `true` or `false`. `false` makes the action `trash` (F8, Delete) delete the entries permanently. A confirmation dialog shows each time. | `true` |
+| `size_base` | The base of the size units: `1000` or `1024`. The units are K, M and G for both bases. The panels, the status bar, the dialogs, the job progress and the viewer use it. The viewer uses the names `KiB` and `MiB` for 1024 and `KB` and `MB` for 1000. | 1024 |
 | `font_size` | The size of the font in points, in window mode and in the viewer. A whole number from 4 to 100. `TUIFILE_FONT_SIZE` has priority in window mode. | 15 |
 
 When the config has `theme`, the theme menu does not change the theme
@@ -488,7 +489,7 @@ editors write a new file and rename it. When the changes stop for
   start a reload.
 
 The reload changes the keymap, the external programs, `[open]`, the
-icons, the connections and the font size of the window.
+icons, the size base, the connections and the font size of the window.
 The viewer reads `font_size` again for each file. It changes the theme only when the key `theme` changes.
 A change of `[open]` closes the menu "Open with" and the association
 editor. A change of the connections closes the connection menu. The

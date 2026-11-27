@@ -2374,25 +2374,7 @@ fn status_size(bytes: u64) -> String {
     }
 }
 
-/// Format a size in bytes with at most four characters, for example `1.2K`.
-pub fn human_size(bytes: u64) -> String {
-    const UNITS: [&str; 6] = ["K", "M", "G", "T", "P", "E"];
-    if bytes < 1000 {
-        return bytes.to_string();
-    }
-    let mut value = bytes as f64;
-    let mut unit = 0;
-    value /= 1024.0;
-    while value >= 999.5 && unit + 1 < UNITS.len() {
-        value /= 1024.0;
-        unit += 1;
-    }
-    if value < 9.95 {
-        format!("{value:.1}{}", UNITS[unit])
-    } else {
-        format!("{value:.0}{}", UNITS[unit])
-    }
-}
+pub use tuifile_core::size::human_size;
 
 /// Cut `s` to `width` columns. Put `…` at the end of a cut string. Pad with spaces.
 fn fit(s: &str, width: usize) -> String {
@@ -2546,17 +2528,6 @@ mod tests {
         assert_eq!(l.rect.height, 2 + 4 + 2);
         assert_eq!(l.button_at(l.buttons[0].x, l.buttons[0].y), Some(0));
         assert!(l.buttons[1].y < l.rect.bottom());
-    }
-
-    #[test]
-    fn sizes() {
-        assert_eq!(human_size(0), "0");
-        assert_eq!(human_size(999), "999");
-        assert_eq!(human_size(1024), "1.0K");
-        assert_eq!(human_size(1229), "1.2K");
-        assert_eq!(human_size(34 * 1024 * 1024), "34M");
-        assert_eq!(human_size(1000 * 1024), "1.0M");
-        assert!(human_size(u64::MAX).len() <= 4);
     }
 
     #[test]

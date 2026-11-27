@@ -804,6 +804,7 @@ impl App {
         self.connections = settings.config.connections.clone();
         self.icons = settings.config.icons.unwrap_or(self.icon_font);
         self.f8_deletes = settings.config.trash == Some(false);
+        tuifile_core::size::set_base(settings.config.size_base);
         self.config_path = tuifile_core::config::config_dir().map(|d| d.join("config.toml"));
         settings.errors.extend(errors);
         let (icons, errors) = icon::user_icons(&settings.config.file_icons);
@@ -893,6 +894,7 @@ impl App {
         }
         self.icons = config.icons.unwrap_or(self.icon_font);
         self.f8_deletes = config.trash == Some(false);
+        tuifile_core::size::set_base(config.size_base);
         icon::set_user_icons(file_icons);
         if config.font_size != self.applied_config.font_size
             && let Some(f) = &self.font_listener

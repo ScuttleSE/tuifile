@@ -55,6 +55,8 @@ pub struct Config {
     /// The action `trash` (F8) moves the entries to the trash. `false`
     /// makes F8 delete the entries permanently. `None` uses the trash.
     pub trash: Option<bool>,
+    /// The base of the size units: 1000 or 1024. `None` uses 1024.
+    pub size_base: Option<u16>,
 }
 
 /// The default size of the font in points.
@@ -331,6 +333,9 @@ impl Config {
                 FONT_SIZES.end()
             ));
         }
+        if let Some(base) = config.size_base {
+            crate::size::check_base(base)?;
+        }
         Ok(config)
     }
 
@@ -548,6 +553,9 @@ pub const CONFIG_TEMPLATE: &str = r##"# The config file of tuifile. Remove the "
 # F8 moves the entries to the trash. "false" makes F8 delete them permanently.
 # trash = false
 
+# The base of the size units: 1000 or 1024. The units are K, M and G for both.
+# size_base = 1024
+
 # Changes to the keymap: a key name and an action name.
 # [keys]
 # "ctrl+h" = "toggle_hidden"
@@ -644,6 +652,22 @@ mod tests {
         let e = Config::parse("theme = \"a\"\neditor = 3\n").unwrap_err();
         assert!(e.starts_with("line 2: "), "{e}");
         assert!(!e.contains('\n'));
+    }
+
+    #[test]
+    fn parse_size_base() {
+        assert_eq!(Config::parse("").unwrap().size_base, None);
+        assert_eq!(
+            Config::parse("size_base = 1000\n").unwrap().size_base,
+            Some(1000)
+        );
+        assert_eq!(
+            Config::parse("size_base = 1024\n").unwrap().size_base,
+            Some(1024)
+        );
+        let e = Config::parse("size_base = 1\n").unwrap_err();
+        assert!(e.contains("size_base"), "{e}");
+        assert!(Config::parse("size_base = \"1000\"\n").is_err());
     }
 
     #[test]

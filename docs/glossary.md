@@ -9,6 +9,7 @@ use". The tool `doclint` finds these words.
 | Term | Meaning | Do not use |
 |---|---|---|
 | **panel** | One of the two file lists in the main window. Each panel has one or more tabs. | "pane" |
+| **size base** | The number that gives the size units: 1000 or 1024. The config key `size_base` sets it. | "unit base" |
 | **active panel** | The panel that gets the keys. The other panel is the inactive panel. | "focused pane" |
 | **tab** | One directory view in a panel. A tab has a VFS, a path, a cursor, marks and a sort order. | |
 | **entry** | One element of a directory: a file, a directory, a link or a special file. | "item", "node" |
