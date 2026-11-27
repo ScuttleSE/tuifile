@@ -46,6 +46,8 @@ pub enum ThemeError {
     UnknownBase(String),
     /// A key of `[icon_colors]` is not the name of an icon group.
     IconGroup(String),
+    /// A key of `[column_colors]` is not the name of a column color.
+    ColumnColor(String),
     /// The TOML text is not correct.
     Toml(String),
 }
@@ -57,6 +59,7 @@ impl fmt::Display for ThemeError {
             Self::Missing(k) => write!(f, "The color \"{k}\" is missing"),
             Self::UnknownBase(b) => write!(f, "The base theme \"{b}\" does not exist"),
             Self::IconGroup(g) => write!(f, "The icon group \"{g}\" does not exist"),
+            Self::ColumnColor(k) => write!(f, "The column color \"{k}\" does not exist"),
             Self::Toml(e) => write!(f, "{e}"),
         }
     }
@@ -73,6 +76,112 @@ pub(crate) fn toml_message(text: &str, e: &toml::de::Error) -> String {
             format!("line {line}: {message}")
         }
         None => message.to_string(),
+    }
+}
+
+/// A color of a column of the lsd style.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ColumnColor {
+    /// The letter `r` of the permissions, and octal permissions.
+    PermRead,
+    /// The letter `w` of the permissions.
+    PermWrite,
+    /// The letters `x`, `s` and `t` of the permissions.
+    PermExec,
+    /// The character `-` of the permissions.
+    PermNone,
+    /// The name of the owner.
+    User,
+    /// The name of the group.
+    Group,
+    /// A size of 0 bytes, and a directory.
+    SizeNone,
+    /// A size below 1 MiB.
+    SizeSmall,
+    /// A size below 1 GiB.
+    SizeMedium,
+    /// A size of 1 GiB or more.
+    SizeLarge,
+    /// A time less than one hour ago.
+    DateHour,
+    /// A time less than one day ago.
+    DateDay,
+    /// An older time.
+    DateOld,
+    /// The target of a broken link.
+    LinkBroken,
+    /// Git: no change.
+    GitClean,
+    /// Git: new file.
+    GitNew,
+    /// Git: changed file.
+    GitModified,
+    /// Git: deleted file.
+    GitDeleted,
+    /// Git: renamed file.
+    GitRenamed,
+    /// Git: ignored file.
+    GitIgnored,
+    /// Git: conflict.
+    GitConflict,
+}
+
+impl ColumnColor {
+    /// All column colors.
+    pub const ALL: [Self; 21] = [
+        Self::PermRead,
+        Self::PermWrite,
+        Self::PermExec,
+        Self::PermNone,
+        Self::User,
+        Self::Group,
+        Self::SizeNone,
+        Self::SizeSmall,
+        Self::SizeMedium,
+        Self::SizeLarge,
+        Self::DateHour,
+        Self::DateDay,
+        Self::DateOld,
+        Self::LinkBroken,
+        Self::GitClean,
+        Self::GitNew,
+        Self::GitModified,
+        Self::GitDeleted,
+        Self::GitRenamed,
+        Self::GitIgnored,
+        Self::GitConflict,
+    ];
+
+    /// The name of the color in a theme file, in snake case.
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::PermRead => "perm_read",
+            Self::PermWrite => "perm_write",
+            Self::PermExec => "perm_exec",
+            Self::PermNone => "perm_none",
+            Self::User => "user",
+            Self::Group => "group",
+            Self::SizeNone => "size_none",
+            Self::SizeSmall => "size_small",
+            Self::SizeMedium => "size_medium",
+            Self::SizeLarge => "size_large",
+            Self::DateHour => "date_hour",
+            Self::DateDay => "date_day",
+            Self::DateOld => "date_old",
+            Self::LinkBroken => "link_broken",
+            Self::GitClean => "git_clean",
+            Self::GitNew => "git_new",
+            Self::GitModified => "git_modified",
+            Self::GitDeleted => "git_deleted",
+            Self::GitRenamed => "git_renamed",
+            Self::GitIgnored => "git_ignored",
+            Self::GitConflict => "git_conflict",
+        }
+    }
+
+    /// Find a color by the name in a theme file.
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.key() == key)
     }
 }
 
@@ -115,6 +224,8 @@ pub struct Theme {
     pub panel_inactive: Rgb,
     /// The colors of the icon groups, in the order of `IconGroup::ALL`.
     icon_colors: [Rgb; IconGroup::ALL.len()],
+    /// The colors of the lsd columns, in the order of `ColumnColor::ALL`.
+    column_colors: [Rgb; ColumnColor::ALL.len()],
 }
 
 /// The name of the default theme.
@@ -243,13 +354,48 @@ impl Theme {
             symlink: accent2,
             panel_inactive: dim,
             icon_colors: [Rgb(0, 0, 0); IconGroup::ALL.len()],
+            column_colors: [Rgb(0, 0, 0); ColumnColor::ALL.len()],
         }
-        .with_icon_colors()
+        .with_derived_colors()
     }
 
-    fn with_icon_colors(mut self) -> Self {
+    fn with_derived_colors(mut self) -> Self {
         self.default_icon_colors();
+        self.default_column_colors();
         self
+    }
+
+    /// The color of a column of the lsd style.
+    pub fn column_color(&self, color: ColumnColor) -> Rgb {
+        self.column_colors[color as usize]
+    }
+
+    /// The default colors of the lsd columns. They come from the
+    /// colors of the theme.
+    fn default_column_colors(&mut self) {
+        let mix = |a: Rgb, b: Rgb| Rgb(avg(a.0, b.0), avg(a.1, b.1), avg(a.2, b.2));
+        for c in ColumnColor::ALL {
+            self.column_colors[c as usize] = match c {
+                ColumnColor::PermRead | ColumnColor::DateHour | ColumnColor::GitNew => self.ok,
+                ColumnColor::PermWrite | ColumnColor::SizeLarge | ColumnColor::GitModified => {
+                    self.warn
+                }
+                ColumnColor::PermExec
+                | ColumnColor::LinkBroken
+                | ColumnColor::GitDeleted
+                | ColumnColor::GitConflict => self.crit,
+                ColumnColor::PermNone
+                | ColumnColor::SizeNone
+                | ColumnColor::GitClean
+                | ColumnColor::GitIgnored => self.dim,
+                ColumnColor::User | ColumnColor::SizeSmall => mix(self.fg, self.warn),
+                ColumnColor::Group => mix(self.fg, self.muted),
+                ColumnColor::SizeMedium => mix(self.warn, self.crit),
+                ColumnColor::DateDay => mix(self.ok, self.muted),
+                ColumnColor::DateOld => self.muted,
+                ColumnColor::GitRenamed => self.accent2,
+            };
+        }
     }
 
     /// The color of an icon group.
@@ -332,6 +478,12 @@ impl Theme {
                 IconGroup::from_key(key).ok_or_else(|| ThemeError::IconGroup(key.clone()))?;
             t.icon_colors[group as usize] = value.parse()?;
         }
+        t.default_column_colors();
+        for (key, value) in f.column_colors.iter().flatten() {
+            let color =
+                ColumnColor::from_key(key).ok_or_else(|| ThemeError::ColumnColor(key.clone()))?;
+            t.column_colors[color as usize] = value.parse()?;
+        }
         Ok(t)
     }
 }
@@ -362,6 +514,7 @@ struct ThemeFile {
     symlink: Option<String>,
     panel_inactive: Option<String>,
     icon_colors: Option<BTreeMap<String, String>>,
+    column_colors: Option<BTreeMap<String, String>>,
 }
 
 /// The themes of a directory and the errors that the read found.
@@ -521,6 +674,40 @@ mod tests {
             Theme::parse("x", "base = \"mocha\"\n[icon_colors]\ncode = \"red\"").unwrap_err(),
             ThemeError::Color("red".into())
         );
+    }
+
+    #[test]
+    fn column_colors_follow_the_palette_and_can_be_set() {
+        let t = Theme::parse("x", "base = \"mocha\"\nok = \"#102030\"").unwrap();
+        assert_eq!(t.column_color(ColumnColor::PermRead), Rgb(16, 32, 48));
+        assert_eq!(t.column_color(ColumnColor::GitNew), Rgb(16, 32, 48));
+        assert_eq!(t.column_color(ColumnColor::PermNone), t.dim);
+        assert_eq!(t.column_color(ColumnColor::GitRenamed), t.accent2);
+        let p = Theme::phosphor();
+        let mix = |a: Rgb, b: Rgb| Rgb(avg(a.0, b.0), avg(a.1, b.1), avg(a.2, b.2));
+        assert_eq!(p.column_color(ColumnColor::User), mix(p.fg, p.warn));
+        assert_eq!(p.column_color(ColumnColor::SizeMedium), mix(p.warn, p.crit));
+        assert_eq!(p.column_color(ColumnColor::DateDay), mix(p.ok, p.muted));
+        assert_eq!(p.column_color(ColumnColor::DateOld), p.muted);
+        let text = "base = \"mocha\"\n[column_colors]\ngit_new = \"#0a0b0c\"\n";
+        let t = Theme::parse("x", text).unwrap();
+        let m = Theme::builtin("mocha").unwrap();
+        assert_eq!(t.column_color(ColumnColor::GitNew), Rgb(10, 11, 12));
+        assert_eq!(
+            t.column_color(ColumnColor::GitClean),
+            m.column_color(ColumnColor::GitClean)
+        );
+        assert_eq!(
+            Theme::parse("x", "base = \"mocha\"\n[column_colors]\nfoo = \"#000000\"").unwrap_err(),
+            ThemeError::ColumnColor("foo".into())
+        );
+        assert_eq!(
+            Theme::parse("x", "base = \"mocha\"\n[column_colors]\nuser = \"red\"").unwrap_err(),
+            ThemeError::Color("red".into())
+        );
+        for c in ColumnColor::ALL {
+            assert_eq!(ColumnColor::from_key(c.key()), Some(c));
+        }
     }
 
     #[test]
