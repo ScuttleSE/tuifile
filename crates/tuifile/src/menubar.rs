@@ -97,6 +97,7 @@ pub const MENUS: [Menu; 6] = [
         items: &[
             item("Find…", Action::Find),
             item("Compare directories…", Action::Compare),
+            item("Synchronize directories…", Action::Synchronize),
             item("Quick filter", Action::QuickFilter),
             item("Hotlist…", Action::Hotlist),
             item("History…", Action::HistoryMenu),

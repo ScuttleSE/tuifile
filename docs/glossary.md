@@ -74,6 +74,8 @@ use". The tool `doclint` finds these words.
 | **tree walk** | The read of all entries of a directory tree through a VFS. | "crawl", "traversal" |
 | **sync action** | The operation of the synchronization for one relative path. It is a copy, a delete or nothing. | |
 | **sync plan** | The list of the sync actions for all relative paths of the two trees. A pure function makes it. | |
+| **sync dialog** | The dialog with the options of the synchronization. | |
+| **sync preview** | The full screen that shows the sync action of each row. The user can change the sync actions there. | |
 | **sync job** | The job that does the sync actions of a sync plan. | |
 | **preview panel** | The panel that shows the cursor entry of the active panel. It replaces the inactive panel. | "quick view" |
 | **follow mode** | A mode where the viewer shows the cursor entry of the active panel. The viewer does not get the keyboard focus. | |

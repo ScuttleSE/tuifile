@@ -20,6 +20,7 @@ pub mod ops;
 pub mod panel;
 pub mod preview;
 pub mod state;
+pub mod syncview;
 pub mod terminal;
 pub mod theme;
 pub mod ui;

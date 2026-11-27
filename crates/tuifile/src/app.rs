@@ -20,8 +20,8 @@ use tuifile_core::find::{self, FindEvent, FindSpec};
 use tuifile_core::icon;
 use tuifile_core::ipc::{Chain, Message, ViewerColors};
 use tuifile_core::ops::{
-    CHECKSUM_EXT, ConflictChoice, CopyOptions, ErrorChoice, MAX_PARTS, MaskError, Mode, PackFormat,
-    Report, checksum_for, parse_size, part_count,
+    CHECKSUM_EXT, ConflictChoice, Control, CopyOptions, ErrorChoice, MAX_PARTS, MaskError, Mode,
+    OpError, PackFormat, Report, checksum_for, parse_size, part_count,
 };
 use tuifile_core::theme::Theme as CoreTheme;
 use tuifile_core::vfs::{SearchVfs, hit_entry, relative_name};
@@ -42,8 +42,8 @@ use crate::{
     dialog::{
         COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_ANYWAY_BUTTONS, DELETE_BUTTONS,
         DELETE_CHANGED_BUTTONS, DELETE_QUEUE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS,
-        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TextInput,
-        Tone, transfer_field,
+        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose,
+        SYNC_RUN_BUTTONS, SYNC_SIDE_BUTTONS, TextInput, Tone, transfer_field,
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
@@ -60,6 +60,7 @@ use crate::{
     panel::{LoadFail, Panel, PanelId, Row, Tab},
     preview::{self, Preview},
     state::{SavedState, Side, StartPlan},
+    syncview::{self, SyncPreview, SyncRun, SyncViewAction},
     theme::Theme,
     ui,
     view_link::ViewLink,
@@ -217,6 +218,20 @@ pub enum AppEvent {
         /// The entries to mark. For the method Content, it also has the
         /// files that need a compare of the bytes.
         diff: tuifile_core::compare::Diff,
+    },
+    /// The number of entries that the tree walk of a sync has read.
+    SyncCount {
+        /// The number of the sync run.
+        serial: u64,
+        /// The number of entries.
+        count: u64,
+    },
+    /// The tree walk of a sync is complete.
+    SyncWalked {
+        /// The number of the sync run.
+        serial: u64,
+        /// The left tree and the right tree, or the error.
+        result: Box<Result<(tuifile_core::sync::Tree, tuifile_core::sync::Tree), OpError>>,
     },
     /// A message from the file search.
     Find {
@@ -574,6 +589,12 @@ pub struct App {
     menu_bar_keys: Keymap,
     help_keys: Keymap,
     job_list_keys: Keymap,
+    sync_keys: Keymap,
+    /// The preview of a synchronization, when it is open. It covers the
+    /// panels.
+    pub syncview: Option<SyncPreview>,
+    sync_run: Option<SyncRun>,
+    sync_serial: u64,
     /// The open help screen, if any.
     pub help: Option<Help>,
     /// The open job list, if any.
@@ -734,6 +755,10 @@ impl App {
             menu_bar_keys: Keymap::menu_bar(),
             help_keys: Keymap::help(),
             job_list_keys: Keymap::job_list(),
+            sync_keys: Keymap::sync_view(),
+            syncview: None,
+            sync_run: None,
+            sync_serial: 0,
             help: None,
             job_list: None,
             menu_bar: None,
@@ -1076,7 +1101,12 @@ impl App {
             Action::Find => self.open_find(),
             Action::StopSearch => self.stop_active_search(),
             Action::MenuBar => {
-                if self.active_search_running() {
+                if let Some(run) = &self.sync_run
+                    && run.content.is_none()
+                {
+                    run.ctl.stop();
+                    self.status_message = Some(("Sync: stopping…".into(), Severity::Warn));
+                } else if self.active_search_running() {
                     self.stop_active_search();
                 } else {
                     self.menu_bar = Some(MenuBar::new());
@@ -1088,6 +1118,8 @@ impl App {
             Action::Help(a) => self.handle_help_action(a),
             Action::MultiRename => self.open_multi_rename(),
             Action::Compare => self.open_compare(),
+            Action::Synchronize => self.open_sync(),
+            Action::SyncView(a) => self.handle_sync_view_action(a),
             Action::PreviewPanel => {
                 self.preview.toggle();
                 self.sync_preview(Duration::ZERO);
@@ -1357,6 +1389,7 @@ impl App {
         }
         let overlay = self.help.is_some()
             || self.job_list.is_some()
+            || self.syncview.is_some()
             || self.menu_bar.is_some()
             || self.theme_menu.is_some()
             || self.dir_menu.is_some()
@@ -2326,7 +2359,7 @@ impl App {
         {
             return;
         }
-        if self.compare.is_some() {
+        if self.compare.is_some() || self.sync_run.is_some() {
             self.status_message = Some(("A compare runs".into(), Severity::Warn));
             return;
         }
@@ -2469,6 +2502,325 @@ impl App {
         let set_right = self.panels[1].tab_mut().replace_marks(&marks.right);
         self.status_message = Some(compare::summary(marks, set_left, set_right));
         self.dirty = true;
+    }
+
+    /// True when the synchronization can write in the panel.
+    fn sync_writable(&self, id: PanelId) -> bool {
+        let l = self.panels[id].tab().location();
+        l.is_local() || l.vfs.is_writable()
+    }
+
+    /// Open the sync dialog. A result tab, the same directory in both
+    /// panels or two panels that cannot be a target give an error.
+    fn open_sync(&mut self) {
+        if self.refuse_result_tab(0, "You cannot synchronize a result tab")
+            || self.refuse_result_tab(1, "You cannot synchronize a result tab")
+        {
+            return;
+        }
+        if self.sync_run.is_some() || self.compare.is_some() {
+            self.status_message = Some(("A compare or a sync runs".into(), Severity::Warn));
+            return;
+        }
+        if !self.panels.iter().all(|p| p.tab().is_settled()) {
+            self.status_message = Some((
+                "Wait until both panels show their directories".into(),
+                Severity::Warn,
+            ));
+            return;
+        }
+        let writable = [self.sync_writable(0), self.sync_writable(1)];
+        let error = if self.panels[0].tab().location() == self.panels[1].tab().location() {
+            Some("The two panels show the same directory")
+        } else if !writable[0] && !writable[1] {
+            Some("An archive is read-only. One panel must be a directory or a server")
+        } else {
+            None
+        };
+        if let Some(text) = error {
+            self.open_dialog(Dialog::confirm(
+                "Synchronize directories",
+                vec![text.into()],
+                &OK_BUTTON,
+                Tone::Danger,
+                Purpose::Notice,
+            ));
+            return;
+        }
+        self.open_dialog(syncview::dialog(writable));
+    }
+
+    /// Start the tree walks of the active tabs in a background task.
+    fn start_sync(&mut self, dialog: &Dialog) {
+        let settings = match syncview::settings(dialog) {
+            Ok(s) => s,
+            Err(e) => {
+                self.status_message = Some((format!("Pattern error: {e}"), Severity::Error));
+                self.open_dialog(dialog.clone());
+                return;
+            }
+        };
+        let left = self.panels[0].tab().location().clone();
+        let right = self.panels[1].tab().location().clone();
+        let writable = [self.sync_writable(0), self.sync_writable(1)];
+        self.begin_sync_walk(settings, left, right, writable);
+    }
+
+    fn begin_sync_walk(
+        &mut self,
+        settings: syncview::SyncSettings,
+        left: Location,
+        right: Location,
+        writable: [bool; 2],
+    ) {
+        self.sync_serial += 1;
+        let serial = self.sync_serial;
+        let ctl = Control::new();
+        let run = SyncRun {
+            serial,
+            settings: settings.clone(),
+            left: left.clone(),
+            right: right.clone(),
+            writable,
+            ctl: ctl.clone(),
+            content: None,
+        };
+        self.sync_run = Some(run);
+        self.status_message = Some((
+            "Reading directories: 0 entries. Esc stops".into(),
+            Severity::Info,
+        ));
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let count = std::sync::atomic::AtomicU64::new(0);
+            let walks = async {
+                let (l, r) = tokio::join!(
+                    tuifile_core::sync::walk_counted(
+                        left.vfs.clone(),
+                        &left.path,
+                        &settings.walk,
+                        &ctl,
+                        &count,
+                    ),
+                    tuifile_core::sync::walk_counted(
+                        right.vfs.clone(),
+                        &right.path,
+                        &settings.walk,
+                        &ctl,
+                        &count,
+                    ),
+                );
+                if l.is_err() || r.is_err() {
+                    ctl.stop();
+                }
+                match (l, r) {
+                    (Ok(l), Ok(r)) => Ok((l, r)),
+                    (Err(e), _) | (_, Err(e)) => Err(e),
+                }
+            };
+            tokio::pin!(walks);
+            let mut tick = tokio::time::interval(Duration::from_millis(150));
+            let result = loop {
+                tokio::select! {
+                    r = &mut walks => break r,
+                    _ = tick.tick() => {
+                        let n = count.load(std::sync::atomic::Ordering::Relaxed);
+                        let _ = tx.send(AppEvent::SyncCount { serial, count: n });
+                    }
+                }
+            };
+            let _ = tx.send(AppEvent::SyncWalked {
+                serial,
+                result: Box::new(result),
+            });
+        });
+    }
+
+    /// Use the trees of the walk. The method Content starts the job that
+    /// compares the files. Else the preview opens.
+    fn sync_walked(
+        &mut self,
+        serial: u64,
+        result: Result<(tuifile_core::sync::Tree, tuifile_core::sync::Tree), OpError>,
+    ) {
+        let Some(mut run) = self.sync_run.take().filter(|r| r.serial == serial) else {
+            return;
+        };
+        let (l, r) = match result {
+            Ok(trees) => trees,
+            Err(OpError::Stopped) => {
+                self.status_message = Some(("Sync: stopped".into(), Severity::Warn));
+                return;
+            }
+            Err(e) => {
+                self.status_message = Some((format!("Sync: {e}"), Severity::Error));
+                return;
+            }
+        };
+        let plan = tuifile_core::sync::plan(&l, &r, &run.settings.opts);
+        let checked = plan.check_rows();
+        if checked.is_empty() {
+            self.open_sync_preview(run, plan);
+            return;
+        }
+        let names = checked
+            .iter()
+            .map(|&i| {
+                let row = &plan.rows[i];
+                let size = row.left.as_ref().map_or(0, Entry::size);
+                (row.path.clone().into_os_string(), size)
+            })
+            .collect();
+        let spec = JobSpec::Compare {
+            left: run.left.clone(),
+            right: run.right.clone(),
+            names,
+        };
+        run.content = Some((plan, checked));
+        self.sync_run = Some(run);
+        self.status_message = Some(("Comparing the content…".into(), Severity::Info));
+        self.push_job(Job {
+            spec,
+            source_panel: None,
+            select: None,
+        });
+    }
+
+    /// Use the result of the content compare of a sync.
+    fn sync_content_done(&mut self, report: &Report) {
+        let Some(mut run) = self.sync_run.take() else {
+            return;
+        };
+        if report.stopped {
+            self.status_message = Some(("Sync: stopped".into(), Severity::Warn));
+            return;
+        }
+        let Some((mut plan, checked)) = run.content.take() else {
+            return;
+        };
+        tuifile_core::sync::apply_content(
+            &mut plan,
+            &run.settings.opts,
+            &checked,
+            &report.differ,
+            &report.errored,
+        );
+        self.open_sync_preview(run, plan);
+    }
+
+    fn open_sync_preview(&mut self, run: SyncRun, plan: tuifile_core::sync::SyncPlan) {
+        let mut v = SyncPreview::new(run.settings, run.left, run.right, run.writable, plan);
+        v.set_page(ui::sync_rows(self.screen));
+        self.status_message = None;
+        self.syncview = Some(v);
+        self.dirty = true;
+    }
+
+    /// Tell the number of rows that an action in the preview changed.
+    fn sync_changed_message(&mut self, changed: usize) {
+        if changed == 0 {
+            self.status_message = Some((
+                "This sync action is not available for the row".into(),
+                Severity::Warn,
+            ));
+        }
+        self.dirty = true;
+    }
+
+    /// Do an action in the sync preview.
+    fn handle_sync_view_action(&mut self, action: SyncViewAction) {
+        use tuifile_core::sync::SyncAction;
+        let page = ui::sync_rows(self.screen);
+        let Some(v) = &mut self.syncview else {
+            return;
+        };
+        v.set_page(page);
+        self.dirty = true;
+        match action {
+            SyncViewAction::Close => self.syncview = None,
+            SyncViewAction::CopyRight => {
+                let n = v.set_action(SyncAction::CopyRight);
+                self.sync_changed_message(n);
+            }
+            SyncViewAction::CopyLeft => {
+                let n = v.set_action(SyncAction::CopyLeft);
+                self.sync_changed_message(n);
+            }
+            SyncViewAction::Skip => {
+                v.set_action(SyncAction::None);
+            }
+            SyncViewAction::Delete => {
+                if v.delete_needs_side() {
+                    self.open_dialog(Dialog::confirm(
+                        "Delete",
+                        vec!["Delete the entries on which side?".into()],
+                        &SYNC_SIDE_BUTTONS,
+                        Tone::Danger,
+                        Purpose::SyncDeleteSide,
+                    ));
+                } else {
+                    let n = v.set_delete(None);
+                    self.sync_changed_message(n);
+                }
+            }
+            SyncViewAction::Run => self.confirm_sync_job(),
+            other => v.handle(other),
+        }
+    }
+
+    /// Ask the user to confirm the sync job. The dialog shows the
+    /// numbers of copies and deletes.
+    fn confirm_sync_job(&mut self) {
+        let Some(v) = &self.syncview else {
+            return;
+        };
+        if v.running {
+            self.status_message = Some(("The sync job runs".into(), Severity::Warn));
+            return;
+        }
+        let c = v.counts();
+        if c.copies + c.deletes == 0 {
+            self.status_message = Some(("Sync: nothing to do".into(), Severity::Info));
+            return;
+        }
+        let tone = if c.deletes > 0 {
+            Tone::Danger
+        } else {
+            Tone::Normal
+        };
+        self.open_dialog(Dialog::confirm(
+            "Synchronize",
+            vec![
+                format!("Copy {} entries ({}).", c.copies, ui::status_size(c.bytes)),
+                format!("Delete {} entries.", c.deletes),
+            ],
+            &SYNC_RUN_BUTTONS,
+            tone,
+            Purpose::SyncRun,
+        ));
+    }
+
+    /// Put the sync job in the job queue.
+    fn run_sync_job(&mut self) {
+        let Some(v) = &mut self.syncview else {
+            return;
+        };
+        v.running = true;
+        let job = Box::new(v.job());
+        self.push_job(Job {
+            spec: JobSpec::Sync { job },
+            source_panel: None,
+            select: None,
+        });
+    }
+
+    /// The sync job ended. The panels read their directories again. An
+    /// open preview reads the two trees again.
+    fn sync_job_done(&mut self, job: Job, report: Report) {
+        self.job_done(job, report);
+        if let Some(v) = self.syncview.take() {
+            self.begin_sync_walk(v.settings, v.left, v.right, v.writable);
+        }
     }
 
     /// The number of rows of the list of the multi-rename dialog.
@@ -2678,8 +3030,12 @@ impl App {
             }
             AppEvent::Job(event) => {
                 if let Some((job, report)) = self.jobs.handle(event, &self.tx) {
-                    if matches!(job.spec, JobSpec::Compare { .. }) {
+                    if matches!(job.spec, JobSpec::Compare { .. }) && self.sync_run.is_some() {
+                        self.sync_content_done(&report);
+                    } else if matches!(job.spec, JobSpec::Compare { .. }) {
                         self.compare_job_done(&report);
+                    } else if matches!(job.spec, JobSpec::Sync { .. }) {
+                        self.sync_job_done(job, report);
                     } else {
                         self.job_done(job, report);
                     }
@@ -2690,6 +3046,15 @@ impl App {
                 }
             }
             AppEvent::Compared { serial, diff } => self.compare_diff_ready(serial, diff),
+            AppEvent::SyncCount { serial, count } => {
+                if self.sync_run.as_ref().is_some_and(|r| r.serial == serial) {
+                    self.status_message = Some((
+                        format!("Reading directories: {count} entries. Esc stops"),
+                        Severity::Info,
+                    ));
+                }
+            }
+            AppEvent::SyncWalked { serial, result } => self.sync_walked(serial, *result),
             AppEvent::ViewLoaded { generation, result } => {
                 if let Some(v) = &mut self.viewer
                     && v.generation == generation
@@ -3063,6 +3428,27 @@ impl App {
                     self.jobs.stop_all();
                     self.quit_pending = true;
                     self.status_message = Some(("Stopping the jobs…".into(), Severity::Warn));
+                }
+            }
+            Purpose::Sync => {
+                if button == Some(0) {
+                    self.start_sync(&dialog);
+                }
+            }
+            Purpose::SyncDeleteSide => {
+                let side = match button {
+                    Some(0) => Some(syncview::Side::Left),
+                    Some(1) => Some(syncview::Side::Right),
+                    _ => None,
+                };
+                if let (Some(side), Some(v)) = (side, &mut self.syncview) {
+                    let n = v.set_delete(Some(side));
+                    self.sync_changed_message(n);
+                }
+            }
+            Purpose::SyncRun => {
+                if button == Some(0) {
+                    self.run_sync_job();
                 }
             }
             Purpose::Compare => match button {
@@ -4035,6 +4421,7 @@ impl App {
             ("Quick filter", vec![&self.filter_keys]),
             ("Help screen", vec![&self.help_keys]),
             ("Job list", vec![&self.job_list_keys]),
+            ("Synchronization preview", vec![&self.sync_keys]),
         ];
         let mut help = Help::new(&groups);
         help.set_page(ui::help_rows(self.screen));
@@ -4159,6 +4546,10 @@ impl App {
                     }
                 } else if self.viewer.is_some() {
                     if let Some(action) = self.viewer_keys.action(&key) {
+                        self.handle_action(action);
+                    }
+                } else if self.syncview.is_some() {
+                    if let Some(action) = self.sync_keys.action(&key) {
                         self.handle_action(action);
                     }
                 } else if self.multi_rename.is_some() {
@@ -4419,6 +4810,7 @@ impl App {
         if self.viewer.is_some()
             || self.help.is_some()
             || self.job_list.is_some()
+            || self.syncview.is_some()
             || self.multi_rename.is_some()
         {
             return false;
@@ -4455,7 +4847,7 @@ impl App {
         };
         if !d.fields.is_empty() {
             d.focus = index;
-            if d.fields.get(index).is_some_and(|f| f.check.is_some()) {
+            if d.fields.get(index).is_some_and(Field::is_toggle) {
                 d.toggle(index);
                 self.dirty = true;
                 return;
@@ -4559,6 +4951,19 @@ impl App {
                 _ => return,
             };
             self.handle_action(Action::JobList(action));
+            return;
+        }
+        if self.syncview.is_some() {
+            let action = match m.kind {
+                MouseKind::WheelUp => SyncViewAction::Scroll(-3),
+                MouseKind::WheelDown => SyncViewAction::Scroll(3),
+                MouseKind::Left => match ui::sync_row_at(self.screen, m.col, m.row) {
+                    Some(place) => SyncViewAction::Select(place),
+                    None => return,
+                },
+                _ => return,
+            };
+            self.handle_action(Action::SyncView(action));
             return;
         }
         if self.menu_bar.is_some() {
@@ -6760,6 +7165,132 @@ mod tests {
             .clone()
             .map(|(m, _)| m)
             .unwrap_or_default()
+    }
+
+    async fn wait_sync(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while app.sync_run.is_some() || !app.jobs.is_idle() {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+    }
+
+    async fn open_sync_preview_app(
+        app: &mut App,
+        rx: &mut mpsc::UnboundedReceiver<AppEvent>,
+        method: usize,
+    ) {
+        app.handle_action(Action::Synchronize);
+        assert_eq!(app.dialogs[0].purpose, Purpose::Sync);
+        for _ in 0..method {
+            app.dialogs[0].fields[syncview::field::METHOD].cycle(false);
+        }
+        app.handle_dialog_action(DialogAction::Push(0));
+        assert!(app.sync_run.is_some());
+        wait_sync(app, rx).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_dialog_walks_and_opens_the_preview() {
+        let (mut app, mut rx, _l, _r) =
+            compare_app(&[("a", "1"), ("same", "x")], &[("b", "22"), ("same", "x")]).await;
+        open_sync_preview_app(&mut app, &mut rx, 1).await;
+        let v = app.syncview.as_ref().expect("preview");
+        assert_eq!(v.plan.rows.len(), 3);
+        // The equal row is hidden.
+        assert_eq!(v.visible().len(), 2);
+        let c = v.counts();
+        assert_eq!((c.copies, c.deletes), (2, 0));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_run_copies_after_a_confirm_and_reads_again() {
+        let (mut app, mut rx, l, r) = compare_app(&[("a", "1")], &[("b", "22")]).await;
+        open_sync_preview_app(&mut app, &mut rx, 1).await;
+        app.handle_action(Action::SyncView(SyncViewAction::Run));
+        assert_eq!(app.dialogs[0].purpose, Purpose::SyncRun);
+        assert_eq!(app.dialogs[0].lines[0], "Copy 2 entries (3 B).");
+        assert!(!r.path().join("a").exists());
+        app.handle_dialog_action(DialogAction::Push(0));
+        assert!(app.syncview.as_ref().is_some_and(|v| v.running));
+        wait_sync(&mut app, &mut rx).await;
+        assert_eq!(std::fs::read_to_string(r.path().join("a")).unwrap(), "1");
+        assert_eq!(std::fs::read_to_string(l.path().join("b")).unwrap(), "22");
+        let v = app.syncview.as_ref().expect("preview after the job");
+        assert!(!v.running);
+        assert_eq!(v.counts().copies, 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_cancel_in_the_confirm_changes_no_file() {
+        let (mut app, mut rx, _l, r) = compare_app(&[("a", "1")], &[]).await;
+        open_sync_preview_app(&mut app, &mut rx, 0).await;
+        app.handle_action(Action::SyncView(SyncViewAction::Run));
+        app.handle_dialog_action(DialogAction::Push(1));
+        assert!(app.jobs.is_idle());
+        assert!(!r.path().join("a").exists());
+        app.handle_action(Action::SyncView(SyncViewAction::Close));
+        assert!(app.syncview.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_preview_changes_an_action_before_the_run() {
+        let (mut app, mut rx, _l, r) = compare_app(&[("a", "1")], &[("b", "22")]).await;
+        open_sync_preview_app(&mut app, &mut rx, 0).await;
+        // The cursor row is "a". Space sets None.
+        app.handle_action(Action::SyncView(SyncViewAction::Skip));
+        assert_eq!(app.syncview.as_ref().unwrap().counts().copies, 1);
+        app.handle_action(Action::SyncView(SyncViewAction::Run));
+        app.handle_dialog_action(DialogAction::Push(0));
+        wait_sync(&mut app, &mut rx).await;
+        assert!(!r.path().join("a").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_content_marks_equal_size_files_that_differ() {
+        let (mut app, mut rx, _l, _r) = compare_app(
+            &[("f", "abc"), ("g", "same")],
+            &[("f", "abd"), ("g", "same")],
+        )
+        .await;
+        open_sync_preview_app(&mut app, &mut rx, 2).await;
+        let v = app.syncview.as_ref().expect("preview");
+        let f = v
+            .plan
+            .rows
+            .iter()
+            .find(|r| r.path == Path::new("f"))
+            .unwrap();
+        let g = v
+            .plan
+            .rows
+            .iter()
+            .find(|r| r.path == Path::new("g"))
+            .unwrap();
+        assert_eq!(f.state, tuifile_core::sync::SyncState::Conflict);
+        assert_eq!(g.state, tuifile_core::sync::SyncState::Equal);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_of_the_same_directory_gives_an_error() {
+        let (mut app, mut rx, l, _r) = compare_app(&[("a", "1")], &[]).await;
+        app.panels[1] = Panel::new(Location::local(l.path()));
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::Synchronize);
+        assert_eq!(app.dialogs[0].purpose, Purpose::Notice);
+        assert!(app.sync_run.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_stop_with_esc_ends_the_walk() {
+        let (mut app, mut rx, _l, _r) = compare_app(&[("a", "1")], &[]).await;
+        app.handle_action(Action::Synchronize);
+        app.handle_dialog_action(DialogAction::Push(0));
+        app.handle_action(Action::MenuBar);
+        wait_sync(&mut app, &mut rx).await;
+        // The walk can end before the stop: both results are correct.
+        assert!(app.menu_bar.is_none());
+        assert!(app.sync_run.is_none());
     }
 
     #[tokio::test(flavor = "multi_thread")]

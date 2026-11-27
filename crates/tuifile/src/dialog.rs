@@ -103,6 +103,18 @@ pub const COMPARE_BUTTONS: [Button; 4] = [
     Button::new("Content", 'o'),
     Button::new("Cancel", 'c'),
 ];
+/// The buttons of the sync dialog.
+pub const SYNC_BUTTONS: [Button; 2] = [Button::new("Start", 's'), Button::new("Cancel", 'c')];
+/// The buttons of the question for the side of a delete in the sync
+/// preview.
+pub const SYNC_SIDE_BUTTONS: [Button; 3] = [
+    Button::new("Left", 'l'),
+    Button::new("Right", 'r'),
+    Button::new("Cancel", 'c'),
+];
+/// The buttons of the confirm dialog of the sync job.
+pub const SYNC_RUN_BUTTONS: [Button; 2] =
+    [Button::new("Synchronize", 's'), Button::new("Cancel", 'c')];
 /// The buttons of the host key question.
 pub const HOST_KEY_BUTTONS: [Button; 2] = [Button::new("Accept", 'a'), Button::new("Stop", 's')];
 /// The buttons of the progress dialog.
@@ -242,6 +254,12 @@ pub enum Purpose {
     /// Compare the directories of the two panels. The buttons are the
     /// methods.
     Compare,
+    /// The options of a synchronization. The fields are the options.
+    Sync,
+    /// The question for the side of a delete in the sync preview.
+    SyncDeleteSide,
+    /// The confirm question of the sync job.
+    SyncRun,
     /// The error question of a job.
     JobError(JobId),
     /// The conflict question of a job.
@@ -505,6 +523,10 @@ pub struct Field {
     /// The state of a checkbox. A checkbox has no input line. Space
     /// changes the state.
     pub check: Option<bool>,
+    /// The options of a choice field and the index of the selected
+    /// option. A choice has no input line. Space and the arrow keys
+    /// select an option.
+    pub choice: Option<(Vec<String>, usize)>,
 }
 
 impl Field {
@@ -515,6 +537,47 @@ impl Field {
             input: TextInput::default(),
             secret: false,
             check: Some(on),
+            choice: None,
+        }
+    }
+
+    /// Make a choice with a label, the options and the index of the
+    /// start option.
+    pub fn choice(label: impl Into<String>, options: &[&str], selected: usize) -> Self {
+        Self {
+            label: label.into(),
+            input: TextInput::default(),
+            secret: false,
+            check: None,
+            choice: Some((
+                options.iter().map(ToString::to_string).collect(),
+                selected.min(options.len().saturating_sub(1)),
+            )),
+        }
+    }
+
+    /// True for a field without an input line: a checkbox or a choice.
+    pub fn is_toggle(&self) -> bool {
+        self.check.is_some() || self.choice.is_some()
+    }
+
+    /// The index of the selected option of a choice.
+    pub fn selected_option(&self) -> Option<usize> {
+        self.choice.as_ref().map(|(_, i)| *i)
+    }
+
+    /// The text of the selected option of a choice.
+    pub fn option_text(&self) -> Option<&str> {
+        let (options, i) = self.choice.as_ref()?;
+        options.get(*i).map(String::as_str)
+    }
+
+    /// Select the next option of a choice, or the previous option when
+    /// `back` is true. The list is a ring.
+    pub fn cycle(&mut self, back: bool) {
+        if let Some((options, i)) = &mut self.choice {
+            let n = options.len().max(1);
+            *i = if back { (*i + n - 1) % n } else { (*i + 1) % n };
         }
     }
 
@@ -530,6 +593,7 @@ impl Field {
             input: TextInput::new(text),
             secret: false,
             check: None,
+            choice: None,
         }
     }
 }
@@ -732,10 +796,12 @@ impl Dialog {
 
     /// Change the state of the checkbox at `index`.
     pub fn toggle(&mut self, index: usize) {
-        if let Some(f) = self.fields.get_mut(index)
-            && let Some(on) = f.check
-        {
-            f.check = Some(!on);
+        if let Some(f) = self.fields.get_mut(index) {
+            if let Some(on) = f.check {
+                f.check = Some(!on);
+            } else {
+                f.cycle(false);
+            }
         }
     }
 
@@ -744,11 +810,15 @@ impl Dialog {
         let ring = nf + self.buttons.len();
         let focus = self.focused_field();
         if let Some(i) = focus
-            && self.fields[i].check.is_some()
+            && self.fields[i].is_toggle()
         {
             match action {
                 DialogAction::Char(' ') => {
                     self.toggle(i);
+                    return Outcome::Open;
+                }
+                DialogAction::Left | DialogAction::Right if self.fields[i].choice.is_some() => {
+                    self.fields[i].cycle(action == DialogAction::Left);
                     return Outcome::Open;
                 }
                 DialogAction::Char(c) => {
@@ -839,7 +909,7 @@ impl Dialog {
     /// The input line or the field that has the focus, if one exists.
     pub fn focused_input_mut(&mut self) -> Option<&mut TextInput> {
         if let Some(i) = self.focused_field()
-            && self.fields[i].check.is_some()
+            && self.fields[i].is_toggle()
         {
             return None;
         }

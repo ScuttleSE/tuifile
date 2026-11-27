@@ -30,6 +30,7 @@ use crate::{
     ops::{JobInfo, JobState},
     panel::{Panel, Row},
     preview::{Body, Preview},
+    syncview::{self, SyncPreview},
     theme::Theme,
     viewer::{Content, HEX_WIDTH, ViewMode, Viewer, wrap_cells},
 };
@@ -197,6 +198,9 @@ fn draw_screen(frame: &mut Frame, app: &App) {
     if let Some(m) = &app.multi_rename {
         draw_multi_rename(frame, area, m, t);
     }
+    if let Some(v) = &app.syncview {
+        draw_sync_view(frame, area, v, t);
+    }
     draw_menu_bar_drop(frame, app);
     if let Some(m) = &app.theme_menu {
         draw_theme_menu(frame, area, m, &app.themes, t);
@@ -228,6 +232,212 @@ fn draw_screen(frame: &mut Frame, app: &App) {
         let d = progress_dialog(r, others, app.progress_selected);
         draw_dialog(frame, area, &d, t);
     }
+}
+
+/// The rows of the list of the sync preview: the area below the header
+/// and above the two footer lines.
+fn sync_rows_rect(screen: Rect) -> Rect {
+    Rect {
+        x: screen.x + 1,
+        y: screen.y + 2,
+        width: screen.width.saturating_sub(2),
+        height: screen.height.saturating_sub(5),
+    }
+}
+
+/// The number of rows that the sync preview shows.
+pub fn sync_rows(screen: Rect) -> usize {
+    usize::from(sync_rows_rect(screen).height).max(1)
+}
+
+/// The place in the list of the sync preview at a cell, if any. The
+/// place counts from the first row that shows.
+pub fn sync_row_at(screen: Rect, col: u16, row: u16) -> Option<usize> {
+    let a = sync_rows_rect(screen);
+    (col >= a.x && col < a.x + a.width && row >= a.y && row < a.y + a.height)
+        .then(|| usize::from(row - a.y))
+}
+
+fn sync_action_color(a: syncview::SyncSymbol, t: &Theme) -> ratatui::style::Color {
+    use syncview::SyncSymbol as S;
+    match a {
+        S::Right => t.accent,
+        S::Left => t.accent2,
+        S::Delete => t.crit,
+        S::Conflict => t.warn,
+        S::Equal => t.dim,
+        S::None => t.muted,
+    }
+}
+
+/// Draw the sync preview in place of the two panels.
+fn draw_sync_view(frame: &mut Frame, screen: Rect, v: &SyncPreview, t: &Theme) {
+    if screen.width < 20 || screen.height < 8 {
+        return;
+    }
+    let base = base_style(t);
+    let title = format!(
+        " Synchronize: {}  ⇄  {} ",
+        path_label(&v.left.path),
+        path_label(&v.right.path)
+    );
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(t.accent))
+        .title(Span::styled(
+            fit_left(&title, usize::from(screen.width.saturating_sub(4))),
+            Style::default().fg(t.accent).add_modifier(Modifier::BOLD),
+        ))
+        .style(base);
+    frame.render_widget(Clear, screen);
+    frame.render_widget(block, screen);
+    let width = usize::from(screen.width.saturating_sub(2));
+    let names = width.saturating_sub(SYNC_FIXED_WIDTH) / 2;
+    let line_of = |left: [&str; 3], act: &str, right: [&str; 3]| {
+        format!(
+            "{} {} {} {} {} {} {}",
+            fit(left[0], names),
+            fit_right(left[1], 8),
+            fit(left[2], 16),
+            fit(act, 3),
+            fit(right[2], 16),
+            fit_right(right[1], 8),
+            fit(right[0], names),
+        )
+    };
+    let header = line_of(["Left", "Size", "Date"], "", ["Right", "Size", "Date"]);
+    frame.render_widget(
+        Paragraph::new(Line::from(Span::styled(
+            fit(&format!(" {header}"), width),
+            Style::default().fg(t.muted),
+        ))),
+        Rect {
+            x: screen.x + 1,
+            y: screen.y + 1,
+            width: screen.width.saturating_sub(2),
+            height: 1,
+        },
+    );
+    let list = sync_rows_rect(screen);
+    let mut lines = Vec::new();
+    for (place, &i) in v
+        .visible()
+        .iter()
+        .enumerate()
+        .skip(v.top())
+        .take(usize::from(list.height))
+    {
+        let row = &v.plan.rows[i];
+        let side = |e: &Option<Entry>| match e {
+            Some(e) => {
+                let size = match e.kind() {
+                    EntryKind::Dir => "<DIR>".to_string(),
+                    _ => human_size(e.size()),
+                };
+                (
+                    safe_name(&row.path.to_string_lossy()).to_string(),
+                    size,
+                    syncview::time_text(e.mtime()),
+                )
+            }
+            None => (String::new(), String::new(), String::new()),
+        };
+        let (ln, ls, lt) = side(&row.left);
+        let (rn, rs, rt) = side(&row.right);
+        let text = line_of([&ln, &ls, &lt], syncview::symbol(row), [&rn, &rs, &rt]);
+        let mark = if v.is_marked(i) { '*' } else { ' ' };
+        let cursor = place == v.cursor();
+        let mut style = if v.is_marked(i) {
+            base.fg(t.marked)
+        } else if row.state == tuifile_core::sync::SyncState::Equal {
+            base.fg(t.dim)
+        } else {
+            base
+        };
+        if cursor {
+            style = Style::default().fg(t.fg).bg(t.cursor);
+        }
+        // The text has the action in the middle. Draw it in its own color.
+        let before = names + 1 + 8 + 1 + 16 + 1;
+        let (head, rest) = split_columns(&text, before);
+        let (act, tail) = split_columns(&rest, 3);
+        let mut act_style = Style::default().fg(sync_action_color(syncview::symbol_kind(row), t));
+        if cursor {
+            act_style = act_style.bg(t.cursor).add_modifier(Modifier::BOLD);
+        }
+        lines.push(Line::from(vec![
+            Span::styled(mark.to_string(), style),
+            Span::styled(head, style),
+            Span::styled(act, act_style),
+            Span::styled(tail, style),
+        ]));
+    }
+    frame.render_widget(Paragraph::new(lines).style(base), list);
+    let counts = v.counts();
+    let flag = |i: usize, name: &str| {
+        format!("{} {name}[{}]", i + 1, if v.filters[i] { 'x' } else { ' ' })
+    };
+    let status = if v.running {
+        "The sync job runs.".to_string()
+    } else {
+        format!(
+            "{} copies, {} deletes, {}  Rows {} of {}  Marked {}",
+            counts.copies,
+            counts.deletes,
+            status_size(counts.bytes),
+            v.visible().len(),
+            v.plan.rows.len(),
+            v.mark_count()
+        )
+    };
+    let filters = format!(
+        "{} {} {} {} {}",
+        flag(0, "Equal"),
+        flag(1, "→"),
+        flag(2, "←"),
+        flag(3, "Delete"),
+        flag(4, "Other")
+    );
+    let footer = Rect {
+        x: screen.x + 1,
+        y: list.y + list.height,
+        width: screen.width.saturating_sub(2),
+        height: 2,
+    };
+    let hint = "→ Copy right  ← Copy left  Space None  Del Delete  Ins Mark  F5 Run  Esc Close";
+    frame.render_widget(
+        Paragraph::new(vec![
+            Line::from(vec![
+                Span::styled(format!(" {status}  "), base),
+                Span::styled(filters, Style::default().fg(t.muted)),
+            ]),
+            Line::from(Span::styled(
+                format!(" {}", fit(hint, width.saturating_sub(1))),
+                Style::default().fg(t.muted),
+            )),
+        ])
+        .style(base),
+        footer,
+    );
+}
+
+/// The width of the columns of a row of the sync preview, without the
+/// two names: the sizes, the times, the action and the spaces.
+const SYNC_FIXED_WIDTH: usize = 8 + 16 + 3 + 16 + 8 + 6 + 1;
+
+/// Split a string after `columns` display columns.
+fn split_columns(s: &str, columns: usize) -> (String, String) {
+    let mut used = 0;
+    let mut cut = s.len();
+    for (i, c) in s.char_indices() {
+        let w = c.width().unwrap_or(0);
+        if used + w > columns {
+            cut = i;
+            break;
+        }
+        used += w;
+    }
+    (s[..cut].to_string(), s[cut..].to_string())
 }
 
 /// The area of the job list. Its height follows the number of jobs.
@@ -986,7 +1196,7 @@ pub fn column_at(col: u16, width: u16) -> Option<SortKey> {
 /// The number of rows of a field of a form: a label and an input line,
 /// or one row for a checkbox.
 fn field_rows(f: &crate::dialog::Field) -> usize {
-    if f.check.is_some() { 1 } else { 2 }
+    if f.is_toggle() { 1 } else { 2 }
 }
 
 /// Draw a dialog in the center of `area`. All dialogs use this layout.
@@ -1033,6 +1243,20 @@ pub fn draw_dialog(frame: &mut Frame, area: Rect, d: &Dialog, t: &Theme) {
             lines.push(Line::from(vec![
                 Span::styled(" ", base),
                 Span::styled(fit(&format!("{mark} {}", f.label), w), style),
+            ]));
+            continue;
+        }
+        if let Some(option) = f.option_text() {
+            let style = if d.focused_field() == Some(i) {
+                Style::default()
+                    .fg(t.bg.unwrap_or(ratatui::style::Color::Black))
+                    .bg(t.accent)
+            } else {
+                base
+            };
+            lines.push(Line::from(vec![
+                Span::styled(" ", base),
+                Span::styled(fit(&format!("‹ {option} › {}", f.label), w), style),
             ]));
             continue;
         }
@@ -2514,7 +2738,7 @@ fn date_text(e: &Entry) -> String {
     time.format("%Y-%m-%d %H:%M").to_string()
 }
 
-fn status_size(bytes: u64) -> String {
+pub fn status_size(bytes: u64) -> String {
     if bytes < 1000 {
         format!("{bytes} B")
     } else {
@@ -2782,6 +3006,70 @@ mod tests {
         }
         term.draw(|f| draw(f, &app)).unwrap();
         assert!(screen(&term).contains("10:usr"));
+    }
+
+    #[test]
+    fn sync_view_draws_rows_and_the_footer() {
+        use tuifile_core::Location;
+        use tuifile_core::sync::{
+            Direction, SyncAction, SyncOptions, SyncPlan, SyncRow, SyncState, WalkOptions,
+        };
+        let e = |name: &str| {
+            Entry::new(
+                Box::<OsStr>::from(OsStr::new(name)),
+                EntryKind::File,
+                2048,
+                1_700_000_000,
+                0,
+                0o644,
+            )
+        };
+        let rows = vec![
+            SyncRow {
+                path: "a.txt".into(),
+                left: Some(e("a.txt")),
+                right: None,
+                state: SyncState::LeftOnly,
+                action: SyncAction::CopyRight,
+            },
+            SyncRow {
+                path: "b.txt".into(),
+                left: None,
+                right: Some(e("b.txt")),
+                state: SyncState::RightOnly,
+                action: SyncAction::DeleteRight,
+            },
+        ];
+        let settings = crate::syncview::SyncSettings {
+            opts: SyncOptions {
+                method: tuifile_core::compare::Method::Time,
+                direction: Direction::LeftToRight,
+                delete: true,
+            },
+            walk: WalkOptions::default(),
+            verify: false,
+        };
+        let mut app = app_with_entries();
+        app.syncview = Some(SyncPreview::new(
+            settings,
+            Location::local("/l"),
+            Location::local("/r"),
+            [true, true],
+            SyncPlan { rows },
+        ));
+        let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
+        term.draw(|f| draw(f, &app)).unwrap();
+        let text = screen(&term);
+        assert!(text.contains("Synchronize: /l"), "{text}");
+        assert!(text.contains("a.txt"));
+        assert!(text.contains("→"));
+        assert!(text.contains("×→"));
+        assert!(text.contains("1 copies, 1 deletes"), "{text}");
+        assert!(text.contains("1 Equal[ ]"));
+        for (w, h) in [(0, 0), (10, 5), (19, 7), (40, 8), (60, 12)] {
+            let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+            term.draw(|f| draw(f, &app)).unwrap();
+        }
     }
 
     #[test]

@@ -4,7 +4,8 @@ use tuifile_core::SortKey;
 
 use crate::{
     dialog::DialogAction, help::HelpAction, joblist::JobListAction, menu::MenuAction,
-    menubar::MenuBarAction, multi_rename::RenameAction, panel::PanelId, viewer::ViewerAction,
+    menubar::MenuBarAction, multi_rename::RenameAction, panel::PanelId, syncview::SyncViewAction,
+    viewer::ViewerAction,
 };
 
 /// An action of the quick filter line.
@@ -222,6 +223,10 @@ pub enum Action {
     MultiRenameDialog(RenameAction),
     /// Open the dialog that compares the directories of the two panels.
     Compare,
+    /// Open the dialog that synchronizes the directories of the two panels.
+    Synchronize,
+    /// An action in the sync preview.
+    SyncView(SyncViewAction),
     /// Show or hide the preview panel.
     PreviewPanel,
     /// Scroll the preview panel by a number of rows. A negative number scrolls up.
@@ -245,7 +250,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 65] = [
+const NAMED: [(&str, Action); 66] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -306,6 +311,7 @@ const NAMED: [(&str, Action); 65] = [
     ("quick_filter", Action::QuickFilter),
     ("multi_rename", Action::MultiRename),
     ("compare", Action::Compare),
+    ("synchronize", Action::Synchronize),
     ("preview_panel", Action::PreviewPanel),
     ("edit_config", Action::EditConfig),
     ("menu_bar", Action::MenuBar),
@@ -428,6 +434,8 @@ impl Action {
             Self::MultiRename => "Open the multi-rename dialog for the selected entries.",
             Self::MultiRenameDialog(a) => a.description(),
             Self::Compare => "Compare the directories of the two panels.",
+            Self::Synchronize => "Synchronize the directories of the two panels.",
+            Self::SyncView(a) => a.description(),
             Self::PreviewPanel => "Show or hide the preview panel.",
             Self::PreviewScroll(_) => "Scroll the preview panel.",
             Self::EditConfig => "Edit the config file with the editor.",
@@ -477,6 +485,8 @@ mod tests {
             Action::Viewer(ViewerAction::Close),
             Action::Help(HelpAction::Char('a')),
             Action::JobList(JobListAction::Select(0)),
+            Action::SyncView(SyncViewAction::Filter(0)),
+            Action::Synchronize,
         ];
         for action in nested {
             assert!(!action.description().is_empty(), "{action:?}");

@@ -12,6 +12,7 @@ use crate::{
     menu::MenuAction,
     menubar::MenuBarAction,
     multi_rename::RenameAction,
+    syncview::SyncViewAction,
     viewer::ViewerAction,
 };
 
@@ -288,6 +289,7 @@ impl Keymap {
             (KeyCode::Char('s'), ctrl, Action::QuickFilter),
             (KeyCode::Char('m'), ctrl, Action::MultiRename),
             (KeyCode::F(2), shift, Action::Compare),
+            (KeyCode::F(2), ctrl, Action::Synchronize),
             (KeyCode::Char('q'), KeyModifiers::ALT, Action::PreviewPanel),
         ];
         for (code, modifiers, action) in table {
@@ -495,6 +497,36 @@ impl Keymap {
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), Action::JobList(action));
+        }
+        k
+    }
+
+    /// Make the keymap of the sync preview.
+    pub fn sync_view() -> Self {
+        let none = KeyModifiers::NONE;
+        let mut k = Self::default();
+        let mut table = vec![
+            (KeyCode::Up, SyncViewAction::Up),
+            (KeyCode::Down, SyncViewAction::Down),
+            (KeyCode::PageUp, SyncViewAction::PageUp),
+            (KeyCode::PageDown, SyncViewAction::PageDown),
+            (KeyCode::Home, SyncViewAction::Home),
+            (KeyCode::End, SyncViewAction::End),
+            (KeyCode::Right, SyncViewAction::CopyRight),
+            (KeyCode::Left, SyncViewAction::CopyLeft),
+            (KeyCode::Char(' '), SyncViewAction::Skip),
+            (KeyCode::Delete, SyncViewAction::Delete),
+            (KeyCode::Insert, SyncViewAction::Mark),
+            (KeyCode::F(5), SyncViewAction::Run),
+            (KeyCode::Enter, SyncViewAction::Run),
+            (KeyCode::Esc, SyncViewAction::Close),
+            (KeyCode::F(10), SyncViewAction::Close),
+        ];
+        for (i, c) in ('1'..='5').enumerate() {
+            table.push((KeyCode::Char(c), SyncViewAction::Filter(i)));
+        }
+        for (code, action) in table {
+            k.bind(KeyChord::new(code, none), Action::SyncView(action));
         }
         k
     }
@@ -745,6 +777,37 @@ mod tests {
         assert_eq!(
             k.action(&key(KeyCode::Char('q'), KeyModifiers::ALT)),
             Some(Action::PreviewPanel)
+        );
+    }
+
+    #[test]
+    fn synchronize_key() {
+        let k = Keymap::double_commander();
+        assert_eq!(
+            k.action(&key(KeyCode::F(2), KeyModifiers::CONTROL)),
+            Some(Action::Synchronize)
+        );
+    }
+
+    #[test]
+    fn sync_view_keys() {
+        let k = Keymap::sync_view();
+        let a = |c| k.action(&key(c, KeyModifiers::NONE));
+        assert_eq!(
+            a(KeyCode::Right),
+            Some(Action::SyncView(SyncViewAction::CopyRight))
+        );
+        assert_eq!(
+            a(KeyCode::Char('3')),
+            Some(Action::SyncView(SyncViewAction::Filter(2)))
+        );
+        assert_eq!(
+            a(KeyCode::F(5)),
+            Some(Action::SyncView(SyncViewAction::Run))
+        );
+        assert_eq!(
+            a(KeyCode::Esc),
+            Some(Action::SyncView(SyncViewAction::Close))
         );
     }
 

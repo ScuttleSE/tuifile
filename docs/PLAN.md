@@ -1378,8 +1378,9 @@ Commands. Ctrl+F2 has no function in Double Commander.
 | Hidden entries | On | Include the entries with a name that starts with `.`. |
 | Verify after the copy | Off | Compare the BLAKE3 hash of the source and the target of each copy. |
 
-The field Delete is not available for the direction Both. A panel with
-an archive can only be the source. When an archive is in the target
+The field Delete has no effect for the direction Both. The dialog
+shows only the directions that the panels allow. A panel with an
+archive can only be the source. When an archive is in the target
 panel, the dialog shows an error. With an archive in a panel, only one
 direction is available. The search tab, the trash and the panels of
 the same directory give an error.
