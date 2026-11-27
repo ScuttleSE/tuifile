@@ -40,9 +40,9 @@ use crate::{
     clipboard,
     compare::{self, CompareRun},
     dialog::{
-        COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS,
-        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TextInput,
-        Tone, transfer_field,
+        COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_BUTTONS, DELETE_QUEUE_BUTTONS, Dialog,
+        DialogAction, ERROR_BUTTONS, EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome,
+        PROGRESS_BUTTONS, Purpose, TextInput, Tone, transfer_field,
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
@@ -3504,7 +3504,7 @@ impl App {
                     format!("Delete {what} permanently?"),
                     "You cannot restore the entries.".to_string(),
                 ],
-                &DELETE_BUTTONS,
+                &DELETE_QUEUE_BUTTONS,
                 Tone::Danger,
                 Purpose::Delete { paths },
             )
@@ -3512,7 +3512,7 @@ impl App {
             Dialog::confirm(
                 "Trash",
                 vec![format!("Move {what} to the trash?")],
-                &crate::dialog::OK_CANCEL,
+                &crate::dialog::TRASH_BUTTONS,
                 Tone::Warn,
                 Purpose::Trash { paths },
             )
@@ -3608,8 +3608,14 @@ impl App {
             self.handle_viewer_action(ViewerAction::SearchNext);
             return;
         }
+        let queued = matches!(
+            (&purpose, button),
+            (Purpose::Transfer { .. }, Some(2))
+                | (Purpose::Delete { .. }, Some(2))
+                | (Purpose::Trash { .. }, Some(1))
+        );
         let (spec, select) = match (purpose, button) {
-            (Purpose::Transfer { mode, sources }, Some(b @ (0 | 1))) => {
+            (Purpose::Transfer { mode, sources }, Some(b @ (0..=2))) => {
                 let text = text.trim();
                 if text.is_empty() {
                     return;
@@ -3706,8 +3712,8 @@ impl App {
                 };
                 (spec, None)
             }
-            (Purpose::Delete { paths }, Some(1)) => (JobSpec::Delete { paths }, None),
-            (Purpose::Trash { paths }, Some(0)) => (JobSpec::Trash { paths }, None),
+            (Purpose::Delete { paths }, Some(1 | 2)) => (JobSpec::Delete { paths }, None),
+            (Purpose::Trash { paths }, Some(0 | 1)) => (JobSpec::Trash { paths }, None),
             (Purpose::MakeDir { dir }, Some(0)) => {
                 if !self.valid_name(text) {
                     return;
@@ -3738,11 +3744,17 @@ impl App {
             }
             _ => return,
         };
-        self.push_job(Job {
+        let placement = if queued {
+            Placement::Queue(1)
+        } else {
+            Placement::Now
+        };
+        let job = Job {
             spec,
             source_panel: Some(self.active),
             select,
-        });
+        };
+        self.push_job_at(job, placement);
     }
 
     /// Show the result of a job and read the directories again.
@@ -4902,6 +4914,34 @@ mod tests {
                 paths: vec![d.join("a")]
             }
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn add_to_queue_puts_the_delete_in_queue_1() {
+        use crate::ops::Placement;
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        std::fs::write(d.join("a"), "a").expect("write");
+        std::fs::write(d.join("b"), "b").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "a");
+        app.handle_action(Action::Delete);
+        app.handle_input(key(KeyCode::Char('q')));
+        assert!(app.dialogs.is_empty());
+        let j = &app.jobs.jobs()[0];
+        assert_eq!(j.placement, Placement::Queue(1));
+        assert!(matches!(j.job.spec, JobSpec::Delete { .. }));
+        // "Delete" starts the job immediately.
+        put_cursor_on(&mut app, "b");
+        app.handle_action(Action::Delete);
+        app.handle_input(key(KeyCode::Char('d')));
+        assert_eq!(app.jobs.jobs()[1].placement, Placement::Now);
+        run_jobs(&mut app, &mut rx).await;
+        assert!(!d.join("a").exists());
+        assert!(!d.join("b").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]
