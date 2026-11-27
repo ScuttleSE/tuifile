@@ -1584,6 +1584,11 @@ job with the name "Sync" and the two roots.
 - The tree walk keeps the time of an entry with a precision of one
   second. A change of a file that keeps the size and occurs in the same
   second is not visible to rule 3.
+- Rule 3 reads the metadata of an entry, and then the delete uses the
+  path of the entry. Another program can change the entry between
+  these two steps. The time between them is short.
+- The tests of the sync job do not stop the job in the middle of a
+  file. The tests of the copy engines do this.
 - The search tab and the trash are not available.
 
 ## Preview panel
