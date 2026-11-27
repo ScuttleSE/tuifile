@@ -4,7 +4,7 @@
 |---|---|
 | Milestone | 15. File operations |
 | Commit | `d7f356b` |
-| Result | Open |
+| Result | Approved |
 
 The result is one of these values: Open, Approved, Changes necessary.
 
@@ -61,4 +61,5 @@ Give your opinion on these subjects. Write a note in the column "Note".
 
 ## Changes from this UAT
 
-<The agent writes the changes and their commits here.>
+The user approved the UAT. No changes are necessary.
+

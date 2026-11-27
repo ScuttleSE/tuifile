@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | 15. Next step: UAT 20. `docs/uat/20-file-operations-2.md`. UAT 18 is open. Do it after milestone 20. |
+| Current milestone | 16. Next step: write the steps of milestone 16. UAT 18 is open. Do it after milestone 20. |
 | Latest handoff | `docs/handoff/0073-secure-delete.md` |
 
 ## Milestones
@@ -24,7 +24,7 @@
 | 12 | Complete |
 | 13 | Complete |
 | 14 | Complete |
-| 15 | Started |
+| 15 | Complete |
 | 16 | Planned |
 | 17 | Planned |
 | 18 | Planned |
@@ -50,7 +50,7 @@ rules:
 | 15.2 | `tuifile-core` and `tuifile`: the copy options in the dialogs of F5 and F6. Rename with a pattern, keep the owner, the permissions and the times, links. Integrity tests. Review by Opus. | Complete |
 | 15.3 | `tuifile-core` and `tuifile`: split and combine as jobs, with a checksum file. Menu choices. Integrity tests. Review by Opus. | Complete |
 | 15.4 | `tuifile-core` and `tuifile`: secure delete as a job. The number of passes. A warning for SSDs and copy-on-write file systems. Menu choice. Tests. | Complete |
-| UAT 20 | The user tests milestone 15. `docs/uat/20-file-operations-2.md`. | Open |
+| UAT 20 | The user tests milestone 15. `docs/uat/20-file-operations-2.md`. | Approved |
 
 ## Steps of milestone 14
 
@@ -278,4 +278,4 @@ to 2.6.
 | 17 | Key trash, directory sizes, long names | Approved |
 | 18 | Refresh in one step | Open. Do it after milestone 20. |
 | 19 | Text selection and clipboard | Approved |
-| 20 | 15 | Open |
+| 20 | 15 | Approved |
