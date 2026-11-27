@@ -2260,8 +2260,9 @@ fn tab_bar(panel: &Panel, active_panel: bool, width: usize, t: &Theme) -> Line<'
         .iter()
         .enumerate()
         .map(|(i, tab)| {
-            if tab.location().vfs.search().is_some() {
-                return format!(" {}:Search ", i + 1);
+            if let Some(s) = tab.location().vfs.search() {
+                let label = if s.is_stash() { "Stash" } else { "Search" };
+                return format!(" {}:{label} ", i + 1);
             }
             let shown = std::path::PathBuf::from(tab.location().display());
             let name = shown
@@ -2312,6 +2313,9 @@ fn panel_title(tab: &crate::panel::Tab) -> String {
     let Some(s) = tab.location().vfs.search() else {
         return tab.location().display();
     };
+    if s.is_stash() {
+        return format!("Stash · {} entries", tab.entry_count());
+    }
     let mut title = format!("{} · {} found", s.title(), tab.entry_count());
     if s.errors() > 0 {
         title.push_str(&format!(" · {} errors", s.errors()));

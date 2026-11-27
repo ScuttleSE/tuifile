@@ -104,6 +104,9 @@ pub const MENUS: [Menu; 6] = [
             item("Connect…", Action::Connect),
             item("Disconnect", Action::Disconnect),
             item("Jobs…", Action::ShowJobs),
+            item("Add to stash", Action::AddToStash),
+            item("Show stash", Action::ShowStash),
+            item("Remove from stash", Action::RemoveFromStash),
         ],
     },
     Menu {

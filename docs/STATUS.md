@@ -44,7 +44,7 @@ The stash and the search, part 2. Read the sections "Search" and
 | 18.2 | `tuifile-core`: the filters for size, age and permissions, the depth, hexadecimal bytes, files without the text and `find::run_vfs`. Tests. | Complete |
 | 18.3 | `tuifile-core`: `SearchVfs` in all VFS types and the stash. Tests. | Complete |
 | 18.4 | `tuifile`: the new fields of the find dialog, the search in archives and on servers, and the search templates. Tests. | Complete |
-| 18.5 | `tuifile`: the stash actions, the stash tab and the menu choices. Tests. | Planned |
+| 18.5 | `tuifile`: the stash actions, the stash tab and the menu choices. Tests. | Complete |
 | UAT 23 | The user tests milestone 18. `docs/uat/23-stash-search-2.md`. | Planned |
 
 ## Steps of milestone 17

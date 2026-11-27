@@ -29,6 +29,7 @@ use tuifile_core::{DEFAULT_BATCH, Entry, Location, SortKey, SortOrder, Vfs, VfsE
 mod connect;
 mod dnd;
 mod find_dialog;
+mod stash;
 
 pub use connect::{AppPrompter, Prompt, Session, connect_session};
 use connect::{RemoteState, ViewKey, remote_key, tab_local_dir};
@@ -647,6 +648,8 @@ pub struct App {
     searches: Vec<Arc<SearchVfs>>,
     /// The search templates.
     pub find_templates: Vec<crate::state::FindTemplate>,
+    /// The stash. Each stash tab shows it.
+    stash: Arc<SearchVfs>,
     /// The multi-rename dialog, when it is open. It covers the panels.
     pub multi_rename: Option<MultiRename>,
     rename_keys: Keymap,
@@ -748,6 +751,7 @@ impl App {
             dir_menu: None,
             hotlist: plan.hotlist.clone(),
             find_templates: plan.find_templates.clone(),
+            stash: Arc::new(SearchVfs::new_stash(expand_home("~"))),
             connect_menu: None,
             connections: Vec::new(),
             remote: RemoteState::default(),
@@ -1130,6 +1134,9 @@ impl App {
                 self.sync_preview(Duration::ZERO);
             }
             Action::PreviewScroll(delta) => self.preview.scroll(delta),
+            Action::AddToStash => self.add_to_stash(),
+            Action::ShowStash => self.show_stash(),
+            Action::RemoveFromStash => self.remove_from_stash(),
             Action::MultiRenameDialog(a) => self.handle_multi_rename_action(a),
             Action::QuickFilter => self.panels[id].tab_mut().open_filter(),
             Action::Filter(a) => self.handle_filter_action(a, page),
@@ -7441,6 +7448,75 @@ mod tests {
         app.dialogs[0].fields[find_dialog::field::NAMES].input = TextInput::new("");
         push_button(&mut app, find_dialog::button::SAVE);
         assert!(app.find_templates.is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stash_adds_shows_and_removes_entries() {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = dir.path();
+        std::fs::create_dir(d.join("sub")).expect("mkdir");
+        std::fs::write(d.join("a.txt"), b"x").expect("write");
+        std::fs::write(d.join("sub/b.txt"), b"yy").expect("write");
+        let (mut app, mut rx) = App::new(d.to_path_buf());
+        app.set_screen_size(200, 30);
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let alt = |c| Input::Key(KeyEvent::new(c, KeyModifiers::ALT));
+
+        put_cursor_on(&mut app, "a.txt");
+        app.handle_input(alt(KeyCode::Char('a')));
+        app.handle_input(alt(KeyCode::Char('a')));
+        assert_eq!(app.stash.count(), 1);
+        app.navigate(Some((Location::local(d.join("sub")), None)));
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "b.txt");
+        app.handle_input(alt(KeyCode::Char('a')));
+        assert_eq!(app.stash.count(), 2);
+
+        app.handle_input(alt(KeyCode::Char('s')));
+        settle(&mut app, &mut rx).await;
+        assert!(app.shows_stash(0));
+        let a = d.join("a.txt").display().to_string();
+        let b = d.join("sub/b.txt").display().to_string();
+        let mut shown = names(app.panels[0].tab());
+        shown.sort();
+        assert_eq!(shown, [a.clone(), b.clone()]);
+        let mut term = Terminal::new(TestBackend::new(200, 30)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(text.contains("Stash · 2 entries"), "{text}");
+        assert!(text.contains(":Stash"), "{text}");
+        // The stash is a local list. The targets are the real paths.
+        put_cursor_on(&mut app, &b);
+        assert_eq!(app.target_paths(), [d.join("sub/b.txt")]);
+        // The stash cannot be a target. Backspace does nothing.
+        app.handle_input(key(KeyCode::Backspace));
+        settle(&mut app, &mut rx).await;
+        assert!(app.shows_stash(0));
+        app.handle_input(key(KeyCode::F(7)));
+        assert!(app.dialogs.is_empty());
+
+        // Alt+S again selects the same tab.
+        let tabs = app.panels[0].tabs().len();
+        app.handle_input(alt(KeyCode::Char('s')));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[0].tabs().len(), tabs);
+
+        // Alt+Delete removes the entry from the stash, not the file.
+        put_cursor_on(&mut app, &b);
+        app.handle_input(alt(KeyCode::Delete));
+        settle(&mut app, &mut rx).await;
+        assert_eq!(names(app.panels[0].tab()), [a]);
+        assert!(d.join("sub/b.txt").exists());
+        // A file that does not exist now does not show.
+        std::fs::remove_file(d.join("a.txt")).expect("remove");
+        app.handle_action(Action::Refresh);
+        settle(&mut app, &mut rx).await;
+        assert!(names(app.panels[0].tab()).is_empty());
+        assert_eq!(app.stash.count(), 1);
+        // The state file keeps the home directory for the stash tab.
+        assert!(app.snapshot().left_tabs.iter().all(|p| p.is_absolute()));
     }
 
     #[tokio::test(flavor = "multi_thread")]

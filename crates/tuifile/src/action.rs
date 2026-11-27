@@ -229,6 +229,12 @@ pub enum Action {
     SyncView(SyncViewAction),
     /// Show or hide the preview panel.
     PreviewPanel,
+    /// Add the marked entries or the cursor entry to the stash.
+    AddToStash,
+    /// Show the stash in the active panel.
+    ShowStash,
+    /// Remove the marked entries or the cursor entry from the stash.
+    RemoveFromStash,
     /// Scroll the preview panel by a number of rows. A negative number scrolls up.
     PreviewScroll(isize),
     /// Edit the config file with the editor. Make the file when it does
@@ -250,7 +256,7 @@ pub enum Action {
 }
 
 /// The actions that the config can bind to a key, with their names.
-const NAMED: [(&str, Action); 66] = [
+const NAMED: [(&str, Action); 69] = [
     ("quit", Action::Quit),
     ("cursor_up", Action::CursorUp),
     ("cursor_down", Action::CursorDown),
@@ -313,6 +319,9 @@ const NAMED: [(&str, Action); 66] = [
     ("compare", Action::Compare),
     ("synchronize", Action::Synchronize),
     ("preview_panel", Action::PreviewPanel),
+    ("add_to_stash", Action::AddToStash),
+    ("show_stash", Action::ShowStash),
+    ("remove_from_stash", Action::RemoveFromStash),
     ("edit_config", Action::EditConfig),
     ("menu_bar", Action::MenuBar),
     ("about", Action::About),
@@ -437,6 +446,11 @@ impl Action {
             Self::Synchronize => "Synchronize the directories of the two panels.",
             Self::SyncView(a) => a.description(),
             Self::PreviewPanel => "Show or hide the preview panel.",
+            Self::AddToStash => "Add the selected entries to the stash.",
+            Self::ShowStash => "Show the stash in the active panel.",
+            Self::RemoveFromStash => {
+                "Remove the selected entries from the stash. The files do not change."
+            }
             Self::PreviewScroll(_) => "Scroll the preview panel.",
             Self::EditConfig => "Edit the config file with the editor.",
             Self::MenuBar => "Open the menu bar. During a search, stop the search.",

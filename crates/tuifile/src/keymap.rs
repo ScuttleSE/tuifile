@@ -291,6 +291,9 @@ impl Keymap {
             (KeyCode::F(2), shift, Action::Compare),
             (KeyCode::F(2), ctrl, Action::Synchronize),
             (KeyCode::Char('q'), KeyModifiers::ALT, Action::PreviewPanel),
+            (KeyCode::Char('a'), KeyModifiers::ALT, Action::AddToStash),
+            (KeyCode::Char('s'), KeyModifiers::ALT, Action::ShowStash),
+            (KeyCode::Delete, KeyModifiers::ALT, Action::RemoveFromStash),
         ];
         for (code, modifiers, action) in table {
             k.bind(KeyChord::new(code, modifiers), action);

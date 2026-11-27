@@ -390,6 +390,9 @@ The default keymap is the keymap of Double Commander.
 | Shift+F2 | Compare the directories of the two panels. |
 | Ctrl+F2 | Synchronize the directories of the two panels. |
 | Alt+Q | Show or hide the preview panel. |
+| Alt+A | Add the selected entries to the stash. |
+| Alt+S | Show the stash. |
+| Alt+Delete | Remove the selected entries from the stash. |
 | Ctrl+T / Ctrl+W | Open a tab. Close the tab. |
 | Ctrl+Tab / Ctrl+Shift+Tab | Go to the next tab. Go to the previous tab. |
 | Ctrl+Page Down / Ctrl+Page Up | Go to the next tab. Go to the previous tab. Many terminals do not send Ctrl+Tab. |
