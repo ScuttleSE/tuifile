@@ -108,6 +108,62 @@ before the user approves the result.
   panel and the active panel.
 - A command line option to open the paths in new tabs.
 
+### Job queue, part 2
+
+The job queue now runs one job at a time. The other jobs wait in one
+list. The user cannot see or change the list. Double Commander has more
+control:
+
+- Each copy, move and delete dialog has two buttons: "Start" and
+  "Add to queue". "Start" runs the job immediately, together with the
+  other jobs. "Add to queue" puts the job at the end of a queue.
+- There can be more than one queue. Each queue runs its jobs one after
+  the other. Different queues run at the same time.
+- An operations window lists all jobs. The user can pause a job,
+  continue it, stop it, change the order and move it to a different
+  queue.
+
+Add the same functions to tuifile:
+
+- A job list dialog that replaces F12. It shows the running jobs and
+  the jobs that wait.
+- Pause, continue and stop for each job.
+- Change the order of the jobs that wait.
+- More than one queue, and jobs that run immediately.
+- A limit for jobs that run at the same time on one disk or on one
+  connection.
+
+Ask the Opus model to design this change. The job queue is in
+`crates/tuifile/src/ops.rs`. The conflict dialog and the progress
+dialog must work with jobs that run at the same time. Obey the
+integrity rules in `docs/PLAN.md`.
+
+### Display in the style of lsd
+
+lsd (`https://github.com/lsd-rs/lsd`) is a version of `ls` with colors
+and icons. Add an lsd style as an option in the configuration file.
+The style changes the columns and the colors of the panels:
+
+- Columns: permissions, user, group, size, date and name. The user
+  selects the columns and their order.
+- Permissions: a color for `r`, `w` and `x`, and a color for no access.
+  Show the permissions as text or in octal.
+- User and group: one color each.
+- Size: a color for each size class (none, small, medium, large). Show
+  the size as bytes or in a short form.
+- Date: a color for each age (less than one hour, less than one day,
+  older). Show the date as a relative date, for example "2 hours ago",
+  if the user selects this.
+- Links: show the target of a link. Show a different color for a
+  broken link.
+- Git status: a column with the status of each file in a Git
+  repository.
+- Icons: use the icons and the names of the lsd icon set.
+
+lsd uses the Apache 2.0 license. Its default colors and icons are in
+`doc/samples/colors-sample.yaml` and `src/theme/icon.rs`. Make this
+feature together with "File colors by pattern".
+
 ## Rejected features
 
 Do not add these features.
