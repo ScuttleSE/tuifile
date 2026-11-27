@@ -132,6 +132,58 @@ important than speed.
 Test these rules. Use tests that cause errors, for example a full disk,
 a file without read permission and a stop in the middle of a copy.
 
+### Job queue
+
+The job queue runs each job in a blocking task. Each job has a
+placement:
+
+- "now": the job starts immediately. It runs together with the other
+  jobs.
+- "queue 1" to "queue 9": the job waits in the queue. A queue runs one
+  job at a time, in the order of the list. Different queues run at the
+  same time.
+
+The buttons "OK", "OK and check" and "Delete" give the placement "now".
+The button "Add to queue" in the dialogs of copy, move, delete and trash
+gives queue 1. Other jobs, for example pack and rename, use "now".
+
+Each job takes a place on its device before its work starts. The device
+is the disk of the target, or the server of a remote location. The
+config key `jobs_per_device` gives the number of places for each
+device. The default is 2. The range is 1 to 16. A job without a place
+has the state "waits for device".
+
+A pause applies at the next check of the stop signal. Thus a paused job
+keeps its files in a correct state. A stop ends a pause. A paused job
+keeps its place on the device. A paused job on a server can get a
+timeout. Then the job shows an error with retry.
+
+More than one job can ask a question. One question shows at a time.
+The next question shows after the answer.
+
+The progress dialog shows the first job that started. Its button "Stop"
+stops this job only.
+
+### Job list
+
+F12 opens the job list. Each row shows the number, the placement, the
+state, the name, the progress and the current file of a job. These keys
+apply:
+
+| Key | Function |
+|---|---|
+| Up, Down, Home, End | Select a job. |
+| Space, P | Pause the selected job, or continue it. |
+| Delete, S | Stop the selected job. A job that waits leaves the list. |
+| Ctrl+Up, `-` | Move the selected job that waits one place up. |
+| Ctrl+Down, `+` | Move the selected job that waits one place down. |
+| Q | Move the selected job that waits to the next placement. |
+| Esc, Enter, F10, F12 | Close the job list. |
+
+Only a job that waits can move. The order of the placements is "now",
+queue 1 to queue 9, then "now" again. A wheel scrolls the selection. A
+click selects a job.
+
 ### Copy options
 
 The dialogs of F5 and F6 for local directories have these fields. Tab
@@ -313,7 +365,7 @@ The default keymap is the keymap of Double Commander.
 | Delete / Shift+Delete | Move to the trash. Delete permanently. |
 | F9 | Start or stop follow mode of the viewer. |
 | F10 / Ctrl+Q | Quit. |
-| F12 | Show the progress dialog of the running job again. |
+| F12 | Show the job list. |
 | Alt+F5 | Pack the marked entries into an archive. |
 | Ctrl+C / Ctrl+X | Put the marked entries in the clipboard. A paste copies them or moves them. |
 | Ctrl+V | Copy or move the files of the clipboard to the active panel. |
@@ -619,6 +671,7 @@ frame. A `notify` watcher reads the file again after each change.
 | `[file_icons]` | More icons for extensions. See "Icons". | No changes. |
 | `trash` | `true` or `false`. `false` makes the action `trash` (F8, Delete) delete the entries permanently. A confirmation dialog shows each time. | `true` |
 | `size_base` | The base of the size units: `1000` or `1024`. The units are K, M and G for both bases. The panels, the status bar, the dialogs, the job progress and the viewer use it. The viewer uses the names `KiB` and `MiB` for 1024 and `KB` and `MB` for 1000. | 1024 |
+| `jobs_per_device` | The limit of jobs that run at the same time on one disk or one server. The range is 1 to 16. | 2 |
 | `font_size` | The size of the font in points, in window mode and in the viewer. A whole number from 4 to 100. `TUIFILE_FONT_SIZE` has priority in window mode. | 15 |
 
 When the config has `theme`, the theme menu does not change the theme

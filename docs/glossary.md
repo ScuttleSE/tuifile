@@ -26,6 +26,11 @@ use". The tool `doclint` finds these words.
 | **command palette** | A dialog that lists all actions. The user finds an action by name. | |
 | **job** | A file operation that runs in the background, for example a copy or an extraction. | |
 | **job queue** | The part of the program that runs the jobs and sends progress data to the TUI. | |
+| **queue** | A list of jobs in the job queue that run one after the other. There are nine queues. | |
+| **placement** | The place of a job in the job queue: "now" or one of the queues. | |
+| **job list** | The window that shows all jobs. F12 opens it. | "operations window" |
+| **device** | The disk or the server on which a job does its work. The config key `jobs_per_device` limits the jobs on one device. | |
+| **pause** | To stop a job for a time. The job continues when the user continues it. | |
 | **conflict** | A condition where the target of a job already exists. A conflict dialog asks the user for a decision. | |
 | **target pattern** | The pattern that gives the name of a target in a copy or a move, for example `*.bak`. `*` is the original name. | "rename pattern" |
 | **copy options** | The fields of the copy and the move dialog: the target pattern and the checkboxes for the owner, the permissions, the times and the links. | |
