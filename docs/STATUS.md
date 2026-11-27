@@ -2,7 +2,7 @@
 
 | Subject | Value |
 |---|---|
-| Current milestone | None. UAT 17, UAT 18 and UAT 19 are open. Next step: the user does UAT 17, UAT 18 and UAT 19. |
+| Current milestone | None. UAT 17, UAT 18 and UAT 19 are open. Next step: the user does UAT 17, UAT 18 and UAT 19. Then milestone 15 starts. |
 | Latest handoff | `docs/handoff/0068-text-selection-clipboard.md` |
 
 ## Milestones
@@ -24,6 +24,14 @@
 | 12 | Complete |
 | 13 | Complete |
 | 14 | Complete |
+| 15 | Planned |
+| 16 | Planned |
+| 17 | Planned |
+| 18 | Planned |
+| 19 | Planned |
+| 20 | Planned |
+
+`docs/BACKLOG.md` gives the content of milestones 15 to 20.
 
 ## Steps of milestone 14
 

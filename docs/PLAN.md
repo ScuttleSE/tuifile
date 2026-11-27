@@ -1311,6 +1311,17 @@ remote VFS use the same servers in the process of the test.
 | 12 | Add releases. `cargo xtask release` builds the binaries and uploads a release to Gitea. `cargo xtask push` pushes and then makes a release. The version is `0.1.N`. N is the number of commits after the tag `v0.1.0`. |
 | 13 | Add drag and drop. The user can drop files on a panel, drag files from a panel to other programs and drag files between the panels. |
 | 14 | Add icons from a Nerd Font in front of the names. |
+| 15 | Add file operations: split and combine files, secure delete, the copy options and the size units of 1000 or 1024. |
+| 16 | Add the job queue, part 2. Add the job list, pause and continue, the order of jobs, more than one queue and jobs that run at the same time. |
+| 17 | Add the synchronization of directories. |
+| 18 | Add the stash and the search, part 2. |
+| 19 | Add the display in the style of lsd, the file colors by pattern and the viewer, part 3. |
+| 20 | Add the single-instance mode and the command line options for the start paths. |
+
+`docs/BACKLOG.md` gives the content of milestones 15 to 20. Write the
+steps of a milestone in `docs/STATUS.md` when the milestone starts.
+The research for MTP is not part of a milestone. An agent can do it
+between two milestones.
 
 Each milestone ends with a UAT. The user tests the look and feel. The
 milestone is complete only when the user approves the UAT. `AGENTS.md`
