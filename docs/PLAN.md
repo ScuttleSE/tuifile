@@ -1535,12 +1535,15 @@ These rules keep the data safe:
    of a changed target is also a skipped copy.
 3. Before a replacement and before a delete, read the metadata of the
    target again. When the size, the time or the type changed after the
-   tree walk, ask the user. The choices are "Overwrite", "Skip", "Skip
-   all" and "Stop". The choice "Overwrite all" counts as "Overwrite" for
-   one entry. A delete of an entry that has a different type, for
-   example a file that is now a directory, gives an error. It never
-   deletes the new entry. The job reads the metadata again for each
-   group of 256 entries, just before their delete.
+   tree walk, ask the user. Before a replacement, the choices are
+   "Overwrite", "Skip", "Skip all" and "Stop". Before a delete, the
+   question is "The entry changed. Delete it?" and the choices are
+   "Delete", "Skip", "Skip all" and "Stop". The choice "Overwrite all"
+   counts as "Overwrite" for one entry. A delete of an entry that has a
+   different type, for example a file that is now a directory or a
+   link, gives an error. It never deletes the new entry. The job reads
+   the metadata again for each group of 256 entries, just before their
+   delete.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
 6. A delete of a directory does not remove the entries that the filter

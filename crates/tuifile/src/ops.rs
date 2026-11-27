@@ -234,6 +234,16 @@ pub enum Question {
     /// [`Answer::DeleteAnyway`]: true for "Delete anyway", false for
     /// "Stop". Only the sync job asks.
     DeleteAnyway(String),
+    /// An entry of a sync delete changed after the tree walk. The answer
+    /// is an [`Answer::Conflict`]. "Overwrite" means "Delete".
+    DeleteChanged {
+        /// The entry to delete.
+        path: PathBuf,
+        /// The size and the time at the tree walk, as text.
+        walked_info: String,
+        /// The size and the time now, as text.
+        now_info: String,
+    },
     /// The target exists. The answer is a [`ConflictChoice`].
     Conflict {
         /// The source.
@@ -396,6 +406,18 @@ impl Handler for ChannelHandler {
             dst: dst.to_path_buf(),
             src_info: vfs_entry_info(src_entry),
             dst_info: vfs_entry_info(dst_entry),
+        };
+        match self.ask(q) {
+            Some(Answer::Conflict(c)) => c,
+            _ => ConflictChoice::Stop,
+        }
+    }
+
+    fn delete_changed(&mut self, path: &Path, walked: &Entry, now: &Entry) -> ConflictChoice {
+        let q = Question::DeleteChanged {
+            path: path.to_path_buf(),
+            walked_info: vfs_entry_info(walked),
+            now_info: vfs_entry_info(now),
         };
         match self.ask(q) {
             Some(Answer::Conflict(c)) => c,
@@ -1410,7 +1432,7 @@ mod tests {
                 match question {
                     Question::Error(_) => q.answer(id, Answer::Error(ErrorChoice::Skip)),
                     Question::DeleteAnyway(_) => q.answer(id, Answer::DeleteAnyway(agree)),
-                    Question::Conflict { .. } => unreachable!(),
+                    Question::Conflict { .. } | Question::DeleteChanged { .. } => unreachable!(),
                 }
             })
             .await;

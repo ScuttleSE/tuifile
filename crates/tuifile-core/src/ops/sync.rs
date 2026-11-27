@@ -206,6 +206,10 @@ impl Handler for Inner<'_> {
     fn confirm_delete(&mut self, problems: usize) -> bool {
         self.h.confirm_delete(problems)
     }
+
+    fn delete_changed(&mut self, path: &Path, walked: &Entry, now: &Entry) -> ConflictChoice {
+        self.h.delete_changed(path, walked, now)
+    }
 }
 
 /// The answer of the check of a target before a delete.
@@ -557,10 +561,7 @@ impl Runner<'_> {
             return Ok(Check::Go);
         }
         let path = &loc.path;
-        match self
-            .w
-            .ask_changed(|h| h.conflict_entries(path, walked, path, &now))
-        {
+        match self.w.ask_changed(|h| h.delete_changed(path, walked, &now)) {
             ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => Ok(Check::Go),
             ConflictChoice::Stop => Err(Stop),
             _ => {

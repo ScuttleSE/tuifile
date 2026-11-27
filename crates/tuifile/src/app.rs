@@ -41,8 +41,9 @@ use crate::{
     compare::{self, CompareRun},
     dialog::{
         COMPARE_BUTTONS, CONFLICT_BUTTONS, DELETE_ANYWAY_BUTTONS, DELETE_BUTTONS,
-        DELETE_QUEUE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS, EditAction, FIND_BUTTONS, Field,
-        OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TextInput, Tone, transfer_field,
+        DELETE_CHANGED_BUTTONS, DELETE_QUEUE_BUTTONS, Dialog, DialogAction, ERROR_BUTTONS,
+        EditAction, FIND_BUTTONS, Field, OK_BUTTON, Outcome, PROGRESS_BUTTONS, Purpose, TextInput,
+        Tone, transfer_field,
     },
     external::{self, External, Programs},
     help::{Help, HelpAction},
@@ -2856,9 +2857,10 @@ impl App {
         let before = self.dialogs.len();
         let jobs = &self.jobs;
         self.dialogs.retain(|d| match d.purpose {
-            Purpose::JobError(i) | Purpose::JobConflict(i) | Purpose::JobDeleteAnyway(i) => {
-                jobs.get(i).is_some_and(|j| j.question.is_some())
-            }
+            Purpose::JobError(i)
+            | Purpose::JobConflict(i)
+            | Purpose::JobDeleteAnyway(i)
+            | Purpose::JobDeleteChanged(i) => jobs.get(i).is_some_and(|j| j.question.is_some()),
             _ => true,
         });
         if self.dialogs.len() != before {
@@ -2872,7 +2874,10 @@ impl App {
         let shown = self.dialogs.iter().any(|d| {
             matches!(
                 d.purpose,
-                Purpose::JobError(_) | Purpose::JobConflict(_) | Purpose::JobDeleteAnyway(_)
+                Purpose::JobError(_)
+                    | Purpose::JobConflict(_)
+                    | Purpose::JobDeleteAnyway(_)
+                    | Purpose::JobDeleteChanged(_)
             )
         });
         if shown {
@@ -2892,6 +2897,21 @@ impl App {
                 &DELETE_ANYWAY_BUTTONS,
                 Tone::Danger,
                 Purpose::JobDeleteAnyway(id),
+            ),
+            Question::DeleteChanged {
+                path,
+                walked_info,
+                now_info,
+            } => Dialog::confirm(
+                format!("{title}: the entry changed. Delete it?"),
+                vec![
+                    format!("Entry: {}", path.display()),
+                    format!("Now:            {now_info}"),
+                    format!("At the compare: {walked_info}"),
+                ],
+                &DELETE_CHANGED_BUTTONS,
+                Tone::Danger,
+                Purpose::JobDeleteChanged(id),
             ),
             Question::Conflict {
                 src,
@@ -3021,6 +3041,15 @@ impl App {
                     Some(1) => ConflictChoice::OverwriteAll,
                     Some(2) => ConflictChoice::Skip,
                     Some(3) => ConflictChoice::SkipAll,
+                    _ => ConflictChoice::Stop,
+                };
+                self.jobs.answer(id, Answer::Conflict(choice));
+            }
+            Purpose::JobDeleteChanged(id) => {
+                let choice = match button {
+                    Some(0) => ConflictChoice::Overwrite,
+                    Some(1) => ConflictChoice::Skip,
+                    Some(2) => ConflictChoice::SkipAll,
                     _ => ConflictChoice::Stop,
                 };
                 self.jobs.answer(id, Answer::Conflict(choice));
@@ -5222,6 +5251,73 @@ mod tests {
         run_jobs(&mut app, &mut rx).await;
         assert_eq!(std::fs::read(dst.join("a")).expect("read"), b"new");
         assert!(matches!(&app.status_message, Some((m, _)) if m == "Copy: complete"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_delete_of_a_changed_entry_asks_to_delete() {
+        use crossterm::event::KeyCode;
+        use tuifile_core::Location;
+        use tuifile_core::compare::Method;
+        use tuifile_core::ops::{Control, SyncJob};
+        use tuifile_core::sync::{Direction, SyncOptions, WalkOptions, plan, walk};
+        let (l, r) = (
+            tempfile::tempdir().expect("tempdir"),
+            tempfile::tempdir().expect("tempdir"),
+        );
+        std::fs::write(r.path().join("extra"), b"x").expect("write");
+        let (left, right) = (Location::local(l.path()), Location::local(r.path()));
+        let wo = WalkOptions::default();
+        let ctl = Control::new();
+        let tl = walk(left.vfs.clone(), l.path(), &wo, &ctl)
+            .await
+            .expect("walk");
+        let tr = walk(right.vfs.clone(), r.path(), &wo, &ctl)
+            .await
+            .expect("walk");
+        let o = SyncOptions {
+            method: Method::Size,
+            direction: Direction::LeftToRight,
+            delete: true,
+        };
+        let rows = plan(&tl, &tr, &o).rows;
+        std::fs::write(r.path().join("extra"), b"changed").expect("write");
+        let (mut app, mut rx) = App::new(l.path().to_path_buf());
+        app.push_job(Job {
+            spec: JobSpec::Sync {
+                job: Box::new(SyncJob {
+                    left,
+                    right,
+                    rows,
+                    verify: false,
+                    walk: wo,
+                }),
+            },
+            source_panel: None,
+            select: None,
+        });
+        while app.dialogs.is_empty() {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+        assert!(matches!(
+            app.dialogs[0].purpose,
+            Purpose::JobDeleteChanged(_)
+        ));
+        let mut term = Terminal::new(TestBackend::new(100, 24)).expect("terminal");
+        term.draw(|f| ui::draw(f, &app)).expect("draw");
+        let text = format!("{}", term.backend());
+        assert!(
+            text.contains("Sync: the entry changed. Delete it?"),
+            "{text}"
+        );
+        assert!(text.contains("[ Delete ]"), "{text}");
+        app.handle_input(key(KeyCode::Char('s')));
+        assert!(app.dialogs.is_empty());
+        run_jobs(&mut app, &mut rx).await;
+        assert_eq!(
+            std::fs::read(r.path().join("extra")).expect("read"),
+            b"changed"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

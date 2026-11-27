@@ -127,6 +127,18 @@ pub trait Handler {
     ) -> ConflictChoice {
         self.conflict(src, dst)
     }
+    /// Ask the user whether to delete `path`, because it changed after
+    /// the tree walk of a sync. `walked` is the entry at the time of the
+    /// tree walk. `now` is the entry now. "Overwrite" means "Delete".
+    /// The default asks [`Handler::conflict_entries`].
+    fn delete_changed(
+        &mut self,
+        path: &Path,
+        walked: &crate::entry::Entry,
+        now: &crate::entry::Entry,
+    ) -> ConflictChoice {
+        self.conflict_entries(path, walked, path, now)
+    }
     /// Ask the user whether to delete after a copy failed or the user
     /// skipped it. Only the sync job asks. `true` means "Delete anyway".
     /// `false` means "Stop". The default answer is `false`.
