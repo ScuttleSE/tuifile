@@ -27,11 +27,12 @@ impl Location {
     }
 
     /// Make a location for a child of this location. A child of a
-    /// result location is a local location, because the name of a result
-    /// is a path relative to the start directory.
+    /// result location is the real location of the result in the VFS of
+    /// the search. A child of the stash is the real location of the
+    /// entry.
     pub fn join(&self, name: impl AsRef<Path>) -> Location {
-        if self.vfs.search().is_some() {
-            return Location::local(self.path.join(name));
+        if let Some(s) = self.vfs.search() {
+            return s.child(name.as_ref());
         }
         Location {
             vfs: Arc::clone(&self.vfs),
@@ -40,11 +41,14 @@ impl Location {
     }
 
     /// Make the location of the parent. The root has no parent. The
-    /// parent of a result location is its start directory as a local
-    /// location.
+    /// parent of a result location is its start directory in the VFS of
+    /// the search. The stash has no parent.
     pub fn parent(&self) -> Option<Location> {
-        if self.vfs.search().is_some() {
-            return Some(Location::local(self.path.clone()));
+        if let Some(s) = self.vfs.search() {
+            if s.is_stash() {
+                return None;
+            }
+            return Some(s.base().clone());
         }
         self.path.parent().map(|p| Location {
             vfs: Arc::clone(&self.vfs),

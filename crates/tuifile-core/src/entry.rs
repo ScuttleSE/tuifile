@@ -71,6 +71,12 @@ impl Entry {
         }
     }
 
+    /// Set a different name. The hidden flag does not change.
+    pub fn with_name(mut self, name: impl Into<Box<OsStr>>) -> Self {
+        self.name = name.into();
+        self
+    }
+
     /// Set the target of a symbolic link.
     pub fn with_link(mut self, target: Option<Box<OsStr>>, link_to_dir: bool) -> Self {
         self.link_target = target;

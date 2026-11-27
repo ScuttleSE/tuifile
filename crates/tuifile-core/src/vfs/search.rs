@@ -1,12 +1,21 @@
-//! The VFS of a result tab. It shows the results of a search.
+//! The VFS of a result tab and of the stash.
 //!
-//! The name of each entry is the path relative to the start directory,
-//! for example `src/main.rs`. Thus `location.join(name)` gives the real
-//! path. A join or a parent of a result location is a local location.
-//! The VFS keeps only the relative paths. A read of the list does not
-//! walk the tree again. It reads the metadata of each result again and
-//! drops the results that no longer exist.
+//! A result tab shows the results of a search. The name of each entry is
+//! the path relative to the start directory, for example `src/main.rs`.
+//! The start directory is a location in a VFS: local, an archive or a
+//! server. Thus `location.join(name)` gives the real location in that
+//! VFS. The parent of a result location is the start directory.
+//!
+//! The stash is a list of entries from different directories and from
+//! different VFS types. The name of each entry is the full text of its
+//! location, for example `/home/a/x.txt` or `sftp://h/srv/y`. A join
+//! with this name gives the real location.
+//!
+//! The VFS keeps only the names and the locations. A read of the list
+//! does not walk the tree again. It reads the metadata of each entry
+//! again and drops the entries that no longer exist.
 
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -20,6 +29,7 @@ use tokio::sync::mpsc::{self, Receiver};
 use super::local::make_entry;
 use super::{LocalVfs, Vfs, VfsResult};
 use crate::entry::Entry;
+use crate::location::Location;
 
 /// The state of the search of a result tab.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,18 +55,28 @@ impl SearchState {
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
+/// One entry of the list: its name in the panel and its real location.
+#[derive(Debug, Clone)]
+struct Item {
+    name: Box<OsStr>,
+    /// The real location. `None` gives `base.join(name)`.
+    location: Option<Location>,
+}
+
 #[derive(Debug)]
 struct Inner {
-    hits: Vec<Box<OsStr>>,
+    items: Vec<Item>,
     state: SearchState,
     errors: u64,
 }
 
-/// The results of one search. Each result tab of the search shares it.
+/// The results of one search, or the stash. Each tab that shows the
+/// list shares it.
 pub struct SearchVfs {
     id: String,
     number: u64,
-    start: PathBuf,
+    base: Location,
+    stash: bool,
     names: String,
     text: String,
     stop: Arc<AtomicBool>,
@@ -67,28 +87,47 @@ impl fmt::Debug for SearchVfs {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SearchVfs")
             .field("id", &self.id)
-            .field("start", &self.start)
+            .field("start", &self.base.path)
             .finish_non_exhaustive()
     }
 }
 
 impl SearchVfs {
-    /// Make the results of a new search in `start`. The state is
-    /// [`SearchState::Searching`].
+    /// Make the results of a new search in the local directory `start`.
+    /// The state is [`SearchState::Searching`].
     pub fn new(start: impl Into<PathBuf>, names: &str, text: &str) -> Self {
+        Self::new_in(Location::local(start), names, text)
+    }
+
+    /// Make the results of a new search in `base`. The base can be in
+    /// an archive or on a server.
+    pub fn new_in(base: Location, names: &str, text: &str) -> Self {
         let number = NEXT.fetch_add(1, Ordering::Relaxed) + 1;
         Self {
             id: format!("search:{number}"),
             number,
-            start: start.into(),
+            base,
+            stash: false,
             names: names.to_string(),
             text: text.to_string(),
             stop: Arc::new(AtomicBool::new(false)),
             inner: Mutex::new(Inner {
-                hits: Vec::new(),
+                items: Vec::new(),
                 state: SearchState::Searching,
                 errors: 0,
             }),
+        }
+    }
+
+    /// Make an empty stash. The tab of the stash shows the path `home`.
+    /// The state is [`SearchState::Done`].
+    pub fn new_stash(home: impl Into<PathBuf>) -> Self {
+        let s = Self::new_in(Location::local(home), "", "");
+        s.lock().state = SearchState::Done;
+        Self {
+            id: format!("stash:{}", s.number),
+            stash: true,
+            ..s
         }
     }
 
@@ -96,14 +135,25 @@ impl SearchVfs {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The number of the search. It is unique in the process.
+    /// The number of the list. It is unique in the process.
     pub fn number(&self) -> u64 {
         self.number
     }
 
-    /// The directory where the search starts.
+    /// True when the list is the stash.
+    pub fn is_stash(&self) -> bool {
+        self.stash
+    }
+
+    /// The directory where the search starts. For the stash, it is the
+    /// path of the stash tab.
     pub fn start(&self) -> &Path {
-        &self.start
+        &self.base.path
+    }
+
+    /// The location where the search starts.
+    pub fn base(&self) -> &Location {
+        &self.base
     }
 
     /// The name patterns of the search.
@@ -138,7 +188,7 @@ impl SearchVfs {
 
     /// The number of results.
     pub fn count(&self) -> usize {
-        self.lock().hits.len()
+        self.lock().items.len()
     }
 
     /// The number of errors.
@@ -148,7 +198,54 @@ impl SearchVfs {
 
     /// Add the relative paths of new results.
     pub fn add_hits(&self, names: impl IntoIterator<Item = Box<OsStr>>) {
-        self.lock().hits.extend(names);
+        self.lock().items.extend(names.into_iter().map(|name| Item {
+            name,
+            location: None,
+        }));
+    }
+
+    /// Add locations to the stash. A location that the stash has already
+    /// does not go in two times. Return the names of the new entries.
+    pub fn add_locations(&self, locations: impl IntoIterator<Item = Location>) -> Vec<Box<OsStr>> {
+        let mut inner = self.lock();
+        let mut seen: HashSet<Box<OsStr>> = inner.items.iter().map(|i| i.name.clone()).collect();
+        let mut added = Vec::new();
+        for location in locations {
+            let name: Box<OsStr> = OsStr::new(&location.display()).into();
+            if seen.insert(name.clone()) {
+                added.push(name.clone());
+                inner.items.push(Item {
+                    name,
+                    location: Some(location),
+                });
+            }
+        }
+        added
+    }
+
+    /// Remove the entries with these names from the list. The files do
+    /// not change. Return the number of removed entries.
+    pub fn remove(&self, names: &[&OsStr]) -> usize {
+        let names: HashSet<&OsStr> = names.iter().copied().collect();
+        let mut inner = self.lock();
+        let before = inner.items.len();
+        inner.items.retain(|i| !names.contains(&*i.name));
+        before - inner.items.len()
+    }
+
+    /// The real location of the entry `name`.
+    pub fn child(&self, name: &Path) -> Location {
+        if self.stash
+            && let Some(item) = self
+                .lock()
+                .items
+                .iter()
+                .find(|i| *i.name == *name.as_os_str())
+            && let Some(l) = &item.location
+        {
+            return l.clone();
+        }
+        self.base.join(name)
     }
 
     /// Set the number of errors.
@@ -167,44 +264,87 @@ impl SearchVfs {
         };
     }
 
-    /// A copy of the relative paths of all results. A path that shows
-    /// two times, for example after a rename, shows one time.
+    /// A copy of the names of all entries. A name that shows two times,
+    /// for example after a rename, shows one time.
     pub fn snapshot(&self) -> Vec<Box<OsStr>> {
+        self.items().into_iter().map(|i| i.name).collect()
+    }
+
+    fn items(&self) -> Vec<Item> {
         let inner = self.lock();
-        let mut seen = std::collections::HashSet::with_capacity(inner.hits.len());
+        let mut seen = HashSet::with_capacity(inner.items.len());
         inner
-            .hits
+            .items
             .iter()
-            .filter(|n| seen.insert(&***n))
+            .filter(|i| seen.insert(&*i.name))
             .cloned()
             .collect()
     }
 
     /// The panel title, for example `Search: *.rs "main" in /src`.
     pub fn title(&self) -> String {
+        if self.stash {
+            return "Stash".to_string();
+        }
         let mut t = format!("Search: {}", self.names);
         if !self.text.is_empty() {
             t.push_str(&format!(" \"{}\"", self.text));
         }
-        t.push_str(&format!(" in {}", self.start.display()));
+        t.push_str(&format!(" in {}", self.base.display()));
         t
     }
 
-    /// Read the metadata of all results again in a background thread.
+    /// True when all entries are local. For a search, true when the
+    /// start directory is local.
+    fn all_local(&self) -> bool {
+        if !self.stash {
+            return self.base.is_local();
+        }
+        self.lock()
+            .items
+            .iter()
+            .all(|i| i.location.as_ref().is_none_or(Location::is_local))
+    }
+
+    /// Read the metadata of all entries again in a background task.
     ///
-    /// The function copies the list of results before it returns. Thus
-    /// the read contains exactly the results that the VFS has now.
-    /// Results that do not exist now do not show. The function does not
-    /// walk the tree again.
+    /// The function copies the list before it returns. Thus the read
+    /// contains exactly the entries that the VFS has now. Entries that
+    /// do not exist now do not show. The function does not walk the
+    /// tree again.
     pub fn read_snapshot(&self, batch_size: usize) -> Receiver<VfsResult<Vec<Entry>>> {
-        let names = self.snapshot();
-        let start = self.start.clone();
+        let items: Vec<(Box<OsStr>, Location)> = self
+            .items()
+            .into_iter()
+            .map(|i| {
+                let location = i.location.unwrap_or_else(|| self.base.join(&*i.name));
+                (i.name, location)
+            })
+            .collect();
         let batch_size = batch_size.max(1);
         let (tx, rx) = mpsc::channel(4);
-        tokio::task::spawn_blocking(move || {
-            for chunk in names.chunks(batch_size) {
-                let batch: Vec<Entry> = chunk.iter().filter_map(|n| hit_entry(&start, n)).collect();
-                if !batch.is_empty() && tx.blocking_send(Ok(batch)).is_err() {
+        tokio::spawn(async move {
+            for chunk in items.chunks(batch_size) {
+                let chunk = chunk.to_vec();
+                let batch = if chunk.iter().all(|(_, l)| l.is_local()) {
+                    tokio::task::spawn_blocking(move || {
+                        chunk
+                            .iter()
+                            .filter_map(|(name, l)| local_entry(&l.path, name))
+                            .collect()
+                    })
+                    .await
+                    .unwrap_or_default()
+                } else {
+                    let mut batch = Vec::with_capacity(chunk.len());
+                    for (name, l) in chunk {
+                        if let Ok(e) = l.vfs.metadata(&l.path).await {
+                            batch.push(e.with_name(name).with_hidden(false));
+                        }
+                    }
+                    batch
+                };
+                if !batch.is_empty() && tx.send(Ok(batch)).await.is_err() {
                     return;
                 }
             }
@@ -229,9 +369,12 @@ pub fn relative_name(start: &Path, path: &Path) -> Option<Box<OsStr>> {
 /// The name of the entry is `rel`. The entry is never hidden, because
 /// the search already selected it.
 pub fn hit_entry(start: &Path, rel: &OsStr) -> Option<Entry> {
-    let full = start.join(rel);
-    let meta = std::fs::symlink_metadata(&full).ok()?;
-    Some(make_entry(rel.into(), &full, &meta).with_hidden(false))
+    local_entry(&start.join(rel), rel)
+}
+
+fn local_entry(full: &Path, name: &OsStr) -> Option<Entry> {
+    let meta = std::fs::symlink_metadata(full).ok()?;
+    Some(make_entry(name.into(), full, &meta).with_hidden(false))
 }
 
 #[async_trait]
@@ -244,24 +387,61 @@ impl Vfs for SearchVfs {
         Some(self)
     }
 
+    fn source(&self) -> Option<&Location> {
+        if self.stash {
+            None
+        } else {
+            self.base.vfs.source()
+        }
+    }
+
     fn is_local(&self) -> bool {
-        true
+        self.all_local()
+    }
+
+    fn server(&self) -> Option<String> {
+        if self.stash {
+            None
+        } else {
+            self.base.vfs.server()
+        }
+    }
+
+    fn url(&self) -> Option<String> {
+        if self.stash {
+            None
+        } else {
+            self.base.vfs.url()
+        }
+    }
+
+    fn is_writable(&self) -> bool {
+        if !self.stash {
+            return self.base.vfs.is_writable();
+        }
+        self.all_local()
     }
 
     fn read_dir(&self, path: &Path, batch_size: usize) -> Receiver<VfsResult<Vec<Entry>>> {
-        if path == self.start {
+        if self.stash || path == self.base.path {
             self.read_snapshot(batch_size)
         } else {
-            LocalVfs.read_dir(path, batch_size)
+            self.base.vfs.read_dir(path, batch_size)
         }
     }
 
     async fn metadata(&self, path: &Path) -> VfsResult<Entry> {
-        LocalVfs.metadata(path).await
+        if self.stash {
+            return LocalVfs.metadata(path).await;
+        }
+        self.base.vfs.metadata(path).await
     }
 
     async fn open_read(&self, path: &Path) -> VfsResult<Box<dyn AsyncRead + Send + Unpin>> {
-        LocalVfs.open_read(path).await
+        if self.stash {
+            return LocalVfs.open_read(path).await;
+        }
+        self.base.vfs.open_read(path).await
     }
 }
 
@@ -335,5 +515,57 @@ mod tests {
         assert_eq!(all[0].size(), 7);
         assert_eq!(all[1].kind(), crate::EntryKind::Symlink);
         assert!(all[1].is_dir_like());
+    }
+
+    #[tokio::test]
+    async fn stash_keeps_real_locations() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = dir.path().join("a.txt");
+        std::fs::write(&a, b"123").unwrap();
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        let stash = Arc::new(SearchVfs::new_stash("/home/u"));
+        assert!(stash.is_stash());
+        assert_eq!(stash.title(), "Stash");
+        assert_eq!(stash.state(), SearchState::Done);
+        let added = stash.add_locations([
+            Location::local(&a),
+            Location::local(dir.path().join("d")),
+            Location::local(&a),
+        ]);
+        assert_eq!(added.len(), 2);
+        assert_eq!(stash.count(), 2);
+        let vfs: Arc<dyn Vfs> = stash.clone();
+        let loc = Location::new(vfs, "/home/u");
+        assert!(loc.is_local());
+        assert!(loc.vfs.is_writable());
+        assert_eq!(loc.parent(), None);
+        assert_eq!(loc.join(a.display().to_string()), Location::local(&a));
+        let mut rx = loc.vfs.read_dir(&loc.path, 10);
+        let mut all = Vec::new();
+        while let Some(b) = rx.recv().await {
+            all.extend(b.unwrap());
+        }
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].name(), a.as_os_str());
+        assert_eq!(all[0].size(), 3);
+        std::fs::remove_file(&a).unwrap();
+        assert_eq!(stash.remove(&[added[1].as_ref()]), 1);
+        let mut rx = loc.vfs.read_dir(&loc.path, 10);
+        let mut all = Vec::new();
+        while let Some(b) = rx.recv().await {
+            all.extend(b.unwrap());
+        }
+        assert!(all.is_empty());
+    }
+
+    #[test]
+    fn search_in_other_vfs_keeps_the_vfs() {
+        let archive: Arc<dyn Vfs> = Arc::new(SearchVfs::new("/srv", "*", ""));
+        // A search in a search VFS stands for a search in a VFS that is
+        // not the local VFS.
+        let base = Location::new(Arc::clone(&archive), "/srv");
+        let s: Arc<dyn Vfs> = Arc::new(SearchVfs::new_in(base, "*", ""));
+        let loc = Location::new(s, "/srv");
+        assert_eq!(loc.parent().unwrap().vfs.id(), archive.id());
     }
 }
