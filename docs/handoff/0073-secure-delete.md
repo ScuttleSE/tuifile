@@ -89,5 +89,5 @@ secure delete. Use `cargo xtask demo-dir`.
 - `docs/PLAN.md`: the sections "Copy options", "Split and combine" and
   "Secure delete".
 - `docs/uat/TEMPLATE.md`.
-- `docs/handoff/0070-size-base.md`, `0071-copy-options.md` and
+- `docs/handoff/archive/0070-size-base.md`, `0071-copy-options.md` and
   `0072-split-combine.md`.
