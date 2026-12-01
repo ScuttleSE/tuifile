@@ -102,6 +102,7 @@ use". The tool `doclint` finds these words.
 | **release** | A version of tuifile that the user can download from Gitea. A release has a tag, release notes and two assets. | |
 | **base tag** | The tag `vMAJOR.MINOR.0`. The commits after it give the patch number of the version. | |
 | **asset** | A file that belongs to a release on Gitea, for example the archive. | "attachment" |
+| **desktop entry** | The file `tuifile.desktop` for the desktop menu. | |
 | **architecture** | The type of processor that a program runs on, for example `x86_64` or `aarch64`. The name of the archive of a release contains it. | |
 | **drag** | An operation where the user pushes the left button on entries and moves the pointer. | |
 | **drop** | The end of a drag. The user releases the button on a drop target. | |

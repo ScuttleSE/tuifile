@@ -58,6 +58,7 @@ download() {
     (cd "$tmp" && sha256sum -c --quiet "$archive.sha256") || exit 1
     tar -xzf "$tmp/$archive" -C "$tmp" || return 1
     bin="$tmp/tuifile-${tag#v}"
+    assets="$bin/assets"
 }
 
 # Show the commands that build tuifile from the source code by hand.
@@ -103,6 +104,44 @@ build() {
     git clone --quiet "$SOURCE" "$tmp/src"
     (cd "$tmp/src" && cargo build --release --locked -p tuifile -p tuifile-view)
     bin="$tmp/src/target/release"
+    assets="$tmp/src/assets"
+}
+
+# Install the desktop entry and the icons from $assets in the XDG data
+# directory. Older versions have no assets.
+install_desktop() {
+    [ -f "$assets/tuifile.desktop" ] || return 0
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    for icon in "$assets"/icons/tuifile-*.png; do
+        size=${icon##*-}
+        size=${size%.png}
+        dest="$data/icons/hicolor/${size}x$size/apps"
+        mkdir -p "$dest"
+        install -m 0644 "$icon" "$dest/.tuifile.png.new"
+        mv -f "$dest/.tuifile.png.new" "$dest/tuifile.png"
+    done
+    # DIR is not always in the PATH of the desktop session.
+    mkdir -p "$data/applications"
+    entry="$data/applications/tuifile.desktop"
+    TUIFILE_BIN="$(cd "$DIR" && pwd)/tuifile" awk '
+        /^Exec=/ {
+            bin = ENVIRON["TUIFILE_BIN"]
+            gsub(/[\\"`$]/, "\\\\&", bin)
+            print "Exec=\"" bin "\" %F"
+            next
+        }
+        { print }
+    ' "$assets/tuifile.desktop" > "$entry.new"
+    chmod 0644 "$entry.new"
+    mv -f "$entry.new" "$entry"
+    # A new cache can hide icons that other programs install later.
+    if [ -f "$data/icons/hicolor/icon-theme.cache" ] &&
+        command -v gtk-update-icon-cache >/dev/null; then
+        gtk-update-icon-cache -q -t "$data/icons/hicolor" || true
+    fi
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database -q "$data/applications" || true
+    fi
 }
 
 if ! download; then
@@ -116,6 +155,7 @@ for name in tuifile tuifile-view; do
     install -m 0755 "$bin/$name" "$DIR/.$name.new"
     mv -f "$DIR/.$name.new" "$DIR/$name"
 done
+install_desktop
 
 echo "Installed tuifile in $DIR"
 "$DIR/tuifile" --version || true

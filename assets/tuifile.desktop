@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=tuifile
+GenericName=File Manager
+Comment=File manager with two panels
+Exec=tuifile %F
+Icon=tuifile
+StartupWMClass=tuifile
+Terminal=false
+Categories=System;FileTools;FileManager;

@@ -81,6 +81,7 @@ The archive is `target/dist/tuifile-X.Y.Z-ARCH-linux.tar.gz`. ARCH is the archit
 - `tuifile` and `tuifile-view`, with mode 0755.
 - `README.md`.
 - Each file with a name that starts with `LICENSE`, if it exists.
+- `assets/`, the desktop entry and the icons.
 
 The file `<archive>.sha256` has the checksum in the format of
 `sha256sum`. Check it with `sha256sum -c <archive>.sha256`.
