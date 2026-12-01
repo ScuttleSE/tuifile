@@ -31,6 +31,15 @@ To use a different directory, give it as the argument. The script
 downloads the archive, checks the checksum and replaces the programs.
 A running program continues to use the old version.
 
+The script looks for a release on Gitea, then on GitHub. It uses the archive for the architecture of the computer, for example `x86_64` or `aarch64`. When no release has this archive, the script builds the programs from the source code on GitHub. This needs `git` and a Rust toolchain from rustup. The build takes some minutes.
+
+To build from the source code yourself, run these commands in a clone:
+
+    cargo install --locked --path crates/tuifile
+    cargo install --locked --path crates/tuifile-view
+
+Use a clone with the tags, because the tags give the version. `cargo install --git` does not get the tags.
+
 ## Configuration
 
 The config file is `~/.config/tuifile/config.toml`. The program reads
