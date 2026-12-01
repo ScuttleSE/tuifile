@@ -199,12 +199,18 @@ fn sha256_hex(path: &Path) -> io::Result<String> {
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// Return the name of the archive for a version. The name contains the
+/// architecture of the build computer, for example `x86_64` or `aarch64`.
+fn archive_name(version: &str) -> String {
+    format!("tuifile-{version}-{}-linux.tar.gz", std::env::consts::ARCH)
+}
+
 /// Make the archive and its checksum file. Return both paths.
 fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
     let dist = root.join("target/dist");
     fs::create_dir_all(&dist).map_err(|e| format!("Cannot make {}: {e}.", dist.display()))?;
     let top = format!("tuifile-{version}");
-    let archive = dist.join(format!("{top}-x86_64-linux.tar.gz"));
+    let archive = dist.join(archive_name(version));
 
     let mut files: Vec<(PathBuf, String, u32)> = vec![
         (root.join("target/release/tuifile"), "tuifile".into(), 0o755),
@@ -323,7 +329,7 @@ pub(crate) fn release(dry_run: bool) -> Res<()> {
     let (version, hash) = git_version(&root, &cargo_version)
         .ok_or("Cannot compute the version. Check the version in Cargo.toml and run git.")?;
     let tag = format!("v{version}");
-    let archive_name = format!("tuifile-{version}-x86_64-linux.tar.gz");
+    let archive_name = archive_name(&version);
     let asset_names = [archive_name.clone(), format!("{archive_name}.sha256")];
     println!("Version {version} ({hash}), tag {tag}.");
 
@@ -470,6 +476,14 @@ mod tests {
         assert_eq!(
             format_notes(None, &c),
             "First release.\n\n- Add a (a1)\n- Fix b (b2)\n"
+        );
+    }
+
+    #[test]
+    fn archive_name_has_architecture() {
+        assert_eq!(
+            archive_name("0.1.12"),
+            format!("tuifile-0.1.12-{}-linux.tar.gz", std::env::consts::ARCH)
         );
     }
 
