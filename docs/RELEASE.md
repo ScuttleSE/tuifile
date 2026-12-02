@@ -76,8 +76,7 @@ It does not check that HEAD is the same as `origin/main`.
 
 ## Archive
 
-The archive is `target/dist/tuifile-X.Y.Z-x86_64-linux.tar.gz`. It
-has the directory `tuifile-X.Y.Z/`. The directory has these files:
+The archive is `target/dist/tuifile-X.Y.Z-ARCH-linux.tar.gz`. ARCH is the architecture of the build computer, for example `x86_64` or `aarch64`. The archive has the directory `tuifile-X.Y.Z/`. The directory has these files:
 
 - `tuifile` and `tuifile-view`, with mode 0755.
 - `README.md`.
