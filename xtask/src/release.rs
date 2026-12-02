@@ -205,6 +205,20 @@ fn archive_name(version: &str) -> String {
     format!("tuifile-{version}-{}-linux.tar.gz", std::env::consts::ARCH)
 }
 
+/// The desktop entry and the icons for `scripts/install.sh`.
+fn asset_files(root: &Path) -> Res<Vec<String>> {
+    let icons = root.join("assets/icons");
+    let mut files: Vec<String> = fs::read_dir(&icons)
+        .map_err(|e| format!("Cannot read {}: {e}.", icons.display()))?
+        .filter_map(|e| e.ok())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .map(|n| format!("assets/icons/{n}"))
+        .collect();
+    files.sort();
+    files.insert(0, "assets/tuifile.desktop".into());
+    Ok(files)
+}
+
 /// Make the archive and its checksum file. Return both paths.
 fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
     let dist = root.join("target/dist");
@@ -231,6 +245,9 @@ fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
     for n in licenses {
         files.push((root.join(&n), n, 0o644));
     }
+    for n in asset_files(root)? {
+        files.push((root.join(&n), n, 0o644));
+    }
 
     write_atomic_with(&archive, |out| {
         let gz = flate2::write::GzEncoder::new(&mut *out, flate2::Compression::best());
@@ -241,6 +258,9 @@ fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
         dir_header.set_mode(0o755);
         dir_header.set_mtime(mtime);
         tar.append_data(&mut dir_header, format!("{top}/"), io::empty())?;
+        for dir in ["assets", "assets/icons"] {
+            tar.append_data(&mut dir_header, format!("{top}/{dir}/"), io::empty())?;
+        }
         for (path, name, mode) in &files {
             let mut f = File::open(path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
@@ -496,5 +516,15 @@ mod tests {
             sha256_hex(&p).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    #[test]
+    fn asset_files_exist() {
+        let root = root_dir();
+        let files = asset_files(&root).unwrap();
+        assert!(files.iter().any(|n| n.ends_with(".png")));
+        for n in files {
+            assert!(root.join(&n).is_file(), "{n}");
+        }
     }
 }
