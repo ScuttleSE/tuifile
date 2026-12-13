@@ -9,6 +9,7 @@ use std::process::{Command, ExitCode};
 use sha2::{Digest, Sha256};
 
 use crate::gitea::{self, Client};
+use crate::github;
 
 include!("version_calc.rs");
 
@@ -360,17 +361,34 @@ pub(crate) fn release(dry_run: bool) -> Res<()> {
 
     let remote_url = git(&root, &["remote", "get-url", "origin"])?;
     let remote = gitea::parse_remote(&remote_url)?;
+    let github_repo = github::repo(&root);
     let mut client = None;
     let mut existing = None;
     if !dry_run {
         let token = gitea::read_token()?;
         let c = Client::new(&remote, std::env::var("GITEA_URL").ok(), token);
         existing = c.get_release(&tag)?;
-        if let Some(r) = &existing
-            && asset_names.iter().all(|n| r.assets.contains(n))
-        {
+        let gitea_done = existing
+            .as_ref()
+            .is_some_and(|r| asset_names.iter().all(|n| r.assets.contains(n)));
+        let github_done = match &github_repo {
+            None => true,
+            Some(repo) => github::release_assets(&root, repo, &tag)?
+                .is_some_and(|a| asset_names.iter().all(|n| a.contains(n))),
+        };
+        if gitea_done && github_done {
             println!("Release {tag} exists. Nothing to do.");
             return Ok(());
+        }
+        if gitea_done && let Some(repo) = &github_repo {
+            let archive = root.join("target/dist").join(&archive_name);
+            let sum_path = root
+                .join("target/dist")
+                .join(format!("{archive_name}.sha256"));
+            if archive.is_file() && sum_path.is_file() {
+                println!("Release {tag} exists on Gitea. Copy it to GitHub.");
+                return publish_github(&root, repo, &tag, &version, &[&archive, &sum_path]);
+            }
         }
         client = Some(c);
     }
@@ -445,7 +463,29 @@ pub(crate) fn release(dry_run: bool) -> Res<()> {
         client.upload_asset(release.id, path)?;
     }
     println!("Release: {}", release.html_url);
+    if let Some(repo) = &github_repo {
+        publish_github(&root, repo, &tag, &version, &[&archive, &sum_path])?;
+    }
     Ok(())
+}
+
+/// Push the tag to the remote `github` and make the GitHub release with
+/// the same files. The command is safe to repeat.
+fn publish_github(root: &Path, repo: &str, tag: &str, version: &str, files: &[&Path]) -> Res<()> {
+    let result = git(root, &["push", github::REMOTE, tag]).and_then(|_| {
+        let release_notes = notes(root, tag)?;
+        github::publish(
+            root,
+            repo,
+            tag,
+            &format!("tuifile {version}"),
+            &release_notes,
+            files,
+        )
+    });
+    result.map_err(|e| {
+        format!("The Gitea release is done, but the GitHub release failed: {e}\nRun cargo xtask release to try again.")
+    })
 }
 
 #[cfg(test)]

@@ -12,6 +12,7 @@ mod demo_audit;
 mod demo_server;
 mod doclint;
 mod gitea;
+mod github;
 mod push;
 mod release;
 mod text;

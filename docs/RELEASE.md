@@ -1,7 +1,11 @@
 # Release
 
 This document tells how to make a release of tuifile. The command is
-`cargo xtask release`. The release goes to Gitea.
+`cargo xtask release`. The release goes to Gitea and to GitHub.
+
+Gitea is the main repository. GitHub has a copy. The remote `origin`
+is Gitea. The remote `github` is GitHub. If the remote `github` does
+not exist, the commands use only Gitea.
 
 ## Version
 
@@ -49,6 +53,10 @@ The command never shows the token.
 The command reads the server and the repository from `git remote
 get-url origin`. Set `GITEA_URL` to use a different server URL.
 
+For GitHub, the command uses the GitHub CLI `gh`. Run `gh auth login`
+one time. The token of `gh` must have the scope "repo". The command
+reads the repository from `git remote get-url github`.
+
 ## Command
 
     cargo xtask release [--dry-run]
@@ -57,8 +65,10 @@ The command does these steps in this order:
 
 1. It checks that the working tree is clean, that the branch is `main`
    and that HEAD is the same as `origin/main`.
-2. It computes the version. If the release and its two assets exist, it
-   shows "Release vX.Y.Z exists. Nothing to do." and stops.
+2. It computes the version. If the release and its two assets exist on
+   Gitea and on GitHub, it shows "Release vX.Y.Z exists. Nothing to
+   do." and stops. If only the GitHub release is missing and the files
+   are in `target/dist/`, it does step 10 with these files and stops.
 3. It runs the checks: `cargo fmt`, `cargo clippy`, `cargo test` and
    `cargo xtask doclint`.
 4. It builds `tuifile` and `tuifile-view` with `cargo build --release`.
@@ -68,6 +78,8 @@ The command does these steps in this order:
 7. It makes the annotated tag `vX.Y.Z` and pushes it.
 8. It makes the release on Gitea and uploads the two assets.
 9. It shows the URL of the release.
+10. It pushes the tag to `github`. It makes the release on GitHub with
+    the same notes and the same two assets.
 
 The option `--dry-run` does steps 1 to 6 and shows the result. It
 does not push, make a tag or use the network. It shows a warning, and
@@ -101,6 +113,10 @@ Run `cargo xtask release` again. The command is safe to repeat.
   tag again.
 - If the release exists, the command does not make it again.
 - The command uploads only the assets that are not on the release.
+- If the Gitea release is complete but the GitHub release is not, the
+  command copies the files in `target/dist/` to GitHub. If the files
+  are not there, it builds them again. Then the checksum on GitHub can
+  be different from the checksum on Gitea.
 
 The tag must point to HEAD. If it does not, the command stops. Do not
 move a tag that is on the server.
@@ -108,6 +124,8 @@ move a tag that is on the server.
 ## Push with a release
 
 The command `cargo xtask push` pushes `HEAD` to `origin`. Then it
+pushes `HEAD` to the branch `main` of `github`. An error on GitHub is
+only a warning, because Gitea is the main repository. Then the command
 decides if a release is necessary.
 
 1. It finds the latest release tag that HEAD can reach. If there is no
@@ -119,6 +137,11 @@ decides if a release is necessary.
 
 A document is a path under `docs/`, a file with the extension `.md`
 in any directory, or the file `.doclint`.
+
+If the push to GitHub fails, the branch on GitHub has a different
+commit, for example after a merge of a pull request on GitHub. Merge
+the commits into `main` on Gitea first. Then run `cargo xtask push`
+again.
 
 A plain `git push` does not make a release. Use `cargo xtask push` on
 the branch `main`.

@@ -1,5 +1,6 @@
-//! The command `cargo xtask push`. It pushes `HEAD` to `origin` and
-//! makes a release when code changed since the last release.
+//! The command `cargo xtask push`. It pushes `HEAD` to `origin` and to
+//! the remote `github`, if it exists. It makes a release when code
+//! changed since the last release.
 
 use std::path::Path;
 use std::process::{Command, ExitCode};
@@ -39,6 +40,7 @@ fn push() -> Result<(), String> {
     if !status.success() {
         return Err("The command git push failed. No release was made.".into());
     }
+    push_github(&root);
     if !release_needed(&root)? {
         return Ok(());
     }
@@ -49,6 +51,23 @@ fn push() -> Result<(), String> {
              Run cargo xtask release to try again."
         )
     })
+}
+
+/// Push `HEAD` to the branch `main` of the remote `github`. Gitea is the
+/// main repository, thus an error is only a warning.
+fn push_github(root: &Path) {
+    if crate::github::repo(root).is_none() {
+        return;
+    }
+    println!("Run: git push github HEAD:main");
+    let ok = Command::new("git")
+        .args(["push", crate::github::REMOTE, "HEAD:main"])
+        .current_dir(root)
+        .status()
+        .is_ok_and(|s| s.success());
+    if !ok {
+        eprintln!("push: Warning: The push to GitHub failed. Run: git push github HEAD:main");
+    }
 }
 
 fn release_needed(root: &Path) -> Result<bool, String> {
