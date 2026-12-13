@@ -31,6 +31,9 @@ pub struct Theme {
     pub cursor: Color,
     /// Marked entries.
     pub marked: Color,
+    /// The background of a marked row: the mark color mixed with the
+    /// background.
+    pub marked_bg: Color,
     /// Directories.
     pub dir: Color,
     /// Executable files.
@@ -64,6 +67,12 @@ fn color(c: Rgb) -> Color {
     Color::Rgb(c.0, c.1, c.2)
 }
 
+/// Mix `a` into `b`. The weight of `a` is `w`.
+fn mix(a: Rgb, b: Rgb, w: f32) -> Rgb {
+    let m = |x: u8, y: u8| (f32::from(x) * w + f32::from(y) * (1.0 - w)).round() as u8;
+    Rgb(m(a.0, b.0), m(a.1, b.1), m(a.2, b.2))
+}
+
 impl From<&CoreTheme> for Theme {
     fn from(t: &CoreTheme) -> Self {
         Self {
@@ -79,6 +88,7 @@ impl From<&CoreTheme> for Theme {
             bg: t.bg.map(color),
             cursor: color(t.cursor),
             marked: color(t.marked),
+            marked_bg: color(mix(t.marked, t.bg.unwrap_or(Rgb(0, 0, 0)), 0.3)),
             dir: color(t.dir),
             exec: color(t.exec),
             symlink: color(t.symlink),
@@ -92,6 +102,14 @@ impl From<&CoreTheme> for Theme {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marked_background_mixes_mark_color() {
+        let core = CoreTheme::phosphor();
+        let t = Theme::from(&core);
+        assert_ne!(t.marked_bg, t.marked);
+        assert_eq!(mix(Rgb(100, 0, 200), Rgb(0, 0, 0), 0.3), Rgb(30, 0, 60));
+    }
 
     #[test]
     fn converts_core_colors() {

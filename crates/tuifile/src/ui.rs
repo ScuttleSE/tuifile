@@ -2654,6 +2654,9 @@ fn row_line(
     marquee: Option<Duration>,
     git: Option<GitStatus>,
 ) -> Line<'static> {
+    // A marked row gets a tinted background on all columns. The cursor
+    // background has priority.
+    let cursor = cursor.or_else(|| marked.then(|| Style::default().bg(t.marked_bg)));
     if view.config.has_columns() {
         let state = RowState {
             cursor,
