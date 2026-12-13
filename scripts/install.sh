@@ -58,6 +58,7 @@ download() {
     (cd "$tmp" && sha256sum -c --quiet "$archive.sha256") || exit 1
     tar -xzf "$tmp/$archive" -C "$tmp" || return 1
     bin="$tmp/tuifile-${tag#v}"
+    assets="$bin/assets"
 }
 
 # Show the commands that build tuifile from the source code by hand.
@@ -103,6 +104,71 @@ build() {
     git clone --quiet "$SOURCE" "$tmp/src"
     (cd "$tmp/src" && cargo build --release --locked -p tuifile -p tuifile-view)
     bin="$tmp/src/target/release"
+    assets="$tmp/src/assets"
+}
+
+# Write the desktop entry $1 to $2. Replace the program name at the
+# start of Exec with the full path of the program in $DIR, because
+# $DIR is not always in the PATH of the desktop session. The quotes
+# and the escapes obey the Desktop Entry Specification. GLib does not
+# find a program with "%" in its path, thus refuse such a path.
+write_entry() {
+    dir="$(cd "$DIR" && pwd)" || return 1
+    case $dir in
+        *%*) echo "warning: $dir contains %. The menu cannot start tuifile." >&2; return 1 ;;
+    esac
+    TUIFILE_DIR="$dir" awk '
+        function quote(s,    out, i, c) {
+            out = ""
+            for (i = 1; i <= length(s); i++) {
+                c = substr(s, i, 1)
+                if (c == "\\") out = out "\\\\\\\\"
+                else if (c == "\"" || c == "`" || c == "$") out = out "\\\\" c
+                else out = out c
+            }
+            return "\"" out "\""
+        }
+        /^Exec=/ {
+            rest = substr($0, 6)
+            name = rest
+            sub(/ .*/, "", name)
+            sub(/^[^ ]*/, "", rest)
+            print "Exec=" quote(ENVIRON["TUIFILE_DIR"] "/" name) rest
+            next
+        }
+        { print }
+    ' "$1" >"$2.new" || return 1
+    chmod 0644 "$2.new" && mv -f "$2.new" "$2"
+}
+
+# Install the desktop entries and the icons from $assets in the XDG
+# data directory. Old releases have no assets. Return 1 on an error.
+install_desktop() {
+    [ -f "$assets/tuifile.desktop" ] || return 0
+    data="${XDG_DATA_HOME:-$HOME/.local/share}"
+    for icon in "$assets"/icons/tuifile-*.png; do
+        [ -f "$icon" ] || continue
+        size=${icon##*-}
+        size=${size%.png}
+        dest="$data/icons/hicolor/${size}x$size/apps"
+        mkdir -p "$dest" || return 1
+        install -m 0644 "$icon" "$dest/.tuifile.png.new" || return 1
+        mv -f "$dest/.tuifile.png.new" "$dest/tuifile.png" || return 1
+    done
+    mkdir -p "$data/applications" || return 1
+    for entry in "$assets"/*.desktop; do
+        [ -f "$entry" ] || continue
+        write_entry "$entry" "$data/applications/${entry##*/}" || return 1
+    done
+    # Update only a cache that exists. A new cache hides the icons
+    # that other programs install later without an update of the cache.
+    if [ -f "$data/icons/hicolor/icon-theme.cache" ] &&
+        command -v gtk-update-icon-cache >/dev/null; then
+        gtk-update-icon-cache -q -t "$data/icons/hicolor" || true
+    fi
+    if command -v update-desktop-database >/dev/null; then
+        update-desktop-database -q "$data/applications" || true
+    fi
 }
 
 if ! download; then
@@ -116,6 +182,11 @@ for name in tuifile tuifile-view; do
     install -m 0755 "$bin/$name" "$DIR/.$name.new"
     mv -f "$DIR/.$name.new" "$DIR/$name"
 done
+# The programs are installed. An error in the desktop files is only a
+# warning.
+if ! install_desktop; then
+    echo "warning: Cannot install the desktop entries and the icons." >&2
+fi
 
 echo "Installed tuifile in $DIR"
 "$DIR/tuifile" --version || true

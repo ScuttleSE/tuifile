@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=tuifile-view
+Comment=File viewer of tuifile
+Exec=tuifile-view %f
+Icon=tuifile
+StartupWMClass=tuifile-view
+Terminal=false
+NoDisplay=true

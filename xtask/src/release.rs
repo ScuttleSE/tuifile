@@ -205,6 +205,25 @@ fn archive_name(version: &str) -> String {
     format!("tuifile-{version}-{}-linux.tar.gz", std::env::consts::ARCH)
 }
 
+/// The sizes of the icons in `assets/icons/`. Each size is a size of
+/// the hicolor icon theme.
+const ICON_SIZES: [u32; 8] = [16, 24, 32, 48, 64, 128, 256, 512];
+
+/// The desktop entries and the icons that `scripts/install.sh` installs.
+/// The paths are relative to the root and to the top of the archive.
+fn asset_files() -> Vec<String> {
+    let mut files = vec![
+        "assets/tuifile.desktop".to_string(),
+        "assets/tuifile-view.desktop".to_string(),
+    ];
+    files.extend(
+        ICON_SIZES
+            .iter()
+            .map(|n| format!("assets/icons/tuifile-{n}.png")),
+    );
+    files
+}
+
 /// Make the archive and its checksum file. Return both paths.
 fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
     let dist = root.join("target/dist");
@@ -231,6 +250,9 @@ fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
     for n in licenses {
         files.push((root.join(&n), n, 0o644));
     }
+    for n in asset_files() {
+        files.push((root.join(&n), n, 0o644));
+    }
 
     write_atomic_with(&archive, |out| {
         let gz = flate2::write::GzEncoder::new(&mut *out, flate2::Compression::best());
@@ -241,6 +263,9 @@ fn package(root: &Path, version: &str, mtime: u64) -> Res<(PathBuf, PathBuf)> {
         dir_header.set_mode(0o755);
         dir_header.set_mtime(mtime);
         tar.append_data(&mut dir_header, format!("{top}/"), io::empty())?;
+        for dir in ["assets", "assets/icons"] {
+            tar.append_data(&mut dir_header, format!("{top}/{dir}/"), io::empty())?;
+        }
         for (path, name, mode) in &files {
             let mut f = File::open(path)
                 .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
@@ -496,5 +521,96 @@ mod tests {
             sha256_hex(&p).unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
+    }
+
+    /// Read the width and the height from the IHDR chunk of a PNG file.
+    fn png_size(data: &[u8]) -> (u32, u32) {
+        assert_eq!(&data[..8], b"\x89PNG\r\n\x1a\n");
+        assert_eq!(&data[12..16], b"IHDR");
+        let n = |i: usize| u32::from_be_bytes(data[i..i + 4].try_into().unwrap());
+        (n(16), n(20))
+    }
+
+    #[test]
+    fn icons_have_their_size() {
+        let root = root_dir();
+        for n in ICON_SIZES {
+            let data = fs::read(root.join(format!("assets/icons/tuifile-{n}.png"))).unwrap();
+            assert_eq!(png_size(&data), (n, n), "tuifile-{n}.png");
+        }
+    }
+
+    #[test]
+    fn asset_files_exist() {
+        let root = root_dir();
+        for n in asset_files() {
+            assert!(root.join(&n).is_file(), "{n}");
+        }
+        let mut icons: Vec<_> = fs::read_dir(root.join("assets/icons"))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .map(|n| format!("assets/icons/{n}"))
+            .collect();
+        icons.sort();
+        let mut listed: Vec<_> = asset_files()
+            .into_iter()
+            .filter(|n| n.starts_with("assets/icons/"))
+            .collect();
+        listed.sort();
+        assert_eq!(icons, listed, "each icon must be in ICON_SIZES");
+    }
+
+    #[test]
+    fn desktop_entries_start_the_programs() {
+        let root = root_dir();
+        for (file, exec) in [
+            ("tuifile.desktop", "Exec=tuifile --window -- %F"),
+            ("tuifile-view.desktop", "Exec=tuifile-view %f"),
+        ] {
+            let text = fs::read_to_string(root.join("assets").join(file)).unwrap();
+            assert!(text.lines().any(|l| l == exec), "{file}");
+            assert!(text.lines().any(|l| l == "Icon=tuifile"), "{file}");
+            assert!(text.lines().any(|l| l == "Terminal=false"), "{file}");
+        }
+    }
+
+    #[test]
+    fn archive_contains_the_assets() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let src = root_dir();
+        fs::create_dir_all(root.join("target/release")).unwrap();
+        fs::create_dir_all(root.join("assets/icons")).unwrap();
+        for n in ["target/release/tuifile", "target/release/tuifile-view"] {
+            fs::write(root.join(n), b"bin").unwrap();
+        }
+        fs::copy(src.join("README.md"), root.join("README.md")).unwrap();
+        for n in asset_files() {
+            fs::copy(src.join(&n), root.join(&n)).unwrap();
+        }
+        let (archive, _) = package(root, "1.2.3", 0).unwrap();
+        let gz = flate2::read::GzDecoder::new(File::open(archive).unwrap());
+        let mut entries: Vec<(String, u32)> = tar::Archive::new(gz)
+            .entries()
+            .unwrap()
+            .map(|e| {
+                let e = e.unwrap();
+                let path = e.path().unwrap().to_string_lossy().into_owned();
+                (path, e.header().mode().unwrap())
+            })
+            .collect();
+        entries.sort();
+        for dir in ["assets/", "assets/icons/"] {
+            assert!(
+                entries.contains(&(format!("tuifile-1.2.3/{dir}"), 0o755)),
+                "{dir}"
+            );
+        }
+        for n in asset_files() {
+            assert!(
+                entries.contains(&(format!("tuifile-1.2.3/{n}"), 0o644)),
+                "{n}"
+            );
+        }
     }
 }

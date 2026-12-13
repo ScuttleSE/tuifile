@@ -81,6 +81,14 @@ The archive is `target/dist/tuifile-X.Y.Z-ARCH-linux.tar.gz`. ARCH is the archit
 - `tuifile` and `tuifile-view`, with mode 0755.
 - `README.md`.
 - Each file with a name that starts with `LICENSE`, if it exists.
+- The directory `assets/`. It has the desktop entries `tuifile.desktop`
+  and `tuifile-view.desktop`, with mode 0644.
+- The directory `assets/icons/`. It has the icon in each size of
+  `ICON_SIZES` in `xtask/src/release.rs`, with mode 0644.
+
+The file list is in `xtask/src/release.rs`. A missing file stops the
+release. Old releases have no desktop entries. The install
+script ignores the directory when it is not in the archive.
 
 The file `<archive>.sha256` has the checksum in the format of
 `sha256sum`. Check it with `sha256sum -c <archive>.sha256`.

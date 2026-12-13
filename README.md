@@ -31,6 +31,13 @@ To use a different directory, give it as the argument. The script
 downloads the archive, checks the checksum and replaces the programs.
 A running program continues to use the old version.
 
+The script also installs the desktop entries and the icon in
+`~/.local/share`. Then the menu of the desktop shows tuifile. The menu
+starts tuifile in a Wayland window. To remove these files, run this
+command:
+
+    rm -f ~/.local/share/applications/tuifile*.desktop ~/.local/share/icons/hicolor/*/apps/tuifile.png
+
 The script looks for a release on Gitea, then on GitHub. It uses the archive for the architecture of the computer, for example `x86_64` or `aarch64`. When no release has this archive, the script builds the programs from the source code on GitHub. This needs `git` and a Rust toolchain from rustup. The build takes some minutes.
 
 To build from the source code yourself, run these commands in a clone:
