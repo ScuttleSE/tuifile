@@ -4083,7 +4083,7 @@ impl App {
         };
         let mut d = Dialog::input("Rename", format!("New name for \"{name}\":"), name, purpose);
         if let Some(i) = &mut d.input {
-            i.cursor_before_extension();
+            i.select_all();
         }
         Some((d, source))
     }
@@ -5923,13 +5923,13 @@ mod tests {
         assert_eq!(std::fs::read(d.join("a.bak")).expect("copy"), b"a");
         assert!(d.join("a.txt").exists());
 
-        // Shift+F6 renames. The cursor is before the extension.
+        // Shift+F6 renames. The full name is selected.
         put_cursor_on(&mut app, "a.txt");
         app.handle_input(Input::Key(KeyEvent::new(
             KeyCode::F(6),
             KeyModifiers::SHIFT,
         )));
-        type_text(&mut app, "2");
+        type_text(&mut app, "a2.txt");
         app.handle_input(key(KeyCode::Enter));
         run_jobs(&mut app, &mut rx).await;
         settle(&mut app, &mut rx).await;
@@ -8348,7 +8348,7 @@ mod tests {
         )));
         let ir = app.inline_rename.as_ref().expect("inline rename");
         assert_eq!(ir.dialog.text(), "x.txt");
-        type_text(&mut app, "2");
+        type_text(&mut app, "x2.txt");
         app.handle_input(key(KeyCode::Enter));
         run_jobs(&mut app, &mut rx).await;
         settle(&mut app, &mut rx).await;
@@ -8683,7 +8683,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn f2_starts_the_inline_rename_before_the_extension() {
+    async fn f2_starts_the_inline_rename_with_the_full_name_selected() {
         use crossterm::event::KeyCode;
         let (_dir, mut app, _rx) = inline_app(&["a.txt"]).await;
         app.handle_input(key(KeyCode::F(2)));
@@ -8691,7 +8691,8 @@ mod tests {
         let ir = app.inline_rename.as_ref().expect("inline rename");
         let input = ir.dialog.input.as_ref().expect("input");
         assert_eq!(input.text(), "a.txt");
-        assert_eq!(input.cursor(), 1);
+        assert_eq!(input.cursor(), 5);
+        assert_eq!(input.selection(), Some((0, 5)));
         let mut term = Terminal::new(TestBackend::new(100, 30)).expect("terminal");
         term.draw(|f| ui::draw(f, &app)).expect("draw");
         assert!(format!("{}", term.backend()).contains("a.txt"));
@@ -8702,7 +8703,7 @@ mod tests {
         use crossterm::event::KeyCode;
         let (dir, mut app, mut rx) = inline_app(&["a.txt"]).await;
         app.handle_input(key(KeyCode::F(2)));
-        type_text(&mut app, "bc");
+        type_text(&mut app, "abc.txt");
         app.handle_input(key(KeyCode::Enter));
         assert!(app.inline_rename.is_none());
         run_jobs(&mut app, &mut rx).await;
