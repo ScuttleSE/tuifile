@@ -1,5 +1,6 @@
 //! The drawing code of the viewer: text, hex, list and image views.
 
+use std::borrow::Cow;
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
@@ -313,11 +314,9 @@ fn text_view(
                     continue;
                 }
                 let line_no = row.line as usize;
+                let line = row_line(doc, row, wrap);
                 let matches = if show_matches {
-                    search::matches_in_line(
-                        &doc.source.line_clip(line_no, MAX_LINE_CHARS * 4),
-                        &needle,
-                    )
+                    row_matches(&line, row, &needle)
                 } else {
                     Vec::new()
                 };
@@ -325,7 +324,7 @@ fn text_view(
                     .filter(|m| m.line == line_no)
                     .map(|m| (m.start, m.end));
                 let number = (row.start == 0 && view.line_numbers).then_some(line_no + 1);
-                let job = build_job(doc, row, number, digits, &font, p, &matches, cur);
+                let job = build_job(doc, &line, row, number, digits, &font, p, &matches, cur);
                 let galley = ui.painter().layout_job(job);
                 ui.painter().galley(rect.min, galley, p.fg);
             }
@@ -338,9 +337,40 @@ fn text_view(
     };
 }
 
+/// The text of the line of `row`. The offsets of `row` are valid in it.
+/// A wrapped row can start after the clip of a long line. Thus the
+/// function returns the full line for a wrapped row.
+fn row_line(doc: &TextDoc, row: RowRef, wrap: bool) -> Cow<'_, str> {
+    if wrap {
+        doc.line(row.line as usize)
+    } else {
+        doc.source.line_clip(row.line as usize, MAX_LINE_CHARS * 4)
+    }
+}
+
+/// The matches of `needle` in `line` that can touch `row`. The function
+/// examines only the row and a margin of the needle length on each side.
+/// Thus the time does not increase with the length of the line.
+fn row_matches(line: &str, row: RowRef, needle: &search::Needle) -> Vec<(usize, usize)> {
+    let margin = needle.len() * 4;
+    let mut a = (row.start as usize).saturating_sub(margin).min(line.len());
+    while !line.is_char_boundary(a) {
+        a -= 1;
+    }
+    let mut b = (row.end as usize).saturating_add(margin).min(line.len());
+    while !line.is_char_boundary(b) {
+        b += 1;
+    }
+    search::matches_in_line(&line[a..b], needle)
+        .into_iter()
+        .map(|(x, y)| (x + a, y + a))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_job(
     doc: &TextDoc,
+    line: &str,
     row: RowRef,
     number: Option<usize>,
     digits: usize,
@@ -358,7 +388,6 @@ fn build_job(
         };
         job.append(&gutter, 0.0, TextFormat::simple(font.clone(), p.muted));
     }
-    let line = doc.source.line_clip(row.line as usize, MAX_LINE_CHARS * 4);
     let (s, e) = (row.start as usize, (row.end as usize).min(line.len()));
     let spans = doc
         .spans
@@ -693,6 +722,42 @@ mod tests {
         assert_eq!(texts, ["Ã", "©", "a"]);
         // The same document at the same width uses the cache.
         assert!(Arc::ptr_eq(&rows, &state.wrapped_rows(&cp1252, 1, 2)));
+    }
+
+    #[test]
+    fn wrapped_row_after_the_clip_shows_the_match() {
+        let text = format!("{}MARKER", "a".repeat(25_000));
+        let doc = TextDoc::new(text.clone());
+        let rows = wrap_rows(&doc, 80);
+        let last = rows[rows.len() - 1];
+        assert!(last.start as usize > MAX_LINE_CHARS * 4);
+        let needle = search::Needle::new("MARKER");
+        let line = row_line(&doc, last, true);
+        let matches = row_matches(&line, last, &needle);
+        assert_eq!(matches, [(25_000, 25_006)]);
+        let p = Palette::default();
+        let font = FontId::monospace(12.0);
+        let job = build_job(
+            &doc,
+            &line,
+            last,
+            None,
+            0,
+            &font,
+            p,
+            &matches,
+            Some(matches[0]),
+        );
+        let expect = &text[last.start as usize..last.end as usize];
+        assert_eq!(job.text, expect);
+        assert!(job.text.ends_with("MARKER"));
+        let marked: String = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == p.accent)
+            .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert_eq!(marked, "MARKER");
     }
 
     #[test]

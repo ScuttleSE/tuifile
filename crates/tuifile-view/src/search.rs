@@ -106,6 +106,11 @@ impl Needle {
         Needle { chars, sensitive }
     }
 
+    /// The number of characters in the needle.
+    pub fn len(&self) -> usize {
+        self.chars.len()
+    }
+
     /// True when the needle has no characters.
     pub fn is_empty(&self) -> bool {
         self.chars.is_empty()
