@@ -116,27 +116,25 @@ struct Item {
     stamp: Option<Stamp>,
 }
 
-/// The device and the inode of a local source. `None` for other VFS.
-fn local_id(location: &Location) -> Option<(u64, u64)> {
+/// The device, the inode and the stamp of a local source.
+type LocalIds = (Option<(u64, u64)>, Option<Stamp>);
+
+/// The device and the inode of a local source, and its [`Stamp`] when
+/// it is not a directory. Both are `None` for other VFS. A directory has
+/// no stamp, because a removal of its content changes it. One read
+/// gives both values. A failed read is an error, thus a move never
+/// removes a local file without a stamp.
+fn local_ids(location: &Location, dir: bool) -> Result<LocalIds, OpError> {
     use std::os::unix::fs::MetadataExt;
     if !location.is_local() {
-        return None;
+        return Ok((None, None));
     }
-    std::fs::symlink_metadata(&location.path)
-        .ok()
-        .map(|m| (m.dev(), m.ino()))
-}
-
-/// The [`Stamp`] of a local source that is not a directory. `None` for
-/// other VFS and for directories, because a removal of their content
-/// changes them.
-fn local_stamp(location: &Location, entry: &Entry) -> Option<Stamp> {
-    if !location.is_local() || entry.kind() == EntryKind::Dir {
-        return None;
-    }
-    std::fs::symlink_metadata(&location.path)
-        .ok()
-        .map(|m| Stamp::of(&m))
+    let m = std::fs::symlink_metadata(&location.path).map_err(|e| OpError::Io {
+        op: "read",
+        path: location.path.clone(),
+        source: e,
+    })?;
+    Ok((Some((m.dev(), m.ino())), (!dir).then(|| Stamp::of(&m))))
 }
 
 /// Read the tree of `src`. Directories come before their content. The
@@ -153,11 +151,12 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
         .block_on(src.vfs.metadata(&src.path))
         .map_err(vfs_error("read", &src.path))?;
     let mut items = Vec::new();
+    let (id, stamp) = local_ids(src, entry.kind() == EntryKind::Dir)?;
     let mut stack = vec![Item {
         location: src.clone(),
         rel: PathBuf::from(name),
-        id: local_id(src),
-        stamp: local_stamp(src, &entry),
+        id,
+        stamp,
         entry,
     }];
     while let Some(item) = stack.pop() {
@@ -175,9 +174,10 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
             }
             for child in children.into_iter().rev() {
                 let location = item.location.join(child.name());
+                let (id, stamp) = local_ids(&location, child.kind() == EntryKind::Dir)?;
                 stack.push(Item {
-                    id: local_id(&location),
-                    stamp: local_stamp(&location, &child),
+                    id,
+                    stamp,
                     location,
                     rel: item.rel.join(child.name()),
                     entry: child,
@@ -602,6 +602,15 @@ impl<'a> Runner<'a> {
         let path = &location.path;
         let dir = item.entry.kind() == EntryKind::Dir;
         if location.is_local() {
+            if !dir && item.stamp.is_none() {
+                return Err(OpError::Io {
+                    op: "remove",
+                    path: path.clone(),
+                    source: std::io::Error::other(
+                        "the state of the source is not known. The program keeps it",
+                    ),
+                });
+            }
             // The removal does not follow a link in the path.
             remove_rel(
                 base,
@@ -1385,6 +1394,55 @@ mod tests {
         assert!(!d.exists());
         assert_eq!(read(e.r().join("d/a")), "alpha");
         assert_eq!(read(e.r().join("d/b")), "alpha");
+    }
+
+    // Issue 70: a local file without a stamp stays after its upload.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_keeps_a_local_file_without_a_stamp() {
+        let e = env().await;
+        let f = e.l().join("f");
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(&f, "original").unwrap();
+        std::fs::write(d.join("x"), "original").unwrap();
+        // A failed read of the metadata gives an error in the scan.
+        let gone = Location::local(e.l().join("gone"));
+        assert!(local_ids(&gone, false).is_err());
+        let rt = Handle::current();
+        let dest = e.remote("/");
+        let (srcs, errors) = tokio::task::spawn_blocking(move || {
+            let ctl = Control::new();
+            let mut s = Script {
+                error: Some(ErrorChoice::Skip),
+                ..Script::default()
+            };
+            let mut srcs = Vec::new();
+            for src in [Location::local(&f), Location::local(&d)] {
+                let mut items = scan_tree(&rt, &src, &ctl).unwrap();
+                // Simulate a scan that did not get a stamp.
+                for i in &mut items {
+                    i.stamp = None;
+                }
+                let mut r = Runner::new(&rt, &ctl, &mut s);
+                assert!(matches!(r.copy_tree(&items, &dest), Ok(true)));
+                srcs.push(items);
+            }
+            for p in [f.clone(), d.join("x")] {
+                use std::io::Write;
+                let mut h = std::fs::File::options().append(true).open(p).unwrap();
+                h.write_all(b" edit").unwrap();
+            }
+            for items in &srcs {
+                let mut r = Runner::new(&rt, &ctl, &mut s);
+                assert!(matches!(r.remove_items(items, false), Ok(false)));
+            }
+            ((f, d), s.errors)
+        })
+        .await
+        .unwrap();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(read(&srcs.0), "original edit");
+        assert_eq!(read(srcs.1.join("x")), "original edit");
     }
 
     #[test]
