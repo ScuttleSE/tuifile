@@ -7013,6 +7013,60 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn config_that_starts_before_the_watch_applies() {
+        use tuifile_core::config::Settings;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config/tuifile");
+        let config = config_dir.join("config.toml");
+        // The settings are read when the directory does not exist.
+        let settings = Settings::load(Some(&config_dir));
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.configure(settings, None);
+        app.config_path = Some(config.clone());
+        std::fs::create_dir_all(&config_dir).expect("mkdir");
+        std::fs::write(&config, "theme = \"amber\"\n").expect("write");
+        app.start();
+        let wait = async {
+            while app.theme_name != "amber" {
+                let ev = rx.recv().await.expect("event");
+                app.handle_app_event(ev);
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+            .await
+            .expect("the first config applies without a second write");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unchanged_config_at_the_start_keeps_the_saved_theme() {
+        use tuifile_core::config::Settings;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("tuifile");
+        std::fs::create_dir_all(&config_dir).expect("mkdir");
+        let config = config_dir.join("config.toml");
+        std::fs::write(&config, "# no theme\n").expect("write");
+        let settings = Settings::load(Some(&config_dir));
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.configure(settings, Some("amber"));
+        app.config_path = Some(config.clone());
+        assert_eq!(app.theme_name, "amber");
+        app.start();
+        let wait = async {
+            loop {
+                let ev = rx.recv().await.expect("event");
+                let loaded = matches!(ev, AppEvent::ConfigLoaded { .. });
+                app.handle_app_event(ev);
+                if loaded {
+                    break;
+                }
+            }
+        };
+        // The old code sends no event. Then the theme also stays.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), wait).await;
+        assert_eq!(app.theme_name, "amber");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn config_that_starts_after_the_program_applies() {
         let dir = tempfile::tempdir().expect("tempdir");
         let config_dir = dir.path().join("config/tuifile");

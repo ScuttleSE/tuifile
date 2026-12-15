@@ -715,7 +715,9 @@ editors write a new file and rename it. When the changes stop for
 The directory of the config file can be missing at the start. Then the
 watcher watches the nearest directory above it that exists. When the
 directory appears, the watcher watches it. The first config file then
-applies without a restart.
+applies without a restart. When the watch starts and the file exists,
+the program reads the file one time. Thus a file that changes before
+the watch starts also applies.
 
 - When the new file has no errors, the program uses it immediately.
   The status bar shows "Reloaded the config file".

@@ -56,8 +56,13 @@ impl ConfigWatch {
             watched: None,
             failed: None,
         };
-        // A file that exists at the start is not a change.
-        target.update();
+        // The file can change after the first read of the settings and
+        // before the watch starts. Then no event comes. Thus a file that
+        // exists now gives one message. The app ignores a config that
+        // did not change.
+        if target.update() {
+            let _ = app_tx.send(AppEvent::ConfigChanged);
+        }
         target.watched.as_ref()?;
         let (stop_tx, stop_rx) = std_mpsc::channel();
         let spawned = thread::Builder::new()
@@ -195,6 +200,8 @@ mod tests {
         std::fs::write(&path, "theme = \"amber\"\n").unwrap();
         let (tx, mut rx) = mpsc::unbounded_channel();
         let _watch = ConfigWatch::start(&path, tx).expect("watch");
+        // A file that exists at the start gives one message.
+        assert!(matches!(rx.try_recv(), Ok(AppEvent::ConfigChanged)));
         // An editor writes a temporary file and renames it.
         let tmp = dir.path().join("config.toml.tmp");
         std::fs::write(&tmp, "theme = \"phosphor\"\n").unwrap();
