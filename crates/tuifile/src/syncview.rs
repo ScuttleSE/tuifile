@@ -470,6 +470,10 @@ impl SyncPreview {
     /// The rows are in the order of the paths. Thus the rows below a
     /// directory follow its row, and a binary search finds a parent.
     fn resolve(&mut self, set: &[usize]) -> usize {
+        debug_assert!(
+            self.plan.rows.is_sorted_by(|a, b| a.path <= b.path),
+            "the rows must be in the order of the paths"
+        );
         let mut cleared = 0;
         for &new in set {
             let n = &self.plan.rows[new];
