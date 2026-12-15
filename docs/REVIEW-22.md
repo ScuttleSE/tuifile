@@ -6,9 +6,10 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through I are complete. Next: group J, then group K.** Check Gitea for the next PR.
+**Groups A through J are complete. Next: group K.** Check Gitea for the next PR.
+Issues 72, 73, 74 and 80 remain open outside group K.
 The [implementation handoff](handoff/0103-implementation-agent.md) tells how to start.
-The [reviewer handoff](handoff/0102-reviewer.md) gives the status after group I.
+The [reviewer handoff](handoff/0104-reviewer.md) gives the status after group J.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -23,7 +24,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | G | Follow-ups from group E | #56, #53, #52, #64 | [Merged PR #63](https://git.hemmalab.se/scuttle/tuifile/pulls/63) |
 | H | Follow-ups from group F | #59, #62, #66 | [Merged PR #65](https://git.hemmalab.se/scuttle/tuifile/pulls/65) |
 | I | Remote transfers | #29, #26, #70, #69 | [Merged PR #68](https://git.hemmalab.se/scuttle/tuifile/pulls/68) |
-| J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39 | `fix/review-22-sync` |
+| J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39, #77, #78, #79 | [Merged PR #76](https://git.hemmalab.se/scuttle/tuifile/pulls/76) |
 | K | Follow-ups from group I | #71, #67 | `fix/review-22-upload` |
 
 ## Instructions for the independent reviewer
@@ -277,6 +278,10 @@ remote path in `JobSpec::Upload` and on the server.
 | Medium | [#69](https://git.hemmalab.se/scuttle/tuifile/issues/69) Move hard links across separate source trees. | Select two files, then two directories. Check both copies and removals. Repeat with an edit after the first removal. |
 
 ## J. Synchronization follow-ups
+
+The [second review of PR 76](https://git.hemmalab.se/scuttle/tuifile/pulls/76#issuecomment-2513)
+confirmed the fixes for issues 77, 78 and 79. The tests covered non-UTF-8
+mount names, the skip count for filtered entries and the depth of the directory read.
 
 Check the plan before the job and the files after the job. Use
 disposable directories. Ask Opus to review each change to the sync job.
