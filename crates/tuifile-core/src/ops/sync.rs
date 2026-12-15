@@ -836,9 +836,10 @@ impl Runner<'_> {
         // directory. Then no entry below it is approved.
         let empty = BTreeMap::new();
         let preview = self.job.contents.get(rel).unwrap_or(&empty);
-        // The user saw no entry below the directory, but it has entries.
-        // The directory stays. Count it as a skip.
-        if preview.is_empty() && !tree.entries.is_empty() {
+        // The user saw no entry below the directory, but it has entries,
+        // also entries that the filter excludes. The directory stays.
+        // Count it as a skip.
+        if preview.is_empty() && !self.is_empty_dir(&top) {
             self.report.skipped += 1;
             return Ok(());
         }
@@ -1837,6 +1838,27 @@ mod tests {
         assert_eq!(read(r, "extra/old.txt").as_deref(), Some("old"));
         assert!(!r.join("empty").exists());
         assert_eq!((rep.skipped, h.errors.len()), (1, 0));
+    }
+
+    // Issue 78: without subdirectories, a directory with a child that
+    // the filter excludes stays and counts as a skip.
+    #[test]
+    fn flat_directory_delete_counts_a_filtered_child() {
+        let f = fx();
+        fs::create_dir(f.r.path().join("D")).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            filter: crate::sync::Filter::new("*.txt").unwrap(),
+            ..WalkOptions::default()
+        };
+        let job = local_job(&f, opts(Direction::LeftToRight, true), wo);
+        assert!(job.contents[Path::new("D")].is_empty());
+        put(f.r.path(), "D/new.bin", "new");
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+        assert_eq!(read(f.r.path(), "D/new.bin").as_deref(), Some("new"));
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
     }
 
     // Issue 40: a delete of a directory and a delete of its child on the
