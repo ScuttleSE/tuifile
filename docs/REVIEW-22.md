@@ -130,8 +130,9 @@ each new defect. Do these steps for each round:
   not measure the algorithm.
 - Do not use a fixed delay to get a new file time. Repeat the change
   until the time changes, with a limit on the number of tries.
-- The pre-commit hook runs all checks. A commit that the hook refuses
-  does not exist. Fix the problem and commit again.
+- The hook `pre-push` runs all checks. The hook `pre-commit` runs the
+  fast checks. A commit or push that a hook refuses does not occur.
+  Fix the problem and try again.
 
 ## A. Local file operations
 

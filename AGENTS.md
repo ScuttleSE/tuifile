@@ -20,9 +20,10 @@ Read `docs/PLAN.md` for the architecture. Use the terms in
 `docs/glossary.md`. Read `docs/RELEASE.md` when the task changes the
 release.
 
-Install the Git hook one time in each clone:
+Install the Git hooks one time in each clone:
 
     ln -sf ../../scripts/pre-commit .git/hooks/pre-commit
+    ln -sf ../../scripts/pre-push .git/hooks/pre-push
 
 ## Handoffs
 
@@ -126,8 +127,10 @@ loss of data. Integrity is more important than speed.
 
 ## Checks
 
-Do these checks before each commit. All checks must pass. The Git hook
-does the same checks.
+Do these checks before each push. All checks must pass. The hook
+`pre-push` does all the checks. The hook `pre-commit` does only the fast
+checks: `fmt`, `clippy` and `doclint`. It does not do the Rust checks
+when a commit changes only documents.
 
     cargo fmt --all
     cargo clippy --workspace --all-targets -- -D warnings
@@ -135,8 +138,10 @@ does the same checks.
     cargo xtask doclint
     cargo deny check
 
-The check `cargo deny check` is optional. The hook skips it when
-`cargo-deny` is not installed or when the advisory database is not
+Run `cargo test` for the changed crate before each commit.
+
+The check `cargo deny check` is optional. The hook `pre-push` skips it
+when `cargo-deny` is not installed or when the advisory database is not
 available. Install the tool with `cargo install cargo-deny --locked`.
 
 Write tests for new logic. Test the logic in `tuifile-core` and in the
