@@ -635,6 +635,22 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let src = d.path().join("a");
         fs::write(&src, vec![1u8; 300_000]).unwrap();
+        // An old modification time. The write in the callback sets the
+        // current time. Thus the stamp changes also with a coarse clock.
+        let old = rfs::Timespec {
+            tv_sec: 1_000_000,
+            tv_nsec: 0,
+        };
+        rfs::utimensat(
+            CWD,
+            &src,
+            &Timestamps {
+                last_access: old,
+                last_modification: old,
+            },
+            AtFlags::empty(),
+        )
+        .unwrap();
         let dst = d.path().join("b");
         let mut done = false;
         let r = copy_file(
@@ -655,7 +671,9 @@ mod tests {
         );
         assert!(matches!(r, Err(OpError::CheckFailed(_))), "{r:?}");
         assert!(!dst.exists());
-        assert_eq!(fs::metadata(&src).unwrap().len(), 300_000);
+        let m = fs::metadata(&src).unwrap();
+        assert_eq!(m.len(), 300_000);
+        assert_ne!(m.mtime(), 1_000_000);
     }
 
     #[test]
