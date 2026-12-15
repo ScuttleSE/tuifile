@@ -615,6 +615,7 @@ impl Tab {
         self.error = None;
         self.restore_marks = None;
         self.reset_sort_state();
+        self.end_select();
         self.incoming = None;
         self.load_started = Some(Instant::now());
         self.first_batch_seen = false;
@@ -912,6 +913,10 @@ impl Tab {
         show_hidden: bool,
     ) -> bool {
         if generation != self.generation || sort_seq != self.sort_seq || !self.sort_in_flight {
+            // No sort or read can use the request when none runs.
+            if !self.loading && !self.sort_in_flight {
+                self.end_select();
+            }
             return false;
         }
         self.sort_in_flight = false;
@@ -967,18 +972,21 @@ impl Tab {
 
     /// Move the cursor by `delta` rows. The cursor stops at the first and last row.
     pub fn move_cursor(&mut self, delta: isize) {
+        self.end_select();
         let last = self.row_count().saturating_sub(1);
         self.cursor = self.cursor.saturating_add_signed(delta).min(last);
     }
 
     /// Move the cursor to row `index`. The cursor stops at the last row.
     pub fn set_cursor(&mut self, index: usize) {
+        self.end_select();
         self.cursor = index.min(self.row_count().saturating_sub(1));
     }
 
     /// Scroll a list of `rows` rows by `delta` rows. The cursor moves
     /// only when it goes out of the visible rows.
     pub fn scroll_by(&mut self, delta: isize, rows: usize) {
+        self.end_select();
         let rows = rows.max(1);
         let max = self.row_count().saturating_sub(rows);
         self.scroll = self.scroll.saturating_add_signed(delta).min(max);
@@ -989,11 +997,13 @@ impl Tab {
 
     /// Move the cursor to the first row.
     pub fn cursor_home(&mut self) {
+        self.end_select();
         self.cursor = 0;
     }
 
     /// Move the cursor to the last row.
     pub fn cursor_end(&mut self) {
+        self.end_select();
         self.cursor = self.row_count().saturating_sub(1);
     }
 
@@ -1169,6 +1179,13 @@ impl Tab {
         };
         self.clamp_cursor();
         placed
+    }
+
+    /// Remove the selection request. A cursor move of the user and a
+    /// read or sort that cannot use the request any more call it.
+    fn end_select(&mut self) {
+        self.select_name = None;
+        self.select_row = None;
     }
 
     fn clamp_cursor(&mut self) {
@@ -1826,6 +1843,36 @@ mod tests {
                 "done_first = {done_first}"
             );
         }
+    }
+
+    #[test]
+    fn user_move_ends_a_selection_request_after_a_dropped_sort() {
+        let all = many(6_000);
+        let target = all[5_999].name().to_os_string();
+        let mut t = tab_at("/x", vec![file("f", 1)]);
+        let g = t.begin_navigate(Location::local("/y"), Some(target));
+        t.apply_batch(g, all[..5_000].to_vec(), false);
+        let first = t.take_sort_job().expect("first job");
+        t.apply_batch(g, all[5_000..].to_vec(), false);
+        let (jg, seq) = (first.generation, first.sort_seq);
+        let view = first.run();
+        assert!(t.apply_sort(jg, seq, view.clone(), false));
+        let last = t.take_sort_job().expect("last job");
+        assert!(t.finish_load(g));
+        // A stale result arrives after the end of the read.
+        assert!(!t.apply_sort(jg, seq, view, false));
+        t.set_cursor(3);
+        let (jg, seq) = (last.generation, last.sort_seq);
+        assert!(t.apply_sort(jg, seq, last.run(), false));
+        assert_eq!(t.cursor(), 3);
+        // A later sort keeps the cursor on the same entry.
+        let name = t.cursor_entry().map(|e| e.name().to_os_string());
+        t.sort_by(SortKey::Name, false);
+        t.run_sort_jobs(false);
+        t.sort_by(SortKey::Name, false);
+        t.run_sort_jobs(false);
+        assert_eq!(t.cursor_entry().map(|e| e.name().to_os_string()), name);
+        assert!(t.select_name.is_none() && t.select_row.is_none());
     }
 
     #[test]
