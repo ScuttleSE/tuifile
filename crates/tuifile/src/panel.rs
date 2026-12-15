@@ -615,6 +615,7 @@ impl Tab {
         self.error = None;
         self.restore_marks = None;
         self.reset_sort_state();
+        self.end_select();
         self.incoming = None;
         self.load_started = Some(Instant::now());
         self.first_batch_seen = false;
@@ -729,7 +730,18 @@ impl Tab {
     /// list does not change its order while the read runs.
     ///
     /// The tab puts the cursor on `select` when the entry exists.
+    ///
+    /// When a read of another directory runs and no batch arrived, the
+    /// tab reads that directory again. Then it ignores `select`.
     pub fn reload(&mut self, select: Option<OsString>) -> u64 {
+        if let Some(mut incoming) = self.incoming.take() {
+            if incoming.location == self.location && incoming.select.is_none() {
+                incoming.select = select;
+            }
+            let generation = self.begin_load(true);
+            self.incoming = Some(incoming);
+            return generation;
+        }
         let row = self.cursor;
         let generation = self.begin_load(true);
         self.clear_pending = false;
@@ -904,6 +916,10 @@ impl Tab {
         show_hidden: bool,
     ) -> bool {
         if generation != self.generation || sort_seq != self.sort_seq || !self.sort_in_flight {
+            // No sort or read can use the request when none runs.
+            if !self.loading && !self.sort_in_flight {
+                self.end_select();
+            }
             return false;
         }
         self.sort_in_flight = false;
@@ -959,12 +975,14 @@ impl Tab {
 
     /// Move the cursor by `delta` rows. The cursor stops at the first and last row.
     pub fn move_cursor(&mut self, delta: isize) {
+        self.end_select();
         let last = self.row_count().saturating_sub(1);
         self.cursor = self.cursor.saturating_add_signed(delta).min(last);
     }
 
     /// Move the cursor to row `index`. The cursor stops at the last row.
     pub fn set_cursor(&mut self, index: usize) {
+        self.end_select();
         self.cursor = index.min(self.row_count().saturating_sub(1));
     }
 
@@ -975,17 +993,23 @@ impl Tab {
         let max = self.row_count().saturating_sub(rows);
         self.scroll = self.scroll.saturating_add_signed(delta).min(max);
         let last = self.scroll + rows - 1;
+        let old = self.cursor;
         self.cursor = self.cursor.clamp(self.scroll, last);
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+        if self.cursor != old {
+            self.end_select();
+        }
     }
 
     /// Move the cursor to the first row.
     pub fn cursor_home(&mut self) {
+        self.end_select();
         self.cursor = 0;
     }
 
     /// Move the cursor to the last row.
     pub fn cursor_end(&mut self) {
+        self.end_select();
         self.cursor = self.row_count().saturating_sub(1);
     }
 
@@ -1161,6 +1185,17 @@ impl Tab {
         };
         self.clamp_cursor();
         placed
+    }
+
+    /// Remove the selection request. A cursor move of the user and a
+    /// read or sort that cannot use the request any more call it.
+    fn end_select(&mut self) {
+        self.select_name = None;
+        self.select_row = None;
+        if let Some(s) = &mut self.staged_sort {
+            s.select = None;
+            s.select_row = None;
+        }
     }
 
     fn clamp_cursor(&mut self) {
@@ -1817,6 +1852,110 @@ mod tests {
                 Some(target.clone()),
                 "done_first = {done_first}"
             );
+        }
+    }
+
+    #[test]
+    fn user_move_ends_a_selection_request_after_a_dropped_sort() {
+        let all = many(6_000);
+        let target = all[5_999].name().to_os_string();
+        let mut t = tab_at("/x", vec![file("f", 1)]);
+        let g = t.begin_navigate(Location::local("/y"), Some(target));
+        t.apply_batch(g, all[..5_000].to_vec(), false);
+        let first = t.take_sort_job().expect("first job");
+        t.apply_batch(g, all[5_000..].to_vec(), false);
+        let (jg, seq) = (first.generation, first.sort_seq);
+        let view = first.run();
+        assert!(t.apply_sort(jg, seq, view.clone(), false));
+        let last = t.take_sort_job().expect("last job");
+        assert!(t.finish_load(g));
+        // A stale result arrives after the end of the read.
+        assert!(!t.apply_sort(jg, seq, view, false));
+        t.set_cursor(3);
+        let (jg, seq) = (last.generation, last.sort_seq);
+        assert!(t.apply_sort(jg, seq, last.run(), false));
+        assert_eq!(t.cursor(), 3);
+        // A later sort keeps the cursor on the same entry.
+        let name = t.cursor_entry().map(|e| e.name().to_os_string());
+        t.sort_by(SortKey::Name, false);
+        t.run_sort_jobs(false);
+        t.sort_by(SortKey::Name, false);
+        t.run_sort_jobs(false);
+        assert_eq!(t.cursor_entry().map(|e| e.name().to_os_string()), name);
+        assert!(t.select_name.is_none() && t.select_row.is_none());
+    }
+
+    #[test]
+    fn scroll_without_a_cursor_move_keeps_the_selection_request() {
+        let mut t = tab_at(
+            "/x",
+            (0..50).map(|i| file(&format!("f{i:02}"), 1)).collect(),
+        );
+        t.set_cursor(10);
+        t.reload(Some("f40".into()));
+        t.scroll_by(1, 30);
+        assert_eq!(t.cursor(), 10);
+        assert_eq!(t.select_name.as_deref(), Some(OsStr::new("f40")));
+        t.scroll_by(10, 5);
+        assert!(t.select_name.is_none());
+    }
+
+    #[test]
+    fn reload_keeps_a_navigation_from_the_history() {
+        let mut t = tab_at("/x", vec![file("f", 1)]);
+        let g = t.begin_navigate(Location::local("/y"), None);
+        t.apply_batch(g, vec![file("a", 1)], false);
+        t.finish_load(g);
+        let g = t.begin_history(0).expect("history");
+        let g2 = t.reload(Some("f".into()));
+        assert_ne!(g, g2);
+        assert_eq!(t.load_location().path, Path::new("/x"));
+        t.apply_batch(g2, vec![file("e", 1), file("f", 1)], false);
+        t.finish_load(g2);
+        assert_eq!(t.location().path, Path::new("/x"));
+        assert_eq!(t.history_pos(), 0);
+        assert_eq!(t.history().len(), 2);
+        // A navigation to the same directory keeps the name of the reload.
+        let g = t.begin_navigate(Location::local("/x"), None);
+        let g2 = t.reload(Some("f".into()));
+        assert_ne!(g, g2);
+        t.apply_batch(g2, vec![file("e", 1), file("f", 1)], false);
+        t.finish_load(g2);
+        assert_eq!(
+            t.cursor_entry().map(|e| e.name().to_os_string()),
+            Some("f".into())
+        );
+    }
+
+    #[test]
+    fn user_move_ends_the_selection_of_a_staged_sort() {
+        for moved in [true, false] {
+            let all = many(6_000);
+            let mut t = Tab::new(Location::local("/x"));
+            let g = t.begin_load(false);
+            t.apply_batch(g, all.clone(), false);
+            t.finish_load(g);
+            t.run_sort_jobs(false);
+            t.set_cursor(10);
+            let name = |t: &Tab| t.cursor_entry().map(|e| e.name().to_os_string());
+            let first = name(&t);
+            let g = t.reload(first.clone());
+            t.apply_batch(g, all, false);
+            t.resort(false);
+            let old = t.take_sort_job().expect("old job");
+            assert!(t.finish_load(g));
+            let staged = t.take_sort_job().expect("staged job");
+            let (jg, seq) = (old.generation, old.sort_seq);
+            assert!(!t.apply_sort(jg, seq, old.run(), false));
+            let want = if moved {
+                t.move_cursor(1);
+                name(&t)
+            } else {
+                first.clone()
+            };
+            let (jg, seq) = (staged.generation, staged.sort_seq);
+            assert!(t.apply_sort(jg, seq, staged.run(), false));
+            assert_eq!(name(&t), want, "moved = {moved}");
         }
     }
 

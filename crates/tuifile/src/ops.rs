@@ -883,12 +883,31 @@ fn device_of(path: &Path, follow: bool) -> String {
     "dev:?".to_string()
 }
 
+/// The device of a new file that the job writes as a temporary file in
+/// the parent directory and then renames. A link at the path gives the
+/// device of the parent, because the rename replaces the link.
+fn file_dest_device(path: &Path) -> String {
+    match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dest_device(dir),
+        _ => dest_device(Path::new(".")),
+    }
+}
+
 /// The device of a location. A remote location gives its server.
 fn location_device(loc: &Location) -> String {
     if let Some(url) = loc.vfs.url() {
         return format!("url:{url}");
     }
     dest_device(&loc.local_anchor().path)
+}
+
+/// The device of a location that the job changes itself. A local link
+/// gives the device of the link.
+fn entry_location_device(loc: &Location) -> String {
+    if loc.is_local() {
+        return local_device(&loc.path);
+    }
+    location_device(loc)
 }
 
 /// The device on which a job does its main work. The job runs in a
@@ -902,10 +921,10 @@ fn device_key(spec: &JobSpec) -> String {
         JobSpec::Upload { dest, .. } => location_device(dest),
         JobSpec::VfsDelete { targets } => targets
             .first()
-            .map_or_else(|| "dev:?".to_string(), location_device),
+            .map_or_else(|| "dev:?".to_string(), entry_location_device),
         JobSpec::VfsMakeDir { path } => location_device(path),
-        JobSpec::VfsRename { from, .. } => location_device(from),
-        JobSpec::Pack { archive, .. } => dest_device(archive),
+        JobSpec::VfsRename { from, .. } => entry_location_device(from),
+        JobSpec::Pack { archive, .. } => file_dest_device(archive),
         JobSpec::SecureDelete { paths, .. }
         | JobSpec::Delete { paths }
         | JobSpec::Trash { paths } => paths
@@ -1697,6 +1716,57 @@ mod tests {
             }),
             local_device(d.path())
         );
+    }
+
+    #[test]
+    fn device_key_of_a_file_destination_and_a_local_link() {
+        // `/proc` is on a different device than the temporary directory.
+        let d = tempfile::tempdir().unwrap();
+        let other = Path::new("/proc");
+        let here = local_device(d.path());
+        if local_device(other) == here {
+            return;
+        }
+        let file_link = d.path().join("file-link");
+        std::os::unix::fs::symlink("/proc/version", &file_link).unwrap();
+        let dir_link = d.path().join("dir-link");
+        std::os::unix::fs::symlink(other, &dir_link).unwrap();
+        // Pack writes a temporary file in the parent and renames it.
+        let pack = |archive: PathBuf| JobSpec::Pack {
+            sources: vec![d.path().join("a")],
+            archive,
+            format: PackFormat::Zip,
+        };
+        assert_eq!(device_key(&pack(file_link.clone())), here);
+        assert_eq!(
+            device_key(&pack(dir_link.join("x.zip"))),
+            local_device(other)
+        );
+        // Split and Combine write into the directory that a link gives.
+        let split = JobSpec::Split {
+            source: d.path().join("a"),
+            dest: dir_link.clone(),
+            part_size: 1,
+        };
+        assert_eq!(device_key(&split), local_device(other));
+        let combine = JobSpec::Combine {
+            checksum: d.path().join("a.sha256"),
+            dest: dir_link.clone(),
+        };
+        assert_eq!(device_key(&combine), local_device(other));
+        // VfsDelete and VfsRename change the local link itself.
+        for link in [&file_link, &dir_link] {
+            let loc = Location::local(link);
+            let delete = JobSpec::VfsDelete {
+                targets: vec![loc.clone()],
+            };
+            assert_eq!(device_key(&delete), here);
+            let rename = JobSpec::VfsRename {
+                from: loc,
+                to: d.path().join("new"),
+            };
+            assert_eq!(device_key(&rename), here);
+        }
     }
 
     #[test]
