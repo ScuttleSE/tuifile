@@ -1,11 +1,12 @@
 //! The sync job: it copies and deletes the entries of a sync plan.
 //!
 //! The job does all copies first. It does the deletes only after all
-//! copies are complete. The job uses the engines of the other jobs:
-//! [`run_transfer`], [`run_download`], [`run_upload`], [`run_delete`]
-//! and [`run_vfs_delete`]. Thus each copy writes a temporary file, calls
-//! `fsync` and renames the file. A replacement of a target uses the same
-//! steps.
+//! copies are complete. The job uses the copy engines of the other
+//! jobs: [`run_transfer`], [`run_download`] and [`run_upload`]. Thus
+//! each copy writes a temporary file, calls `fsync` and renames the
+//! file. A replacement of a target uses the same steps. The job deletes
+//! each file or link alone, just after its check. The delete is not
+//! recursive.
 //!
 //! These rules keep the data safe:
 //!
@@ -38,19 +39,16 @@ use tokio::io::AsyncReadExt;
 use tokio::runtime::Handle;
 
 use super::extract::vfs_error;
-use super::remove::{remove_rel, run_delete};
+use super::remove::remove_rel;
 use super::run::{
     ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, run_transfer,
 };
-use super::upload::{run_download, run_upload, run_vfs_delete};
+use super::upload::{run_download, run_upload};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
 use crate::location::Location;
 use crate::sync::{SyncAction, SyncRow, WalkOptions, delete_undoes_copy, roots_overlap, walk};
 use crate::vfs::{DEFAULT_BATCH, VfsError};
-
-/// The number of entries that the job checks and then deletes together.
-const DELETE_CHUNK: usize = 256;
 
 /// The size of the read buffer of the check of the content.
 const BUFFER: usize = 256 * 1024;
@@ -566,7 +564,7 @@ impl Runner<'_> {
                     self.delete_dir(root, &row.path)?;
                 }
             } else {
-                self.delete_files(vec![(root.join(&row.path), walked.clone())])?;
+                self.delete_files(root, vec![(row.path.clone(), walked.clone())])?;
             }
         }
         Ok(())
@@ -605,17 +603,17 @@ impl Runner<'_> {
                 continue;
             }
             match preview {
-                None => files.push((top.join(p), now.clone())),
+                None => files.push((rel.join(p), now.clone())),
                 // An entry that is not in the preview stays. It is not a
                 // skip: the user saw no question for it.
                 Some(m) => {
                     if let Some(walked) = m.get(p) {
-                        files.push((top.join(p), walked.clone()));
+                        files.push((rel.join(p), walked.clone()));
                     }
                 }
             }
         }
-        self.delete_files(files)?;
+        self.delete_files(root, files)?;
         // A child path is greater than its parent path. Thus the reverse
         // order removes the content before its directory.
         let dirs: Vec<PathBuf> = tree
@@ -633,20 +631,27 @@ impl Runner<'_> {
     }
 
     /// Read the metadata of a target again, just before a delete.
+    ///
+    /// When the target changed after the tree walk, ask the user. After
+    /// the answer Delete, read the metadata again. A target that changed
+    /// during the question gets a new question.
     fn recheck(&mut self, loc: &Location, walked: &Entry) -> Flow<Check> {
-        let Some(now) = self.read_again(loc, walked)? else {
-            return Ok(Check::Leave);
-        };
-        if same(walked, &now) {
-            return Ok(Check::Go);
-        }
-        let path = &loc.path;
-        match self.w.ask_changed(|h| h.delete_changed(path, walked, &now)) {
-            ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => Ok(Check::Go),
-            ConflictChoice::Stop => Err(Stop),
-            _ => {
-                self.report.skipped += 1;
-                Ok(Check::Leave)
+        let mut expected = walked.clone();
+        loop {
+            let Some(now) = self.read_again(loc, &expected)? else {
+                return Ok(Check::Leave);
+            };
+            if same(&expected, &now) {
+                return Ok(Check::Go);
+            }
+            let path = &loc.path;
+            match self.w.ask_changed(|h| h.delete_changed(path, walked, &now)) {
+                ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => expected = now,
+                ConflictChoice::Stop => return Err(Stop),
+                _ => {
+                    self.report.skipped += 1;
+                    return Ok(Check::Leave);
+                }
             }
         }
     }
@@ -689,27 +694,41 @@ impl Runner<'_> {
         }
     }
 
-    /// Delete files and links. The engines do not follow links.
-    fn delete_files(&mut self, items: Vec<(Location, Entry)>) -> Flow {
-        for chunk in items.chunks(DELETE_CHUNK) {
-            let mut local = Vec::new();
-            let mut remote = Vec::new();
-            for (loc, walked) in chunk {
-                if let Check::Go = self.recheck(loc, walked)? {
-                    if loc.is_local() {
-                        local.push(loc.path.clone());
-                    } else {
-                        remote.push(loc.clone());
+    /// Delete files and links. `items` has paths relative to `root`.
+    ///
+    /// The job checks each entry just before its delete. The delete is
+    /// not recursive and does not follow links. Thus a directory that
+    /// another program put at the place of a file stays. A question
+    /// about one entry cannot make the check of another entry old.
+    fn delete_files(&mut self, root: &Location, items: Vec<(PathBuf, Entry)>) -> Flow {
+        for (rel, walked) in items {
+            if self.ctl.is_stopped() {
+                return Err(Stop);
+            }
+            let loc = at(root, &rel);
+            if let Check::Leave = self.recheck(&loc, &walked)? {
+                continue;
+            }
+            self.w.note(&loc.path);
+            loop {
+                let result = if loc.is_local() {
+                    remove_rel(&root.path, &rel, false, None, None, None)
+                } else {
+                    self.rt
+                        .block_on(loc.vfs.remove_file(&loc.path))
+                        .map_err(vfs_error("remove", &loc.path))
+                };
+                match result {
+                    Ok(()) => {
+                        self.report.done += 1;
+                        break;
+                    }
+                    Err(e) => {
+                        if !self.ask(&e)? {
+                            break;
+                        }
                     }
                 }
-            }
-            if !local.is_empty() {
-                let r = run_delete(&local, self.ctl, &mut self.w);
-                self.merge(r)?;
-            }
-            if !remote.is_empty() {
-                let r = run_vfs_delete(self.rt, &remote, self.ctl, &mut self.w);
-                self.merge(r)?;
             }
         }
         Ok(())
@@ -843,6 +862,8 @@ mod tests {
         )
     }
 
+    type OnChanged = Box<dyn FnMut(&Path)>;
+
     #[derive(Default)]
     struct H {
         log: Vec<PathBuf>,
@@ -853,9 +874,17 @@ mod tests {
         delete_answer: bool,
         delete_asked: usize,
         stop_at: Option<(PathBuf, Control)>,
+        /// Runs in the question about a changed target.
+        on_changed: Option<OnChanged>,
     }
 
     impl Handler for H {
+        fn delete_changed(&mut self, path: &Path, _: &Entry, _: &Entry) -> ConflictChoice {
+            if let Some(f) = &mut self.on_changed {
+                f(path);
+            }
+            self.conflict(path, path)
+        }
         fn progress(&mut self, p: &Progress) {
             if self.log.last() != Some(&p.current) {
                 self.log.push(p.current.clone());
@@ -1539,5 +1568,104 @@ mod tests {
         assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
         assert_eq!(read(f.r.path(), "extra/sub").as_deref(), Some("a file now"));
         assert!(!f.r.path().join("extra/y").exists());
+    }
+
+    // Issue 37: a question about one entry can make the check of an
+    // earlier entry old. The job does not delete a directory that
+    // another program put at the place of a checked file, and it keeps
+    // an edit.
+    #[test]
+    fn question_cannot_make_an_earlier_check_old() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        for replace in [true, false] {
+            let f = fx();
+            put(f.r.path(), "extra/a", "a");
+            put(f.r.path(), "extra/b", "b");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "extra/b", "b is longer now");
+            let a = f.r.path().join("extra/a");
+            let acted = Rc::new(Cell::new(false));
+            let acted2 = Rc::clone(&acted);
+            let mut h = H {
+                conflict_answer: Some(ConflictChoice::Skip),
+                on_changed: Some(Box::new(move |_| {
+                    if a.is_file() {
+                        acted2.set(true);
+                        fs::remove_file(&a).unwrap();
+                        if replace {
+                            put(&a, "new", "new");
+                        } else {
+                            fs::write(&a, b"a was edited").unwrap();
+                        }
+                    }
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let r = f.r.path();
+            assert!(!rep.stopped, "{replace}: {:?}", h.errors);
+            assert_eq!(read(r, "extra/b").as_deref(), Some("b is longer now"));
+            match (acted.get(), replace) {
+                (false, _) => assert!(!r.join("extra/a").exists()),
+                (true, true) => assert_eq!(read(r, "extra/a/new").as_deref(), Some("new")),
+                (true, false) => {
+                    assert_eq!(read(r, "extra/a").as_deref(), Some("a was edited"));
+                }
+            }
+        }
+    }
+
+    // Issue 37: the entry of the question changes during the question.
+    // The answer Delete does not remove the new entry.
+    #[test]
+    fn change_during_the_question_needs_a_new_answer() {
+        for replace in [true, false] {
+            let f = fx();
+            put(f.r.path(), "extra/b", "b");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "extra/b", "b is longer now");
+            let b = f.r.path().join("extra/b");
+            let mut done = false;
+            let mut h = H {
+                conflict_answer: Some(ConflictChoice::Overwrite),
+                error_answer: Some(ErrorChoice::Skip),
+                on_changed: Some(Box::new(move |_| {
+                    if !done {
+                        done = true;
+                        fs::remove_file(&b).unwrap();
+                        if replace {
+                            put(&b, "new", "new");
+                        } else {
+                            fs::write(&b, b"edited in the question").unwrap();
+                        }
+                    }
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let r = f.r.path();
+            assert!(!rep.stopped, "{replace}: {:?}", h.errors);
+            if replace {
+                assert_eq!(read(r, "extra/b/new").as_deref(), Some("new"));
+            } else {
+                // The second question shows the new state. The answer
+                // Delete then applies to it.
+                assert_eq!(h.conflicts, 2, "{:?}", h.errors);
+                assert!(!b_exists(r));
+            }
+        }
+    }
+
+    fn b_exists(r: &Path) -> bool {
+        r.join("extra/b").exists()
     }
 }

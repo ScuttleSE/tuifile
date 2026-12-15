@@ -1800,8 +1800,8 @@ and does not copy their code:
 | Local to local | `ops::run::run_transfer` with `Mode::Copy` |
 | Archive or remote to local | `ops::upload::run_download` with `Mode::Copy` |
 | Any VFS to remote | `ops::upload::run_upload` with `Mode::Copy` |
-| Delete on local | `ops::remove::run_delete` |
-| Delete on remote | `ops::upload::run_vfs_delete` |
+| Delete on local | `remove_rel`, one entry, not recursive |
+| Delete on remote | `Vfs::remove_file` and `Vfs::remove_dir`, one entry |
 
 The sync job groups the copies by the target directory and by the
 direction. It calls the engine one time for each group. The sync job
@@ -1827,8 +1827,10 @@ These rules keep the data safe:
    counts as "Overwrite" for one entry. A delete of an entry that has a
    different type, for example a file that is now a directory or a
    link, gives an error. It never deletes the new entry. The job reads
-   the metadata again for each group of 256 entries, just before their
-   delete.
+   the metadata of each entry again just before its delete. After the
+   answer "Delete", the job reads the metadata again. A change during
+   the question gives a new question. The delete of a file or a link is
+   not recursive.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
 6. A delete of a directory does not remove the entries that the filter
