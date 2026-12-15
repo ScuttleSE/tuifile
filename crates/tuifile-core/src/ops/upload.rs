@@ -993,11 +993,10 @@ mod tests {
         /// A file to give a new modification time when the job has
         /// copied bytes.
         touch: Option<PathBuf>,
-        /// A file to give a new modification time when the progress
-        /// shows it the third time. The job shows it two times before
-        /// the copy of the first source.
-        touch_at: Option<PathBuf>,
-        touch_seen: usize,
+        /// Two files. When the progress shows the second file and the
+        /// first file is gone, give the second file a new modification
+        /// time. Thus the edit comes after the move of the first file.
+        touch_after: Option<(PathBuf, PathBuf)>,
     }
 
     impl Handler for Script {
@@ -1024,14 +1023,12 @@ mod tests {
             {
                 std::fs::write(f, "changed and longer").unwrap();
             }
-            if self.touch_at.as_ref() == Some(&p.current)
-                && {
-                    self.touch_seen += 1;
-                    self.touch_seen == 3
-                }
-                && let Some(f) = self.touch_at.take()
+            if let Some((gone, f)) = &self.touch_after
+                && *f == p.current
+                && !gone.exists()
             {
-                set_time(&f, 1_000_000);
+                set_time(f, 1_000_000);
+                self.touch_after = None;
             }
             if p.bytes_done > 0
                 && let Some(f) = self.touch.take()
@@ -1490,7 +1487,7 @@ mod tests {
         std::fs::hard_link(l.join("c"), l.join("d")).unwrap();
         let s = Script {
             error: Some(ErrorChoice::Skip),
-            touch_at: Some(l.join("d")),
+            touch_after: Some((l.join("c"), l.join("d"))),
             ..Script::default()
         };
         let srcs = vec![Location::local(l.join("c")), Location::local(l.join("d"))];
