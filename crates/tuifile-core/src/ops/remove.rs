@@ -347,6 +347,15 @@ impl Stamp {
         }
     }
 
+    /// True when `now` is this stamp, or when only the unlinks of the
+    /// job changed the file from this stamp to `now`.
+    pub(super) fn accepts(&self, now: &Stamp, unlinked: Option<&Unlinked>) -> bool {
+        self == now
+            || unlinked
+                .and_then(|u| u.get(&(self.dev, self.ino)))
+                .is_some_and(|chain| chain.last() == Some(now) && chain.contains(self))
+    }
+
     #[allow(clippy::unnecessary_cast)]
     fn of_stat(st: &rfs::Stat) -> Self {
         Self {
@@ -412,14 +421,8 @@ pub(super) fn remove_rel(
         )
         .map_err(OpError::io("remove", &path))?;
         let now = Stamp::of_stat(&rfs::fstat(&h).map_err(OpError::io("remove", &path))?);
-        let own = |s: &Stamp| {
-            unlinked
-                .as_deref()
-                .and_then(|u| u.get(&(s.dev, s.ino)))
-                .is_some_and(|chain| chain.last() == Some(&now) && chain.contains(s))
-        };
         if id.is_some_and(|id| (now.dev, now.ino) != id)
-            || stamp.is_some_and(|s| s != now && !own(&s))
+            || stamp.is_some_and(|s| !s.accepts(&now, unlinked.as_deref()))
         {
             return Err(OpError::io("remove", &path)(io::Error::other(
                 "the source changed after the copy",

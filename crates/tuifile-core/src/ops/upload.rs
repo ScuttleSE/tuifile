@@ -190,8 +190,9 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
 }
 
 /// Give an error when a local source changed after the scan. Thus the
-/// job does not install a copy that differs from the source.
-fn check_stamp(item: &Item) -> Result<(), OpError> {
+/// job does not install a copy that differs from the source. An unlink
+/// of another hard link by the job in `unlinked` is not a change.
+fn check_stamp(item: &Item, unlinked: &Unlinked) -> Result<(), OpError> {
     let Some(stamp) = item.stamp else {
         return Ok(());
     };
@@ -201,7 +202,7 @@ fn check_stamp(item: &Item) -> Result<(), OpError> {
         path: path.clone(),
         source: e,
     })?;
-    if Stamp::of(&now) != stamp {
+    if !stamp.accepts(&Stamp::of(&now), Some(unlinked)) {
         return Err(OpError::Io {
             op: "read",
             path: path.clone(),
@@ -382,7 +383,7 @@ impl<'a> Runner<'a> {
         let start = self.progress.bytes_done;
         let result = self
             .fill_part(item, reader, writer, dst, &part)
-            .and_then(|()| check_stamp(item));
+            .and_then(|()| check_stamp(item, &self.unlinked));
         if let Err(e) = result {
             self.progress.bytes_done = start;
             self.remove_part(dst, &part);
@@ -992,6 +993,11 @@ mod tests {
         /// A file to give a new modification time when the job has
         /// copied bytes.
         touch: Option<PathBuf>,
+        /// A file to give a new modification time when the progress
+        /// shows it the third time. The job shows it two times before
+        /// the copy of the first source.
+        touch_at: Option<PathBuf>,
+        touch_seen: usize,
     }
 
     impl Handler for Script {
@@ -1017,6 +1023,15 @@ mod tests {
                 && let Some(f) = self.grow.take()
             {
                 std::fs::write(f, "changed and longer").unwrap();
+            }
+            if self.touch_at.as_ref() == Some(&p.current)
+                && {
+                    self.touch_seen += 1;
+                    self.touch_seen == 3
+                }
+                && let Some(f) = self.touch_at.take()
+            {
+                set_time(&f, 1_000_000);
             }
             if p.bytes_done > 0
                 && let Some(f) = self.touch.take()
@@ -1443,6 +1458,49 @@ mod tests {
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(read(&srcs.0), "original edit");
         assert_eq!(read(srcs.1.join("x")), "original edit");
+    }
+
+    // Issue 69: two selected hard links of one file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_of_two_selected_hard_links() {
+        let e = env().await;
+        let l = e.l();
+        std::fs::write(l.join("a"), "original").unwrap();
+        std::fs::hard_link(l.join("a"), l.join("b")).unwrap();
+        std::fs::create_dir_all(l.join("da")).unwrap();
+        std::fs::create_dir_all(l.join("db")).unwrap();
+        std::fs::write(l.join("da/x"), "dirs").unwrap();
+        std::fs::hard_link(l.join("da/x"), l.join("db/y")).unwrap();
+        for names in [["a", "b"], ["da", "db"]] {
+            let srcs = names.iter().map(|n| Location::local(l.join(n))).collect();
+            let (r, s) = up(srcs, e.remote("/"), Mode::Move, Script::default()).await;
+            assert!(s.errors.is_empty(), "{names:?} {:?}", s.errors);
+            assert!(!r.stopped);
+            for n in names {
+                assert!(!l.join(n).exists(), "{n}");
+            }
+        }
+        assert_eq!(read(e.r().join("a")), "original");
+        assert_eq!(read(e.r().join("b")), "original");
+        assert_eq!(read(e.r().join("da/x")), "dirs");
+        assert_eq!(read(e.r().join("db/y")), "dirs");
+
+        // An edit through the second name after the first move stays.
+        std::fs::write(l.join("c"), "same").unwrap();
+        std::fs::hard_link(l.join("c"), l.join("d")).unwrap();
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            touch_at: Some(l.join("d")),
+            ..Script::default()
+        };
+        let srcs = vec![Location::local(l.join("c")), Location::local(l.join("d"))];
+        let (_, s) = up(srcs, e.remote("/"), Mode::Move, s).await;
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert!(s.errors[0].contains("changed"), "{:?}", s.errors);
+        assert!(!l.join("c").exists());
+        assert_eq!(read(l.join("d")), "same");
+        assert!(!e.r().join("d").exists());
+        assert!(temp_files(e.r()).is_empty());
     }
 
     #[test]
