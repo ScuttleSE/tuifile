@@ -842,13 +842,31 @@ impl Drop for SlotGuard<'_> {
     }
 }
 
-/// The device of a local path: the device of the path, or of its
-/// nearest parent that exists.
+/// The device of a local entry: the device of the path, or of its
+/// nearest parent that exists. A link gives the device of the link.
+/// Use this function when the job changes the entry itself.
 fn local_device(path: &Path) -> String {
+    device_of(path, false)
+}
+
+/// The device of a local destination: the device of the path, or of
+/// its nearest parent that exists. A link gives the device of its
+/// target, because the job writes into the target.
+fn dest_device(path: &Path) -> String {
+    device_of(path, true)
+}
+
+fn device_of(path: &Path, follow: bool) -> String {
     use std::os::unix::fs::MetadataExt;
     let mut cur = Some(path);
     while let Some(p) = cur {
-        if let Ok(m) = fs::symlink_metadata(p) {
+        let meta = if follow {
+            // A broken link gives the device of the link.
+            fs::metadata(p).or_else(|_| fs::symlink_metadata(p))
+        } else {
+            fs::symlink_metadata(p)
+        };
+        if let Ok(m) = meta {
             return format!("dev:{}", m.dev());
         }
         cur = p.parent();
@@ -861,7 +879,7 @@ fn location_device(loc: &Location) -> String {
     if let Some(url) = loc.vfs.url() {
         return format!("url:{url}");
     }
-    local_device(&loc.local_anchor().path)
+    dest_device(&loc.local_anchor().path)
 }
 
 /// The device on which a job does its main work. The job runs in a
@@ -871,22 +889,22 @@ fn device_key(spec: &JobSpec) -> String {
         JobSpec::Transfer { dest, .. }
         | JobSpec::Extract { dest, .. }
         | JobSpec::Split { dest, .. }
-        | JobSpec::Combine { dest, .. } => local_device(dest),
+        | JobSpec::Combine { dest, .. } => dest_device(dest),
         JobSpec::Upload { dest, .. } => location_device(dest),
         JobSpec::VfsDelete { targets } => targets
             .first()
             .map_or_else(|| "dev:?".to_string(), location_device),
         JobSpec::VfsMakeDir { path } => location_device(path),
         JobSpec::VfsRename { from, .. } => location_device(from),
-        JobSpec::Pack { archive, .. } => local_device(archive),
+        JobSpec::Pack { archive, .. } => dest_device(archive),
         JobSpec::SecureDelete { paths, .. }
         | JobSpec::Delete { paths }
         | JobSpec::Trash { paths } => paths
             .first()
             .map_or_else(|| "dev:?".to_string(), |p| local_device(p)),
-        JobSpec::MakeDir { path } => local_device(path),
+        JobSpec::MakeDir { path } => dest_device(path),
         JobSpec::Rename { from, .. } => local_device(from),
-        JobSpec::MultiRename { dir, .. } => local_device(dir),
+        JobSpec::MultiRename { dir, .. } => dest_device(dir),
         JobSpec::Compare { left, .. } => location_device(left),
         JobSpec::Sync { job } => {
             use tuifile_core::sync::SyncAction;
@@ -1635,6 +1653,38 @@ mod tests {
         let a = local_device(&d.path().join("x/y/z"));
         assert_eq!(a, local_device(d.path()));
         assert!(a.starts_with("dev:"));
+    }
+
+    #[test]
+    fn device_key_follows_a_destination_link() {
+        // `/proc` is on a different device than the temporary directory.
+        let d = tempfile::tempdir().unwrap();
+        let target = Path::new("/proc");
+        let link = d.path().join("link");
+        std::os::unix::fs::symlink(target, &link).unwrap();
+        let transfer = |dest: PathBuf| JobSpec::Transfer {
+            mode: Mode::Copy,
+            sources: vec![d.path().join("a")],
+            dest,
+            check_content: false,
+            copy: CopyOptions::default(),
+        };
+        let direct = device_key(&transfer(target.to_path_buf()));
+        assert_ne!(direct, device_key(&transfer(d.path().to_path_buf())));
+        assert_eq!(device_key(&transfer(link.clone())), direct);
+        assert_eq!(
+            device_key(&JobSpec::MakeDir {
+                path: link.join("new")
+            }),
+            direct
+        );
+        // A delete removes the link itself, on the device of the link.
+        assert_eq!(
+            device_key(&JobSpec::Delete {
+                paths: vec![link.clone()]
+            }),
+            local_device(d.path())
+        );
     }
 
     #[test]
