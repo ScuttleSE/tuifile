@@ -149,8 +149,9 @@ fn unescape(b: &[u8]) -> PathBuf {
 /// move. Thus the function starts at the root mount and goes from each
 /// mount to a child mount that contains the path. A move changes the
 /// parent of the mount. When two children contain the path, the later
-/// line is the mount on top. `None` means that no mount contains the
-/// path.
+/// line is the mount on top. This is not correct after a move of a mount
+/// to a parent of the point of an earlier child of the same parent.
+/// `None` means that no mount contains the path.
 fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
     struct Mount<'a> {
         id: &'a [u8],
