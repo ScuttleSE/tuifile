@@ -239,3 +239,63 @@ fn unresolved_hard_link_is_an_error() {
     assert!(!dest.join("alias.txt").exists());
     no_temp(&dest);
 }
+
+fn zst_frames(frames: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for f in frames {
+        out.extend(ruzstd::encoding::compress_to_vec(
+            *f,
+            ruzstd::encoding::CompressionLevel::Fastest,
+        ));
+    }
+    out
+}
+
+#[test]
+fn zstd_extracts_all_frames() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let file = root.path().join("f.txt.zst");
+    // A skippable frame between the two frames has no content.
+    let mut data = zst_frames(&[b"first"]);
+    data.extend_from_slice(b"\x50\x2a\x4d\x18\x03\x00\x00\x00xyz");
+    data.extend(zst_frames(&[b"second"]));
+    fs::write(&file, data).unwrap();
+    let vfs = archive_vfs(file);
+    let (report, h) = run(
+        sources(&vfs, &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"firstsecond");
+    no_temp(&dest);
+}
+
+#[test]
+fn incomplete_zstd_frame_keeps_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("f.txt"), b"mine").unwrap();
+    let mut data = zst_frames(&[b"first", b"second"]);
+    data.truncate(data.len() - 3);
+    let file = root.path().join("f.txt.zst");
+    fs::write(&file, data).unwrap();
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Script::default()
+    };
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        h,
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"mine");
+    no_temp(&dest);
+}
