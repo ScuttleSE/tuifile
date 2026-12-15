@@ -347,6 +347,13 @@ impl Stamp {
         }
     }
 
+    /// True when the device, the inode, the size and the modification
+    /// time are equal.
+    fn same_content(&self, other: &Self) -> bool {
+        (self.dev, self.ino, self.size, self.mtime)
+            == (other.dev, other.ino, other.size, other.mtime)
+    }
+
     #[allow(clippy::unnecessary_cast)]
     fn of_stat(st: &rfs::Stat) -> Self {
         Self {
@@ -359,6 +366,10 @@ impl Stamp {
     }
 }
 
+/// The stamps of the files that a job unlinked and that keep other hard
+/// links. The key is the device and the inode.
+pub(super) type Unlinked = std::collections::HashMap<(u64, u64), Stamp>;
+
 /// Remove the one entry `base/rel`. A directory must be empty. The
 /// function opens each directory of `rel` with `O_NOFOLLOW`, thus it
 /// does not remove an entry through a symbolic link in `rel`.
@@ -366,12 +377,18 @@ impl Stamp {
 /// When `id` has a device and an inode, the entry must have them. Else
 /// the function gives an error and does not remove the entry. When
 /// `stamp` has a value, the entry must also have the same [`Stamp`].
+///
+/// `unlinked` records the stamp of each file that keeps other hard links
+/// after the unlink. The unlink changes the change time of these links.
+/// A later removal of such a link accepts the recorded stamp when the
+/// size and the modification time are equal to `stamp`.
 pub(super) fn remove_rel(
     base: &Path,
     rel: &Path,
     dir: bool,
     id: Option<(u64, u64)>,
     stamp: Option<Stamp>,
+    unlinked: Option<&mut Unlinked>,
 ) -> Result<(), OpError> {
     let path = base.join(rel);
     let Some(name) = rel.file_name() else {
@@ -385,22 +402,47 @@ pub(super) fn remove_rel(
     // A write between this check and the unlink is possible. No system
     // call removes a file only when it did not change. The time between
     // the check and the unlink is short.
+    let mut handle = None;
     if id.is_some() || stamp.is_some() {
-        let st = rfs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)
-            .map_err(OpError::io("remove", &path))?;
-        let now = Stamp::of_stat(&st);
-        if id.is_some_and(|id| (now.dev, now.ino) != id) || stamp.is_some_and(|s| s != now) {
+        // The handle is for the file that the check accepts. After the
+        // unlink, it gives the stamp of the other hard links.
+        let h = rfs::openat(
+            &fd,
+            name,
+            OFlags::PATH | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            FileMode::empty(),
+        )
+        .map_err(OpError::io("remove", &path))?;
+        let now = Stamp::of_stat(&rfs::fstat(&h).map_err(OpError::io("remove", &path))?);
+        let own = |s: &Stamp| {
+            unlinked
+                .as_deref()
+                .and_then(|u| u.get(&(s.dev, s.ino)))
+                .is_some_and(|after| *after == now && s.same_content(&now))
+        };
+        if id.is_some_and(|id| (now.dev, now.ino) != id)
+            || stamp.is_some_and(|s| s != now && !own(&s))
+        {
             return Err(OpError::io("remove", &path)(io::Error::other(
                 "the source changed after the copy",
             )));
         }
+        handle = Some(h);
     }
     let flags = if dir {
         AtFlags::REMOVEDIR
     } else {
         AtFlags::empty()
     };
-    rfs::unlinkat(&fd, name, flags).map_err(OpError::io("remove", &path))
+    rfs::unlinkat(&fd, name, flags).map_err(OpError::io("remove", &path))?;
+    if let (Some(h), Some(u), false) = (handle, unlinked, dir)
+        && let Ok(st) = rfs::fstat(&h)
+        && st.st_nlink > 0
+    {
+        let after = Stamp::of_stat(&st);
+        u.insert((after.dev, after.ino), after);
+    }
+    Ok(())
 }
 
 /// Delete `paths` permanently. The function does not follow symbolic links.

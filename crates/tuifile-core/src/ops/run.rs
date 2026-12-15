@@ -13,7 +13,7 @@ use super::mask::NameMask;
 use super::plan::{
     ItemKind, Plan, ScanOptions, check_targets, scan_dir_into, scan_with, target_name,
 };
-use super::remove::{Stamp, remove_rel};
+use super::remove::{Stamp, Unlinked, remove_rel};
 use super::{Control, OpError};
 
 /// The type of a transfer.
@@ -197,6 +197,8 @@ struct Runner<'a> {
     policy: Policy,
     progress: Progress,
     report: Report,
+    /// The files with other hard links that the job unlinked.
+    unlinked: Unlinked,
 }
 
 impl Runner<'_> {
@@ -365,6 +367,7 @@ fn transfer_with(
         policy: Policy::default(),
         progress: Progress::default(),
         report: Report::default(),
+        unlinked: Unlinked::new(),
     };
     if transfer(&mut r, sources, dest_dir, rename).is_err() {
         r.report.stopped = true;
@@ -868,15 +871,22 @@ fn finish_frame(
         return Ok(false);
     }
     r.attempt(&frame.src, &frame.src, |_, _| {
-        remove_source(&frame.base, &frame.src, true, frame.id, None)
+        remove_source(&frame.base, &frame.src, true, frame.id, None, None)
     })
 }
 
 fn remove_sources(r: &mut Runner<'_>, list: &[Removal]) -> Result<bool, Stop> {
     let mut all = true;
     for x in list {
-        all &= r.attempt(&x.path, &x.path, |_, _| {
-            remove_source(&x.base, &x.path, false, x.id, x.stamp)
+        all &= r.attempt(&x.path, &x.path, |r, _| {
+            remove_source(
+                &x.base,
+                &x.path,
+                false,
+                x.id,
+                x.stamp,
+                Some(&mut r.unlinked),
+            )
         })?;
     }
     Ok(all)
@@ -898,13 +908,14 @@ fn remove_source(
     dir: bool,
     id: Option<(u64, u64)>,
     stamp: Option<Stamp>,
+    unlinked: Option<&mut Unlinked>,
 ) -> Result<(), OpError> {
     match path.strip_prefix(base) {
-        Ok(rel) if !rel.as_os_str().is_empty() => remove_rel(base, rel, dir, id, stamp),
+        Ok(rel) if !rel.as_os_str().is_empty() => remove_rel(base, rel, dir, id, stamp, unlinked),
         _ => {
             let parent = parent_of(path);
             let rel = path.strip_prefix(parent).unwrap_or(path);
-            remove_rel(parent, rel, dir, id, stamp)
+            remove_rel(parent, rel, dir, id, stamp, unlinked)
         }
     }
 }

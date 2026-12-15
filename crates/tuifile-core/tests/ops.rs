@@ -610,6 +610,94 @@ fn selected_file_edited_after_its_copy_is_not_removed() {
     }
 }
 
+/// Make the hard links `a` and `b` in `dir` with the same content.
+fn hard_links(dir: &Path) -> (PathBuf, PathBuf) {
+    fs::create_dir_all(dir).unwrap();
+    let (a, b) = (dir.join("a"), dir.join("b"));
+    fs::write(&a, b"same").unwrap();
+    fs::hard_link(&a, &b).unwrap();
+    (a, b)
+}
+
+// Issue 28: a move of two hard links to the same file. The removal of
+// the first name changes the change time. The second name must move.
+#[test]
+fn move_of_hard_links_removes_all_names() {
+    for in_dir in [false, true] {
+        for check_content in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let s = d.path().join("src");
+            let (a, b) = hard_links(&s);
+            let t = d.path().join("dst");
+            fs::create_dir(&t).unwrap();
+            let mut h = Script::default();
+            let opts = Options {
+                check_content,
+                ..Options::new(Mode::Move)
+            };
+            let sources = if in_dir { vec![s.clone()] } else { vec![a, b] };
+            let r = run_by_copy(&sources, &t, opts, &mut h);
+            let case = format!("in_dir: {in_dir}, check: {check_content}");
+            assert!(!r.stopped, "{case}: {:?}", h.errors);
+            assert!(h.errors.is_empty(), "{case}: {:?}", h.errors);
+            let out = if in_dir { t.join("src") } else { t.clone() };
+            assert_eq!(fs::read(out.join("a")).unwrap(), b"same", "{case}");
+            assert_eq!(fs::read(out.join("b")).unwrap(), b"same", "{case}");
+            if in_dir {
+                assert!(!s.exists(), "{case}");
+            } else {
+                assert!(fs::read_dir(&s).unwrap().next().is_none(), "{case}");
+            }
+        }
+    }
+}
+
+// Issue 28: an edit through one hard link after the copy keeps both
+// names. The fix of issue 28 must not remove an edited file.
+#[test]
+fn move_of_hard_links_keeps_an_edit_through_a_link() {
+    use std::io::Write;
+    for in_dir in [false, true] {
+        for check_content in [true, false] {
+            let d = tempfile::tempdir().unwrap();
+            let s = d.path().join("src");
+            let (a, b) = hard_links(&s);
+            fs::write(s.join("c"), b"c").unwrap();
+            let t = d.path().join("dst");
+            fs::create_dir(&t).unwrap();
+            let (c, b2) = (s.join("c"), b.clone());
+            let mut done = false;
+            let mut h = Script {
+                on_error: vec![ErrorChoice::Skip, ErrorChoice::Skip],
+                on_progress: Some(Box::new(move |p: &Progress| {
+                    if !done && p.current == c {
+                        done = true;
+                        let mut f = fs::OpenOptions::new().append(true).open(&b2).unwrap();
+                        f.write_all(b" edit").unwrap();
+                    }
+                })),
+                ..Default::default()
+            };
+            let opts = Options {
+                check_content,
+                ..Options::new(Mode::Move)
+            };
+            let sources = if in_dir {
+                vec![s.clone()]
+            } else {
+                vec![a.clone(), b.clone(), s.join("c")]
+            };
+            let r = run_by_copy(&sources, &t, opts, &mut h);
+            let case = format!("in_dir: {in_dir}, check: {check_content}");
+            assert!(!r.stopped, "{case}: {:?}", h.errors);
+            assert_eq!(h.errors.len(), 2, "{case}: {:?}", h.errors);
+            assert_eq!(fs::read(&a).unwrap(), b"same edit", "{case}");
+            assert_eq!(fs::read(&b).unwrap(), b"same edit", "{case}");
+            assert!(!s.join("c").exists(), "{case}");
+        }
+    }
+}
+
 // A10, A11: a source directory that another program replaced with a
 // link. The removal does not go through the link.
 #[test]
