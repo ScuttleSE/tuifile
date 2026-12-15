@@ -27,8 +27,7 @@ use super::run::{ConflictChoice, ErrorChoice, Handler, Mode, Progress, Report};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
 use crate::location::Location;
-use crate::vfs::local::make_entry;
-use crate::vfs::{DEFAULT_BATCH, VfsError, VfsWriter};
+use crate::vfs::{DEFAULT_BATCH, VfsError, VfsWriter, make_entry};
 
 /// The size of the read buffer.
 const BUFFER: usize = 256 * 1024;
@@ -124,7 +123,8 @@ type LocalIds = (Option<(u64, u64)>, Option<Stamp>);
 /// it is not a directory. Both are `None` for other VFS. A directory has
 /// no stamp, because a removal of its content changes it. One read
 /// gives both values and replaces `entry`. Thus the metadata, the
-/// identity and the stamp come from one version of the source. A failed
+/// identity and the stamp come from one version of the source. The
+/// target of a link comes from a second read. A failed
 /// read is an error, thus a move never removes a local file without a
 /// stamp.
 fn local_ids(location: &Location, entry: &mut Entry) -> Result<LocalIds, OpError> {
