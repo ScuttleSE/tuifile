@@ -1830,7 +1830,9 @@ These rules keep the data safe:
    is removed only when the preview has a directory at the same path. The job reads
    the metadata of each entry again just before its delete. After the
    answer "Delete", the job reads the metadata again. A change during
-   the question gives a new question. The delete of a file or a link is
+   the question gives a new question. After "Retry" in an error
+   question, the job checks the entry again with the last state that
+   the user approved. The delete of a file or a link is
    not recursive.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.

@@ -689,21 +689,21 @@ impl Runner<'_> {
     ///
     /// When the target changed after the tree walk, ask the user. After
     /// the answer Delete, read the metadata again. A target that changed
-    /// during the question gets a new question.
-    fn recheck(&mut self, loc: &Location, walked: &Entry) -> Flow<Check> {
-        let mut expected = walked.clone();
+    /// during the question gets a new question. `expected` is the last
+    /// state that the user approved. The function updates it.
+    fn recheck(&mut self, loc: &Location, expected: &mut Entry) -> Flow<Check> {
         loop {
-            let Some(now) = self.read_again(loc, &expected)? else {
+            let Some(now) = self.read_again(loc, expected)? else {
                 return Ok(Check::Leave);
             };
-            if same(&expected, &now) {
+            if same(expected, &now) {
                 return Ok(Check::Go);
             }
             let path = &loc.path;
             // The question shows the last state that the user saw.
-            let seen = &expected;
+            let seen = &*expected;
             match self.w.ask_changed(|h| h.delete_changed(path, seen, &now)) {
-                ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => expected = now,
+                ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => *expected = now,
                 ConflictChoice::Stop => return Err(Stop),
                 _ => {
                     self.report.skipped += 1;
@@ -758,16 +758,18 @@ impl Runner<'_> {
     /// another program put at the place of a file stays. A question
     /// about one entry cannot make the check of another entry old.
     fn delete_files(&mut self, root: &Location, items: Vec<(PathBuf, Entry)>) -> Flow {
-        for (rel, walked) in items {
+        for (rel, mut expected) in items {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
             let loc = at(root, &rel);
-            if let Check::Leave = self.recheck(&loc, &walked)? {
-                continue;
-            }
             self.w.note(&loc.path);
+            // Check the entry before each try. An error question can take
+            // a long time, and another program can change the entry.
             loop {
+                if let Check::Leave = self.recheck(&loc, &mut expected)? {
+                    break;
+                }
                 let result = if loc.is_local() {
                     remove_rel(&root.path, &rel, false, None, None, None)
                 } else {
@@ -920,6 +922,7 @@ mod tests {
     }
 
     type OnChanged = Box<dyn FnMut(&Path)>;
+    type OnError = Box<dyn FnMut(&OpError) -> ErrorChoice>;
 
     #[derive(Default)]
     struct H {
@@ -933,6 +936,8 @@ mod tests {
         stop_at: Option<(PathBuf, Control)>,
         /// Runs in the question about a changed target.
         on_changed: Option<OnChanged>,
+        /// Gives the answer to an error when it has a value.
+        on_error: Option<OnError>,
     }
 
     impl Handler for H {
@@ -954,6 +959,9 @@ mod tests {
         }
         fn error(&mut self, e: &OpError) -> ErrorChoice {
             self.errors.push(e.to_string());
+            if let Some(f) = &mut self.on_error {
+                return f(e);
+            }
             self.error_answer.unwrap_or(ErrorChoice::Skip)
         }
         fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
@@ -1889,5 +1897,67 @@ mod tests {
             "{:?}",
             h.errors
         );
+    }
+
+    // Issue 42: a retry after a delete error checks the entry again.
+    // A change during the error question gets the question about a
+    // changed entry. Without a change, the retry deletes the entry.
+    #[test]
+    fn retry_of_a_delete_checks_the_entry_again() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        for (edit, answer) in [
+            (true, ConflictChoice::Skip),
+            (true, ConflictChoice::Stop),
+            (true, ConflictChoice::Overwrite),
+            (false, ConflictChoice::Skip),
+        ] {
+            let f = fx();
+            put(f.r.path(), "extra/a", "a");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            let extra = f.r.path().join("extra");
+            fs::set_permissions(&extra, fs::Permissions::from_mode(0o500)).unwrap();
+            let extra2 = extra.clone();
+            let mut tries = 0;
+            let mut h = H {
+                conflict_answer: Some(answer),
+                on_error: Some(Box::new(move |_| {
+                    tries += 1;
+                    if tries > 1 {
+                        return ErrorChoice::Skip;
+                    }
+                    fs::set_permissions(&extra2, fs::Permissions::from_mode(0o700)).unwrap();
+                    if edit {
+                        fs::write(extra2.join("a"), b"edited in the error question").unwrap();
+                    }
+                    ErrorChoice::Retry
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            // The job removes `extra` when it deletes `a`.
+            let _ = fs::set_permissions(&extra, fs::Permissions::from_mode(0o700));
+            let case = format!("edit: {edit}, {answer:?}");
+            assert_eq!(h.conflicts, usize::from(edit), "{case}: {:?}", h.errors);
+            assert_eq!(
+                rep.stopped,
+                answer == ConflictChoice::Stop && edit,
+                "{case}"
+            );
+            let kept = edit && answer != ConflictChoice::Overwrite;
+            assert_eq!(extra.join("a").exists(), kept, "{case}");
+            if kept {
+                assert_eq!(
+                    read(f.r.path(), "extra/a").as_deref(),
+                    Some("edited in the error question")
+                );
+            }
+        }
     }
 }
