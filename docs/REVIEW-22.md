@@ -82,6 +82,57 @@ Only after the user requests a merge:
 9. Follow the checks and review procedure below. Open one Gitea PR for the group against `main`.
 10. Return the PR URL and stop for review. Do not merge the PR or close the issues manually.
 
+### Open the PR
+
+Push the work branch with `git push -u origin HEAD`. Then open the PR
+with `POST /pulls` and `GITEA_REPO_RW_TOKEN`. Use the JSON fields
+`title`, `head`, `base` and `body`. Write the body to a file first, and
+make the JSON with `python3 -c 'import json ...'`. If the token has no
+write access to the repository, use the AGit procedure:
+
+    git push origin HEAD:refs/for/main/<topic> -o title="<title>" -o description="See body."
+
+Then set the body with `PATCH /issues/{n}` and `GITEA_ISSUES_TOKEN`. A
+later push to the same `refs/for/main/<topic>` updates the PR. Push the
+work branch too, so that both refer to the same commit.
+
+### Answer a review
+
+The reviewer posts a comment on the PR and makes one Gitea issue for
+each new defect. Do these steps for each round:
+
+1. Read the last PR comment and each new issue that it links.
+2. Fix only the issues that the user names. Leave the other issues for
+   later work. Do not change the earlier fixes.
+3. For each issue, write the regression test first. Confirm the failure
+   on the old code. Then fix it. Commit each issue alone with `Fixes #N`.
+4. Commit the changes from an Opus review with `Refs #N` of the issue
+   that the change belongs to. Do not put two issues in one commit.
+   Use `git apply --cached` with one hunk to split a file.
+5. Ask Opus to review the new commits when they change the copy, move,
+   delete or sync code. Give it the commit range and the issues.
+6. Make an issue for each problem from the review that you do not fix.
+7. Update the handoff on the work branch. Push the work branch and the
+   PR reference.
+8. Post a PR comment with the new head hash and a table of each issue,
+   commit, change and test. Add the Opus verdict and the open risks.
+9. Give the user the PR URL and stop for the next review.
+
+### Lessons from groups A and B
+
+- The reviewer tests the edge cases with disposable directories. Test
+  the same cases before you open the PR. Examples are a change by
+  another program during a question, a retry and a type change. Also
+  test a root that is gone and a large plan.
+- Check each entry just before its change. Do not check a group of
+  entries and then give the group to a recursive engine.
+- A test of speed must do the work. A stop at the start of a test does
+  not measure the algorithm.
+- Do not use a fixed delay to get a new file time. Repeat the change
+  until the time changes, with a limit on the number of tries.
+- The pre-commit hook runs all checks. A commit that the hook refuses
+  does not exist. Fix the problem and commit again.
+
 ## A. Local file operations
 
 Check the source and destination after each operation. Compare file
