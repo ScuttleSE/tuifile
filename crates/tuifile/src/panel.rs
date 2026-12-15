@@ -613,6 +613,7 @@ impl Tab {
     /// When the read fails, the tab stays in the old directory. See
     /// [`Tab::fail_load`].
     pub fn begin_navigate(&mut self, location: Location, select: Option<OsString>) -> u64 {
+        self.job_select = None;
         let generation = self.begin_load(true);
         self.incoming = Some(Incoming {
             location,

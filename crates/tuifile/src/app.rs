@@ -2211,10 +2211,10 @@ impl App {
     /// read runs. A tab that was not active can have old data.
     fn refresh_tab(&mut self, id: PanelId) {
         let tab = self.panels[id].tab_mut();
+        // A read that runs keeps its own name to select.
+        let job_select = tab.take_job_select();
         if !tab.is_loading() {
-            let name = tab
-                .take_job_select()
-                .or_else(|| tab.cursor_entry().map(|e| e.name().to_os_string()));
+            let name = job_select.or_else(|| tab.cursor_entry().map(|e| e.name().to_os_string()));
             let generation = tab.reload(name);
             self.spawn_read(id, generation);
         }
@@ -4512,7 +4512,7 @@ impl App {
                 if clean {
                     tab.mark_all(false);
                 }
-                if index != active {
+                if index != active && job.select.is_some() {
                     // The tab reads its directory when it becomes active.
                     tab.set_job_select(job.select.clone());
                 }
@@ -6188,6 +6188,13 @@ mod tests {
         let tab = app.panels[0].tab();
         assert_eq!(marked_names(&app, 0), ["y"]);
         assert_eq!(cursor_text(tab).as_deref(), Some("y"));
+        // A second job without a name keeps the name of the first job.
+        let plain = Job {
+            select: None,
+            ..job.clone()
+        };
+        app.job_done(plain, Report::default());
+        settle(&mut app, &mut rx).await;
         // The source tab lost its marks. Its cursor goes to the new entry.
         app.handle_action(Action::PrevTab);
         settle(&mut app, &mut rx).await;
