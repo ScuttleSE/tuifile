@@ -9,7 +9,7 @@
 lists the findings of the code review after milestone 20.
 The [plan for pull requests](REVIEW-22.md) gives the order and tests.
 Groups A through D are complete. Gitea merged [PR 50](https://git.hemmalab.se/scuttle/tuifile/pulls/50).
-Group E covers jobs and panel state (issues 12, 22, 19 and 20).
+Group E covers jobs and panel state (issues 12, 22, 19 and 20). Its PR waits for the review.
 Read the [reviewer handoff](handoff/0091-reviewer.md) for the next review.
 An implementation agent reads the
 [implementation handoff](handoff/0092-implementation-agent.md) and the
