@@ -112,10 +112,14 @@ fn unescape(b: &[u8]) -> PathBuf {
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
-        let code = b.get(i + 1..i + 4).and_then(|d| {
-            let d = std::str::from_utf8(d).ok()?;
-            u8::from_str_radix(d, 8).ok()
-        });
+        // An escape has exactly three octal digits.
+        let code = b
+            .get(i + 1..i + 4)
+            .filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)))
+            .and_then(|d| {
+                let v = d.iter().fold(0u16, |v, c| v * 8 + u16::from(c - b'0'));
+                u8::try_from(v).ok()
+            });
         match code {
             Some(c) if b[i] == b'\\' => {
                 out.push(c);
@@ -517,7 +521,9 @@ impl Runner<'_> {
             Some(true) => "one directory contains the other",
             // Without proof that the roots are separate, the job does
             // not start. A bind mount can hide an overlap.
-            None => "the mount table is not available, thus the overlap check is not possible",
+            None => {
+                "the overlap check is not possible: /proc/self/mountinfo is not available or no mount contains a root"
+            }
         };
         let e = OpError::Io {
             op: "synchronize",
@@ -2516,6 +2522,7 @@ mod tests {
     fn mount_table_with_bytes_that_are_not_utf8() {
         use std::os::unix::ffi::OsStrExt;
         let table = b"\
+1 0 8:1 / / rw - ext4 /dev/sda1 rw
 30 22 0:47 / /tmp rw - tmpfs tmpfs rw
 31 30 0:9 / /tmp/odd\xff rw - tmpfs tmpfs rw
 905 30 0:47 /t/\xfe /tmp/b rw - tmpfs tmpfs rw
