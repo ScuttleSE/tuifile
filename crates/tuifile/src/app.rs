@@ -6282,6 +6282,32 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn job_select_survives_a_return_during_a_refresh() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("old"), b"1").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "old");
+        let job = Job {
+            spec: JobSpec::MakeDir {
+                path: dir.path().join("new"),
+            },
+            source: app.job_source(),
+            select: Some("new".into()),
+        };
+        std::fs::write(dir.path().join("new"), b"1").expect("write");
+        // The refresh reads `new`. The user goes to a new tab and back
+        // before the read ends. The job ends between the two changes.
+        app.refresh_tab(0);
+        app.handle_action(Action::NewTab);
+        app.job_done(job, Report::default());
+        app.handle_action(Action::PrevTab);
+        settle_all(&mut app, &mut rx).await;
+        assert_eq!(cursor_text(app.panels[0].tab()).as_deref(), Some("new"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn quit_with_running_job_asks_and_esc_keeps_running() {
         use crossterm::event::KeyCode;
         let dir = tempfile::tempdir().expect("tempdir");

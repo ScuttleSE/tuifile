@@ -276,13 +276,26 @@ impl Tab {
     }
 
     /// Keep a name to select at the next refresh of the tab, for a job
-    /// in `location`. A read of another location drops the name.
+    /// in `location`. A read of the same location that runs uses the
+    /// name. A read of another location drops the name.
     pub fn set_job_select(&mut self, location: &Location, name: OsString) {
-        if self.loading && self.load_location() != location {
-            self.job_select = None;
+        if !self.loading {
+            self.job_select = Some((location.clone(), name));
             return;
         }
-        self.job_select = Some((location.clone(), name));
+        self.job_select = None;
+        if self.load_location() != location {
+            return;
+        }
+        // The read that runs reads the same directory. It places the cursor.
+        if let Some(incoming) = &mut self.incoming {
+            incoming.select = Some(name);
+            return;
+        }
+        if self.select_row.is_none() {
+            self.select_row = Some(self.cursor);
+        }
+        self.select_name = Some(name);
     }
 
     /// Remove and return the name from [`Tab::set_job_select`].
