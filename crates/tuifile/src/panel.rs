@@ -219,8 +219,8 @@ pub struct Tab {
     git: Option<(PathBuf, DirStatusMap)>,
     history: Vec<Location>,
     history_pos: usize,
-    /// The name to select at the next refresh. A job that ends while the
-    /// tab is not active sets it.
+    /// The directory and the name to select at the next refresh of that
+    /// directory. A job that ends while the tab is not active sets it.
     job_select: Option<(Location, OsString)>,
 }
 
@@ -289,7 +289,12 @@ impl Tab {
         }
         // The read that runs reads the same directory. It places the cursor.
         if let Some(incoming) = &mut self.incoming {
-            incoming.select = Some(name);
+            // A name that the user selected has priority.
+            incoming.select.get_or_insert(name);
+            return;
+        }
+        // The entry can be in the list already. A later batch can add it.
+        if self.place_cursor(Some(name.clone()), false) {
             return;
         }
         if self.select_row.is_none() {
@@ -1976,6 +1981,25 @@ mod tests {
         assert_eq!(t.filter(), "");
         assert!(!t.filter_open());
         assert_eq!(names(&t), ["..", "q.md", "r.txt"]);
+    }
+
+    #[test]
+    fn job_select_during_a_read_of_the_same_directory() {
+        let loc = Location::local("/x");
+        // The job ends after the last batch and before the end of the read.
+        let mut t = Tab::new(loc.clone());
+        let g = t.begin_load(false);
+        t.apply_batch(g, vec![file("a", 1), file("b", 1)], false);
+        t.set_job_select(&loc, "b".into());
+        t.finish_load(g);
+        assert_eq!(cursor_name(&t), "b");
+        // A name that the user selected has priority.
+        let mut t = tab_at("/y", vec![file("a", 1)]);
+        let g = t.begin_navigate(loc.clone(), Some("a".into()));
+        t.set_job_select(&loc, "b".into());
+        t.apply_batch(g, vec![file("a", 1), file("b", 1)], false);
+        t.finish_load(g);
+        assert_eq!(cursor_name(&t), "a");
     }
 
     #[test]
