@@ -4,6 +4,7 @@
 //! never removes a file. When the trash is on a different file system,
 //! the move fails with an error. Then the user can delete the entry.
 
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -119,6 +120,36 @@ fn encode_path(p: &Path) -> String {
     out
 }
 
+/// The maximum length of a name in bytes on most file systems.
+const NAME_MAX: usize = 255;
+
+/// The extension of an info file.
+const INFO_EXT: &str = ".trashinfo";
+
+/// The name of try `n` in the trash for the entry `name`.
+///
+/// The name of the info file must not be longer than [`NAME_MAX`]. Thus
+/// the function shortens a long name. The info file keeps the original
+/// path. A name in UTF-8 keeps whole characters.
+fn stored_name(name: &OsStr, n: u32) -> OsString {
+    let suffix = if n > 1 {
+        format!(".{n}")
+    } else {
+        String::new()
+    };
+    let max = NAME_MAX - INFO_EXT.len() - suffix.len();
+    let bytes = name.as_bytes();
+    let mut len = bytes.len().min(max);
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        while !text.is_char_boundary(len) {
+            len -= 1;
+        }
+    }
+    let mut stored = OsStr::from_bytes(&bytes[..len]).to_os_string();
+    stored.push(suffix);
+    stored
+}
+
 /// Move `path` to the trash. Return the path in the trash.
 ///
 /// The function writes the info file first. The file reserves the name.
@@ -158,12 +189,9 @@ fn move_to_trash_in(path: &Path, trash: Option<&Path>) -> Result<PathBuf, OpErro
         encode_path(&path)
     );
     for n in 1u32..=MAX_NAMES {
-        let mut stored = name.to_os_string();
-        if n > 1 {
-            stored.push(format!(".{n}"));
-        }
+        let stored = stored_name(name, n);
         let mut info_name = stored.clone();
-        info_name.push(".trashinfo");
+        info_name.push(INFO_EXT);
         let info = info_dir.join(&info_name);
         let file = OpenOptions::new()
             .write(true)
@@ -243,6 +271,52 @@ mod tests {
         fs::write(&f, b"y").unwrap();
         let second = move_to_trash_in(&f, Some(&trash)).unwrap();
         assert_eq!(second, trash.join("files/doc.txt.2"));
+    }
+
+    // Issue 15: long names fit the limit of 255 bytes with the suffix
+    // and the extension. Each info file has the original path and a
+    // data file with the same name.
+    #[test]
+    fn long_names_go_to_the_trash() {
+        let d = tempfile::tempdir().unwrap();
+        let trash = d.path().join("T");
+        let mut stored = Vec::new();
+        for len in [245, 246, 255] {
+            let name = "a".repeat(len);
+            for content in [b"1", b"2", b"3"] {
+                let f = d.path().join(&name);
+                fs::write(&f, content).unwrap();
+                let target = move_to_trash_in(&f, Some(&trash)).unwrap();
+                assert!(!f.exists());
+                assert_eq!(fs::read(&target).unwrap(), content);
+                let n = target.file_name().unwrap().to_os_string();
+                assert!(n.len() + ".trashinfo".len() <= 255, "{len}");
+                let mut info_name = n.clone();
+                info_name.push(INFO_EXT);
+                let text = fs::read_to_string(trash.join("info").join(info_name)).unwrap();
+                assert!(
+                    text.contains(&format!("Path={}\n", encode_path(&f))),
+                    "{text}"
+                );
+                stored.push(n);
+            }
+        }
+        let count = stored.len();
+        stored.sort();
+        stored.dedup();
+        assert_eq!(stored.len(), count);
+        assert_eq!(fs::read_dir(trash.join("files")).unwrap().count(), count);
+        assert_eq!(fs::read_dir(trash.join("info")).unwrap().count(), count);
+    }
+
+    #[test]
+    fn stored_names_keep_whole_characters() {
+        let name = OsString::from("ä".repeat(123));
+        let stored = stored_name(&name, 1);
+        assert!(std::str::from_utf8(stored.as_bytes()).is_ok());
+        assert!(stored.len() <= 245);
+        assert_eq!(stored_name(OsStr::new("doc.txt"), 1), "doc.txt");
+        assert_eq!(stored_name(OsStr::new("doc.txt"), 2), "doc.txt.2");
     }
 
     #[test]
