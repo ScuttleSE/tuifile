@@ -6,7 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Next review: group H, saved connections and config errors.** Groups A through G are complete.
+**Groups A through H are complete.** Check Gitea for the next PR.
+The [reviewer handoff](handoff/0100-reviewer.md) lists the remaining issues.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -19,7 +20,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | E | Jobs and panel state | #12, #22, #19, #20, #55, #57, #58 | [Merged PR #54](https://git.hemmalab.se/scuttle/tuifile/pulls/54) |
 | F | Saved settings and startup | #23, #11, #24, #25, #61 | [Merged PR #60](https://git.hemmalab.se/scuttle/tuifile/pulls/60) |
 | G | Follow-ups from group E | #56, #53, #52, #64 | [Merged PR #63](https://git.hemmalab.se/scuttle/tuifile/pulls/63) |
-| H | Follow-ups from group F | #59, #62 | `fix/review-22-config` |
+| H | Follow-ups from group F | #59, #62, #66 | [Merged PR #65](https://git.hemmalab.se/scuttle/tuifile/pulls/65) |
 
 ## Instructions for the independent reviewer
 
@@ -226,7 +227,7 @@ also covers issues 55, 57 and 58. Group G fixed issues 52, 53 and 56.
 
 The [final review of PR 60](https://git.hemmalab.se/scuttle/tuifile/pulls/60#issuecomment-2174)
 also covers issue 61. The first config file can appear between the initial read and the start of the watch.
-Issues 59 and 62 remain open.
+Group H fixed issues 59 and 62.
 
 ## G. Follow-ups from group E
 
@@ -241,12 +242,13 @@ The [second review of PR 63](https://git.hemmalab.se/scuttle/tuifile/pulls/63#is
 
 ## H. Follow-ups from group F
 
-Check Gitea for a PR from `fix/review-22-config` to `main`. Read issues 59 and 62 and their comments.
+The [second review of PR 65](https://git.hemmalab.se/scuttle/tuifile/pulls/65#issuecomment-2313) confirmed the fix for issue 66.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
 | Medium | [#59](https://git.hemmalab.se/scuttle/tuifile/issues/59) Open connections that old versions saved with raw paths. | Use old entries with `report final` and `100%`. Check that each opens the exact path. Save the same directory again. Check that the list has one entry. |
 | Low | [#62](https://git.hemmalab.se/scuttle/tuifile/issues/62) Show one dialog for an unchanged invalid config at the start. | Write `theme = [` before the start. Check one dialog after the first `ConfigLoaded`. Change the file to a different error. Check a new dialog. |
+| Medium | [#66](https://git.hemmalab.se/scuttle/tuifile/issues/66) Decode percent codes after `@` in a path. | Compare Quick connect and the saved connection for `sftp://u@h/team@work/report%20final`. Save the connection. Open it again. Check for `/team@work/report final`. |
 
 ## Checks and PR description
 
