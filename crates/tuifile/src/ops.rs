@@ -1669,6 +1669,9 @@ mod tests {
         // `/proc` is on a different device than the temporary directory.
         let d = tempfile::tempdir().unwrap();
         let target = Path::new("/proc");
+        if local_device(target) == local_device(d.path()) {
+            return;
+        }
         let link = d.path().join("link");
         std::os::unix::fs::symlink(target, &link).unwrap();
         let transfer = |dest: PathBuf| JobSpec::Transfer {
