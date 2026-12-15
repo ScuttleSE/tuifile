@@ -336,8 +336,19 @@ impl super::App {
         let Some(url) = location.url() else {
             return;
         };
-        let selected = match self.connections.iter().position(|c| c.url == url) {
-            Some(i) => i,
+        // An old entry can have a raw path. Compare the parsed URLs, and
+        // write the encoded URL to a matching old entry.
+        let parsed = RemoteUrl::parse(&url).ok();
+        let same =
+            |c: &Connection| c.url == url || (parsed.is_some() && c.remote_url().ok() == parsed);
+        let selected = match self.connections.iter().position(same) {
+            Some(i) => {
+                if self.connections[i].url != url {
+                    self.connections[i].url = url;
+                    self.connections_changed();
+                }
+                i
+            }
             None => {
                 let identity = remote_key(&location)
                     .and_then(|k| self.remote.pool.get(&k))
@@ -922,6 +933,32 @@ mod tests {
             pump(&mut app, &mut rx).await;
             let location = app.panels[0].tab().location();
             assert_eq!(location.path, Path::new("/srv").join(name));
+        }
+    }
+
+    #[tokio::test]
+    async fn old_saved_connection_with_a_raw_path_opens_and_matches() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = started(dir.path()).await;
+        app.remote.pool.insert(KEY.into(), fake_session());
+        // Versions before the fix of #11 saved the path without percent codes.
+        let names = ["report final", "100%"];
+        for name in names {
+            let raw = format!("sftp://u@h/srv/{name}");
+            app.connections = vec![Connection {
+                name: raw.clone(),
+                url: raw,
+                identity: None,
+            }];
+            app.open_saved_connection(0);
+            pump(&mut app, &mut rx).await;
+            let location = app.panels[0].tab().location().clone();
+            assert_eq!(location.path, Path::new("/srv").join(name));
+            app.save_current_connection();
+            assert_eq!(app.connections.len(), 1, "{name}");
+            assert_eq!(Some(&app.connections[0].url), location.url().as_ref());
+            let url = app.connections[0].remote_url().expect("url");
+            assert_eq!(url.path.as_deref(), Some(format!("/srv/{name}").as_str()));
         }
     }
 

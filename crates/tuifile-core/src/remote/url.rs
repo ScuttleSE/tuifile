@@ -130,6 +130,32 @@ impl RemoteUrl {
         })
     }
 
+    /// Read the URL of a saved connection. Old versions saved the path
+    /// without percent codes. When the path has a character that
+    /// `encode_path` does not write, or a bad percent code, the path is
+    /// raw text. A raw path that looks like a valid percent code, for
+    /// example `%41`, is decoded. Such an entry must be saved again.
+    pub fn parse_saved(text: &str) -> Result<RemoteUrl, UrlError> {
+        let encoded = RemoteUrl::parse(text);
+        let raw_path = text
+            .split_once("://")
+            .and_then(|(_, rest)| rest.find('/').map(|i| text.len() - rest.len() + i));
+        let Some(start) = raw_path else {
+            return encoded;
+        };
+        let path = &text[start..];
+        let legacy = path.bytes().any(|b| !is_plain(b, true) && b != b'%');
+        match encoded {
+            Ok(url) if !legacy => Ok(url),
+            Ok(_) | Err(UrlError::Syntax) => {
+                let mut url = RemoteUrl::parse(&text[..start])?;
+                url.path = Some(path.to_string());
+                Ok(url)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
     fn base(&self, with_port: bool) -> String {
         let host = if self.host.contains(':') {
             format!("[{}]", self.host)
@@ -205,13 +231,14 @@ fn encode(s: &str, keep_slash: bool) -> String {
     encode_bytes(s.as_bytes(), keep_slash)
 }
 
+fn is_plain(b: u8, keep_slash: bool) -> bool {
+    b.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:".contains(&b) || (keep_slash && b == b'/')
+}
+
 fn encode_bytes(bytes: &[u8], keep_slash: bool) -> String {
     let mut out = String::new();
     for &b in bytes {
-        let plain = b.is_ascii_alphanumeric()
-            || b"-._~!$&'()*+,;=:".contains(&b)
-            || (keep_slash && b == b'/');
-        if plain {
+        if is_plain(b, keep_slash) {
             out.push(b as char);
         } else {
             out.push_str(&format!("%{b:02X}"));
@@ -347,5 +374,31 @@ mod tests {
             assert_eq!(p(s).to_string(), s);
             assert_eq!(p(&p(s).to_string()), p(s));
         }
+    }
+
+    #[test]
+    fn parse_saved_accepts_old_raw_paths() {
+        let cases = [
+            ("sftp://u@h/srv/report%20final", "/srv/report final"),
+            ("sftp://u@h/srv/report final", "/srv/report final"),
+            ("sftp://u@h/srv/100%", "/srv/100%"),
+            ("sftp://u@h/srv/100%25", "/srv/100%"),
+            ("sftp://u@h/a b/50%off", "/a b/50%off"),
+            ("sftp://u@h/x%20y z", "/x%20y z"),
+        ];
+        for (text, path) in cases {
+            let url = RemoteUrl::parse_saved(text).unwrap();
+            assert_eq!(url.path.as_deref(), Some(path), "{text}");
+            assert_eq!(url.host, "h");
+        }
+        assert_eq!(RemoteUrl::parse_saved("sftp://u@h").unwrap().path, None);
+        assert_eq!(
+            RemoteUrl::parse_saved("http://h/a b"),
+            Err(UrlError::Scheme)
+        );
+        assert_eq!(
+            RemoteUrl::parse_saved("sftp://u@h:0/100%"),
+            Err(UrlError::Port)
+        );
     }
 }
