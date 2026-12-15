@@ -240,6 +240,64 @@ fn unresolved_hard_link_is_an_error() {
     no_temp(&dest);
 }
 
+fn replaced_target_tar(dir: &Path, symlink: bool) -> PathBuf {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_size(3);
+    h.set_mode(0o644);
+    h.set_cksum();
+    b.append_data(&mut h, "x", &b"old"[..]).unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(if symlink {
+        tar::EntryType::Symlink
+    } else {
+        tar::EntryType::Link
+    });
+    h.set_size(0);
+    h.set_mode(0o644);
+    b.append_link(&mut h, "x", "missing").unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Link);
+    h.set_size(0);
+    h.set_mode(0o644);
+    b.append_link(&mut h, "alias.txt", "x").unwrap();
+    let path = dir.join("replaced.tar");
+    fs::write(&path, b.into_inner().unwrap()).unwrap();
+    path
+}
+
+fn replaced_target_is_an_error(symlink: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("alias.txt"), b"mine").unwrap();
+    let vfs = archive_vfs(replaced_target_tar(root.path(), symlink));
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Script::default()
+    };
+    let (report, h) = run(
+        sources(&vfs, &["alias.txt"]),
+        dest.clone(),
+        Control::new(),
+        h,
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(dest.join("alias.txt")).unwrap(), b"mine");
+    no_temp(&dest);
+}
+
+#[test]
+fn hard_link_to_a_path_replaced_by_a_symlink_is_an_error() {
+    replaced_target_is_an_error(true);
+}
+
+#[test]
+fn hard_link_to_a_path_replaced_by_an_unresolved_link_is_an_error() {
+    replaced_target_is_an_error(false);
+}
+
 fn zst_frames(frames: &[&[u8]]) -> Vec<u8> {
     let mut out = Vec::new();
     for f in frames {

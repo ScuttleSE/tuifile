@@ -49,8 +49,12 @@ pub(crate) fn list(source: &Source, codec: Codec, b: &mut Builder) -> Result<(),
         } else {
             entry.size()
         };
-        if kind == EntryKind::File {
+        let resolved = entry.header().entry_type() != EntryType::Link
+            || link_target(&entry).is_some_and(|t| sizes.contains_key(&t));
+        if kind == EntryKind::File && resolved {
             sizes.insert(path.clone(), size);
+        } else {
+            sizes.remove(&path);
         }
         let header = entry.header();
         b.add(
@@ -130,8 +134,11 @@ fn resolve(source: &Source, codec: Codec, seq: usize) -> io::Result<usize> {
             entry.header().entry_type(),
             EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse | EntryType::Link
         );
-        if file && let (Some(t), Some(path)) = (target, normalize(&entry.path_bytes())) {
-            data.insert(path, t);
+        if let Some(path) = normalize(&entry.path_bytes()) {
+            match target {
+                Some(t) if file => data.insert(path, t),
+                _ => data.remove(&path),
+            };
         }
     }
     Err(not_found())
