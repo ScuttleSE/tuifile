@@ -1,6 +1,8 @@
 //! Read access to tar archives, plain or compressed.
 
+use std::collections::HashMap;
 use std::io::{self, BufReader, Read, Write};
+use std::path::PathBuf;
 
 use tar::EntryType;
 
@@ -17,6 +19,8 @@ pub(crate) fn list(source: &Source, codec: Codec, b: &mut Builder) -> Result<(),
     let reader = stream(source, codec).map_err(|e| e.to_string())?;
     let mut ar = tar::Archive::new(reader);
     let entries = ar.entries().map_err(|e| e.to_string())?;
+    // The size of each earlier file. A hard link has the size of its target.
+    let mut sizes: HashMap<PathBuf, u64> = HashMap::new();
     for (n, entry) in entries.enumerate() {
         let entry = entry.map_err(|e| e.to_string())?;
         let kind = match entry.header().entry_type() {
@@ -38,12 +42,22 @@ pub(crate) fn list(source: &Source, codec: Codec, b: &mut Builder) -> Result<(),
         } else {
             None
         };
+        let size = if entry.header().entry_type() == EntryType::Link {
+            link_target(&entry)
+                .and_then(|t| sizes.get(&t).copied())
+                .unwrap_or(0)
+        } else {
+            entry.size()
+        };
+        if kind == EntryKind::File {
+            sizes.insert(path.clone(), size);
+        }
         let header = entry.header();
         b.add(
             path,
             Info {
                 kind,
-                size: entry.size(),
+                size,
                 mtime: i64::try_from(header.mtime().unwrap_or(0)).unwrap_or(0),
                 perm: header.mode().unwrap_or(0o644),
                 link,
@@ -54,23 +68,71 @@ pub(crate) fn list(source: &Source, codec: Codec, b: &mut Builder) -> Result<(),
     Ok(())
 }
 
+/// The normalized path of the target of a hard link.
+fn link_target<R: Read>(entry: &tar::Entry<R>) -> Option<PathBuf> {
+    entry.link_name_bytes().and_then(|l| normalize(&l))
+}
+
 /// Write the content of the member with the number `seq` to `w`.
+///
+/// A hard link has no content of its own. The function writes the
+/// content of the earlier member that the link refers to. If the archive
+/// has no such member, the function returns an error.
 pub(crate) fn extract(
     source: &Source,
     codec: Codec,
     seq: usize,
     w: &mut dyn Write,
 ) -> io::Result<()> {
+    let data_seq = resolve(source, codec, seq)?;
     let mut ar = tar::Archive::new(stream(source, codec)?);
     for (n, entry) in ar.entries()?.enumerate() {
         let mut entry = entry?;
-        if n == seq {
+        if n == data_seq {
             io::copy(&mut entry, w)?;
             return Ok(());
         }
     }
-    Err(io::Error::new(
-        io::ErrorKind::NotFound,
-        "member not found in archive",
-    ))
+    Err(not_found())
+}
+
+fn not_found() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "member not found in archive")
+}
+
+/// Find the number of the member that has the content of member `seq`.
+fn resolve(source: &Source, codec: Codec, seq: usize) -> io::Result<usize> {
+    let mut ar = tar::Archive::new(stream(source, codec)?);
+    // The member with the content of each earlier file path.
+    let mut data: HashMap<PathBuf, usize> = HashMap::new();
+    for (n, entry) in ar.entries()?.enumerate() {
+        let entry = entry?;
+        let is_link = entry.header().entry_type() == EntryType::Link;
+        let target = if is_link {
+            let found = link_target(&entry).and_then(|t| data.get(&t).copied());
+            match found {
+                Some(t) => Some(t),
+                None if n == seq => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "the target of the hard link is not in the archive",
+                    ));
+                }
+                None => None,
+            }
+        } else {
+            Some(n)
+        };
+        if n == seq {
+            return target.ok_or_else(not_found);
+        }
+        let file = matches!(
+            entry.header().entry_type(),
+            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse | EntryType::Link
+        );
+        if file && let (Some(t), Some(path)) = (target, normalize(&entry.path_bytes())) {
+            data.insert(path, t);
+        }
+    }
+    Err(not_found())
 }

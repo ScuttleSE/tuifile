@@ -181,3 +181,61 @@ fn missing_target_directory_is_an_error() {
     assert!(!h.errors.is_empty());
     assert!(!dest.exists());
 }
+
+fn archive_vfs(path: PathBuf) -> Arc<dyn Vfs> {
+    Arc::new(ArchiveVfs::new(Location::local(path)))
+}
+
+fn hard_link_tar(dir: &Path, target: &str) -> PathBuf {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_size(8);
+    h.set_mode(0o644);
+    h.set_cksum();
+    b.append_data(&mut h, "original.txt", &b"original"[..])
+        .unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Link);
+    h.set_size(0);
+    h.set_mode(0o644);
+    b.append_link(&mut h, "alias.txt", target).unwrap();
+    let path = dir.join("links.tar");
+    fs::write(&path, b.into_inner().unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn hard_link_alias_extracts_the_content_of_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let vfs = archive_vfs(hard_link_tar(root.path(), "original.txt"));
+    let (report, h) = run(
+        sources(&vfs, &["alias.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("alias.txt")).unwrap(), b"original");
+    assert!(!dest.join("original.txt").exists());
+    no_temp(&dest);
+}
+
+#[test]
+fn unresolved_hard_link_is_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let vfs = archive_vfs(hard_link_tar(root.path(), "missing.txt"));
+    let (report, h) = run(
+        sources(&vfs, &["alias.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert!(!dest.join("alias.txt").exists());
+    no_temp(&dest);
+}
