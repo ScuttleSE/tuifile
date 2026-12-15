@@ -10,6 +10,12 @@ milestone 22.
 - `5c409da` Merge of PR 54 (group E)
 - `0a21444` docs: Prepare the reviewer handoff after PR #54
 - This handoff.
+- `731d2ce` state: Keep non-UTF-8 paths in the state file (fixes 23)
+- `1558f2b` connect: Encode the path of a saved connection (fixes 11)
+- `179dbb9` startup: Apply -P when the command line has no path (fixes 24)
+- `14b95ef` config: Watch a config directory that starts later (fixes 25)
+- `bd530d4` connect: Refuse to save a connection to a non-UTF-8 path (refs 11)
+- `e731d5d` config: Keep the old watch when a new watch fails (refs 25)
 
 ## State
 
@@ -18,15 +24,26 @@ Gitea merged groups A (PR 27), B (PR 33), C (PR 45), D (PR 50) and E
 has no open PR. `docs/REVIEW-22.md` has the procedures, the lessons
 from groups A to E and the tests for groups F and G.
 
+Group F is on the branch `fix/review-22-startup` and in one PR. Each
+issue has a regression test that failed before its fix. Opus reviewed
+the four fixes and approved them. The last two commits fix two minor
+findings of that review.
+
 ## Open problems
 
-- Group F is not started: issues 23, 11, 24 and 25.
+- Group F waits for the independent review.
+- Issue 59: connections that old versions saved keep raw paths. The
+  Opus review found it. It is not in group F.
+- The manual tests of `-P` in a terminal and of the config reload in a
+  window were not done. The tests in `app.rs` and `config_watch.rs`
+  cover them.
 - Group G contains the follow-ups from group E: issues 56, 53 and 52.
 - UAT 18 is pending.
 
 ## Next step
 
-Act as the implementation agent for group F on `fix/review-22-startup`.
+Review group F, then answer the review with "Answer a review" in
+`docs/REVIEW-22.md`. Before that work, an earlier agent did this: act as the implementation agent for group F on `fix/review-22-startup`.
 Create the branch from the latest `origin/main`. Fix issue 23, then
 issue 11, then issue 24, then issue 25. Use "Instructions for the
 implementation agent" in `docs/REVIEW-22.md`. Write one commit and one
