@@ -748,6 +748,9 @@ pub struct App {
     /// The config that the program uses. A reload compares the new
     /// file with it.
     applied_config: Config,
+    /// The config errors that the last dialog shows. A reload with the
+    /// same errors does not show a new dialog.
+    shown_config_errors: ShownErrors,
     keymap: Keymap,
     first_frame_logged: bool,
     /// The paths of the command line. [`App::start`] opens them.
@@ -767,6 +770,30 @@ pub struct App {
     /// available and the session is not an SSH session.
     pub window_viewer: bool,
     assoc_pending: PendingPairs,
+}
+
+/// The config errors that a dialog showed last.
+#[derive(Debug, Default)]
+enum ShownErrors {
+    /// No dialog shows config errors, or the config is valid.
+    #[default]
+    None,
+    /// The errors of the start. They also contain the errors of the
+    /// theme files. Thus a reload with a part of them shows no dialog.
+    Start(Vec<String>),
+    /// The errors of the last reload.
+    Reload(Vec<String>),
+}
+
+impl ShownErrors {
+    /// Return true when a dialog showed these errors.
+    fn contains(&self, errors: &[String]) -> bool {
+        match self {
+            ShownErrors::None => false,
+            ShownErrors::Start(shown) => errors.iter().all(|e| shown.contains(e)),
+            ShownErrors::Reload(shown) => shown == errors,
+        }
+    }
 }
 
 impl App {
@@ -892,6 +919,7 @@ impl App {
             watch: None,
             config_watch: None,
             applied_config: Config::default(),
+            shown_config_errors: ShownErrors::default(),
             keymap: Keymap::double_commander(),
             first_frame_logged: false,
             start_paths: None,
@@ -1047,6 +1075,7 @@ impl App {
         let mut keymap = Keymap::double_commander();
         settings.errors.extend(keymap.apply(&settings.config.keys));
         self.keymap = keymap;
+        self.shown_config_errors = ShownErrors::Start(settings.errors.clone());
         if !settings.errors.is_empty() {
             for e in &settings.errors {
                 tracing::warn!("config: {e}");
@@ -1086,10 +1115,14 @@ impl App {
     pub fn reload_config(&mut self, result: Result<Option<Config>, String>) {
         let config = match result {
             Ok(Some(c)) => c,
-            Ok(None) => return,
+            Ok(None) => {
+                self.shown_config_errors = ShownErrors::default();
+                return;
+            }
             Err(e) => return self.reload_failed(vec![e]),
         };
         if config == self.applied_config {
+            self.shown_config_errors = ShownErrors::default();
             return;
         }
         let (programs, mut errors) = Programs::new(&config);
@@ -1148,6 +1181,7 @@ impl App {
             f(config.font_size());
         }
         self.applied_config = config;
+        self.shown_config_errors = ShownErrors::default();
         self.status_message = Some(("Reloaded the config file".into(), Severity::Info));
         self.dirty = true;
     }
@@ -1157,6 +1191,12 @@ impl App {
         for e in &errors {
             tracing::warn!("config reload: {e}");
         }
+        if self.shown_config_errors.contains(&errors) {
+            let text = "The config file still has errors";
+            self.status_message = Some((text.into(), Severity::Warn));
+            return;
+        }
+        self.shown_config_errors = ShownErrors::Reload(errors.clone());
         let mut lines =
             vec!["The program did not reload the config file. Correct these errors:".to_string()];
         lines.extend(errors);
@@ -7091,6 +7131,53 @@ mod tests {
         // The old code sends no event. Then the theme also stays.
         let _ = tokio::time::timeout(std::time::Duration::from_secs(2), wait).await;
         assert_eq!(app.theme_name, "amber");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unchanged_invalid_config_at_the_start_shows_one_dialog() {
+        use tuifile_core::config::Settings;
+        async fn next_load(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+            let wait = async {
+                loop {
+                    let ev = rx.recv().await.expect("event");
+                    let loaded = matches!(ev, AppEvent::ConfigLoaded { .. });
+                    app.handle_app_event(ev);
+                    if loaded {
+                        break;
+                    }
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+                .await
+                .expect("ConfigLoaded");
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("tuifile");
+        std::fs::create_dir_all(&config_dir).expect("mkdir");
+        let config = config_dir.join("config.toml");
+        std::fs::write(&config, "theme = [").expect("write");
+        let settings = Settings::load(Some(&config_dir));
+        assert_eq!(settings.errors.len(), 1);
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.configure(settings, None);
+        app.config_path = Some(config.clone());
+        assert_eq!(app.dialogs.len(), 1);
+        app.start();
+        next_load(&mut app, &mut rx).await;
+        assert_eq!(app.dialogs.len(), 1, "the same error shows one time");
+        assert!(matches!(app.status_message, Some((_, Severity::Warn))));
+        // A different error shows a new dialog.
+        std::fs::write(&config, "theme = 5\n").expect("write");
+        next_load(&mut app, &mut rx).await;
+        assert_eq!(app.dialogs.len(), 2);
+        // After a valid config, the first error shows again.
+        std::fs::write(&config, "theme = \"amber\"\n").expect("write");
+        while app.theme_name != "amber" {
+            next_load(&mut app, &mut rx).await;
+        }
+        std::fs::write(&config, "theme = [").expect("write");
+        next_load(&mut app, &mut rx).await;
+        assert_eq!(app.dialogs.len(), 3);
     }
 
     #[tokio::test(flavor = "multi_thread")]

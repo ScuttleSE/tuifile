@@ -9,6 +9,10 @@ Prepare a new implementation agent for review group H of milestone 22.
 - `67816f8` Merge of PR 63 (group G)
 - `47b4457` docs: Prepare the reviewer handoff after PR #63
 - This handoff.
+- `5ca5363` connect: Open old saved connections with raw paths (fixes #59)
+- `f113fb6` config: Show one dialog for an unchanged invalid config (fixes #62)
+- `ee41374` config: Show a status message for unchanged config errors (refs #62)
+- `91354e7` connect: Keep the meaning of a valid saved URL (fixes #66)
 
 ## State
 
@@ -19,7 +23,12 @@ lessons and the tests for group H. The reviewer reads
 
 ## Open problems
 
-- Group H is not started: issues 59 and 62.
+- Group H is in a PR on `fix/review-22-config`. The PR waits for review.
+- Issue 59: a raw old path that is a valid percent code, for example
+  `%41`, is decoded. Only a character that is not valid in a URL makes
+  the full path raw.
+- Issue 62: the first reload does not show a part of the start errors
+  again. The status bar shows a message in this case.
 - Issue 53 also describes different paths to the same directory.
   Group G did not change that comparison.
 - Milestone 22 has more open issues without a group, for example 26,

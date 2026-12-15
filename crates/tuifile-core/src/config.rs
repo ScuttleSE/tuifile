@@ -215,9 +215,10 @@ pub struct Connection {
 }
 
 impl Connection {
-    /// Read the URL of the connection.
+    /// Read the URL of the connection. The URL of an old entry can have
+    /// a raw path. `RemoteUrl::parse_saved` tells more.
     pub fn remote_url(&self) -> Result<RemoteUrl, UrlError> {
-        RemoteUrl::parse(&self.url)
+        RemoteUrl::parse_saved(&self.url)
     }
 }
 
