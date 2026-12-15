@@ -194,9 +194,20 @@ fn decode(s: &str) -> Result<String, UrlError> {
     String::from_utf8(out).map_err(|_| UrlError::Syntax)
 }
 
+/// Encode a path for the path part of a URL. The slashes stay. Each
+/// other byte that is not a plain URL character becomes a percent code.
+pub fn encode_path(path: &std::path::Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    encode_bytes(path.as_os_str().as_bytes(), true)
+}
+
 fn encode(s: &str, keep_slash: bool) -> String {
+    encode_bytes(s.as_bytes(), keep_slash)
+}
+
+fn encode_bytes(bytes: &[u8], keep_slash: bool) -> String {
     let mut out = String::new();
-    for &b in s.as_bytes() {
+    for &b in bytes {
         let plain = b.is_ascii_alphanumeric()
             || b"-._~!$&'()*+,;=:".contains(&b)
             || (keep_slash && b == b'/');

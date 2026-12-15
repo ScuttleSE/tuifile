@@ -326,7 +326,10 @@ impl super::App {
             self.status_message = Some((text.into(), Severity::Warn));
             return;
         }
-        let url = location.display();
+        // The URL has percent codes. The name is the text for the user.
+        let Some(url) = location.url() else {
+            return;
+        };
         let selected = match self.connections.iter().position(|c| c.url == url) {
             Some(i) => i,
             None => {
@@ -334,7 +337,7 @@ impl super::App {
                     .and_then(|k| self.remote.pool.get(&k))
                     .and_then(|s| s.identity.clone());
                 self.connections.push(Connection {
-                    name: url.clone(),
+                    name: location.display(),
                     url,
                     identity,
                 });
@@ -888,6 +891,32 @@ mod tests {
         app.handle_action(Action::Disconnect);
         pump(&mut app, &mut rx).await;
         assert!(app.remote.pool.is_empty());
+    }
+
+    #[tokio::test]
+    async fn saved_connection_keeps_literal_percent_signs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = started(dir.path()).await;
+        app.remote.pool.insert(KEY.into(), fake_session());
+        let names = ["report%20final", "report final", "100%"];
+        for name in names {
+            let path = format!("/srv/{name}");
+            let remote = Location::new(Arc::new(Fake), path.as_str());
+            app.navigate(Some((remote, None)));
+            pump(&mut app, &mut rx).await;
+            app.save_current_connection();
+        }
+        assert_eq!(app.connections.len(), names.len());
+        for (i, name) in names.iter().enumerate() {
+            let c = &app.connections[i];
+            let url = c.remote_url().expect("url");
+            assert_eq!(url.path.as_deref(), Some(format!("/srv/{name}").as_str()));
+            assert_eq!(c.name, format!("sftp://u@h/srv/{name}"));
+            app.open_saved_connection(i);
+            pump(&mut app, &mut rx).await;
+            let location = app.panels[0].tab().location();
+            assert_eq!(location.path, Path::new("/srv").join(name));
+        }
     }
 
     #[tokio::test]
