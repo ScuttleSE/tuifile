@@ -811,6 +811,21 @@ impl Runner<'_> {
     /// the filter. Then remove the directories that are empty.
     fn delete_dir(&mut self, root: &Location, rel: &Path) -> Flow {
         let top = at(root, rel);
+        // A preview without subdirectories has no entries below the
+        // directory. Then no entry below it is approved, and the job
+        // does not read the tree below it.
+        let empty = BTreeMap::new();
+        let preview = self.job.contents.get(rel).unwrap_or(&empty);
+        if preview.is_empty() {
+            // The user saw no entry below the directory, but it has
+            // entries, also entries that the filter excludes. The
+            // directory stays. Count it as a skip.
+            if !self.is_empty_dir(&top) {
+                self.report.skipped += 1;
+                return Ok(());
+            }
+            return self.remove_empty_dir(root, rel);
+        }
         let opts = WalkOptions {
             subdirs: true,
             ..self.job.walk.clone()
@@ -832,17 +847,6 @@ impl Runner<'_> {
         // The preview gives the entries that the user approved. An entry
         // that another program added after the preview stays. A changed
         // entry gets the question of `recheck`.
-        // A preview without subdirectories has no entries below the
-        // directory. Then no entry below it is approved.
-        let empty = BTreeMap::new();
-        let preview = self.job.contents.get(rel).unwrap_or(&empty);
-        // The user saw no entry below the directory, but it has entries,
-        // also entries that the filter excludes. The directory stays.
-        // Count it as a skip.
-        if preview.is_empty() && !self.is_empty_dir(&top) {
-            self.report.skipped += 1;
-            return Ok(());
-        }
         let mut files = Vec::new();
         for (p, now) in &tree.entries {
             if now.kind() == EntryKind::Dir {
@@ -1859,6 +1863,75 @@ mod tests {
         assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
         assert_eq!(read(f.r.path(), "D/new.bin").as_deref(), Some("new"));
         assert!(h.errors.is_empty(), "{:?}", h.errors);
+    }
+
+    /// A writable VFS on the local disk that records each `read_dir`.
+    #[derive(Debug, Default)]
+    struct Counting {
+        reads: std::sync::Mutex<Vec<PathBuf>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for Counting {
+        fn id(&self) -> &str {
+            "counting"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            self.reads.lock().unwrap().push(p.to_path_buf());
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    // Issue 79: without subdirectories, a delete of a directory does not
+    // read below the first level. An empty directory still goes.
+    #[test]
+    fn flat_directory_delete_reads_only_the_first_level() {
+        let f = fx();
+        put(f.r.path(), "D/sub/deep/x", "x");
+        fs::create_dir(f.r.path().join("E")).unwrap();
+        let vfs = Arc::new(Counting::default());
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs.clone(), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        vfs.reads.lock().unwrap().clear();
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!((rep.done, rep.skipped), (1, 1), "{:?}", h.errors);
+        assert!(!f.r.path().join("E").exists());
+        assert_eq!(read(f.r.path(), "D/sub/deep/x").as_deref(), Some("x"));
+        let reads = vfs.reads.lock().unwrap();
+        let below = f.r.path().join("D/sub");
+        assert!(!reads.iter().any(|p| p.starts_with(&below)), "{reads:?}");
     }
 
     // Issue 40: a delete of a directory and a delete of its child on the
