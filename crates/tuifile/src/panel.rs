@@ -1194,10 +1194,13 @@ impl Tab {
     ) {
         let on_parent = select.is_none() && self.cursor == 0 && self.has_parent();
         let keep = select.or_else(|| self.cursor_entry().map(|e| e.name().to_os_string()));
+        // Use all entries: a quick filter can hide marked entries.
         let marked: HashSet<OsString> = self
-            .marked_entries()
+            .entries
             .iter()
-            .map(|e| e.name().to_os_string())
+            .zip(&self.marks)
+            .filter(|(_, on)| **on)
+            .map(|(e, _)| e.name().to_os_string())
             .collect();
         self.all_stats = Stats::default();
         self.hidden_stats = Stats::default();
@@ -1953,6 +1956,24 @@ mod tests {
         assert_eq!(t.filter(), "");
         assert!(!t.filter_open());
         assert_eq!(names(&t), ["..", "q.md", "r.txt"]);
+    }
+
+    #[test]
+    fn reload_keeps_marks_that_a_filter_hides() {
+        let entries = || vec![file("a.txt", 1), file("b.md", 2)];
+        let mut t = tab_at("/x", entries());
+        t.mark_all(true);
+        type_filter(&mut t, "md");
+        t.keep_filter();
+        assert_eq!(names(&t), ["..", "b.md"]);
+        let g = t.reload(None);
+        t.apply_batch(g, entries(), false);
+        t.finish_load(g);
+        assert_eq!(t.marked_stats().count(), 2);
+        t.clear_filter();
+        let marked: Vec<_> = t.marked_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(marked, ["a.txt", "b.md"]);
+        assert_eq!(t.marked_stats().bytes, 3);
     }
 
     #[test]
