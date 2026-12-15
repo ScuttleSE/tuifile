@@ -663,7 +663,7 @@ impl Runner<'_> {
             }
             self.w.note(&loc.path);
             let result = if loc.is_local() {
-                remove_rel(&root.path, rel, true, None)
+                remove_rel(&root.path, rel, true, None, None)
             } else {
                 self.rt
                     .block_on(loc.vfs.remove_dir(&loc.path))

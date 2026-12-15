@@ -13,7 +13,7 @@ use super::mask::NameMask;
 use super::plan::{
     ItemKind, Plan, ScanOptions, check_targets, scan_dir_into, scan_with, target_name,
 };
-use super::remove::remove_rel;
+use super::remove::{Stamp, remove_rel};
 use super::{Control, OpError};
 
 /// The type of a transfer.
@@ -299,6 +299,8 @@ struct Removal {
     path: PathBuf,
     /// The device and the inode at the time of the scan.
     id: Option<(u64, u64)>,
+    /// The state of a regular file at the time of its copy.
+    stamp: Option<Stamp>,
 }
 
 /// One open directory of the plan.
@@ -761,21 +763,32 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                 let start = r.progress.bytes_done;
                 let check = r.opts.check_content;
                 let keep = r.keep();
+                let mut stamp = None;
                 let ok = r.attempt(&src, &dst, |r, replace| {
                     r.progress.bytes_done = start;
+                    stamp = None;
                     match kind {
                         ItemKind::File => {
                             let mut last = std::time::Instant::now();
                             let ctl = r.ctl;
                             let progress = &mut r.progress;
                             let h = &mut *r.h;
-                            copy_file(&src, &dst, replace, check, keep, ctl, &mut |n| {
-                                progress.bytes_done += n;
-                                if last.elapsed().as_millis() >= 50 {
-                                    last = std::time::Instant::now();
-                                    h.progress(progress);
-                                }
-                            })
+                            stamp = Some(copy_file(
+                                &src,
+                                &dst,
+                                replace,
+                                check,
+                                keep,
+                                ctl,
+                                &mut |n| {
+                                    progress.bytes_done += n;
+                                    if last.elapsed().as_millis() >= 50 {
+                                        last = std::time::Instant::now();
+                                        h.progress(progress);
+                                    }
+                                },
+                            )?);
+                            Ok(())
                         }
                         ItemKind::Symlink => copy_symlink(&src, &dst, replace, keep),
                         ItemKind::Loop => Err(OpError::LinkLoop(src.clone())),
@@ -792,6 +805,7 @@ fn run_plan(r: &mut Runner<'_>, mut plan: Plan, dest_dir: &Path) -> Result<(), S
                                 base: base.clone(),
                                 path: src,
                                 id,
+                                stamp,
                             });
                         }
                     } else {
@@ -854,7 +868,7 @@ fn finish_frame(
         return Ok(false);
     }
     r.attempt(&frame.src, &frame.src, |_, _| {
-        remove_source(&frame.base, &frame.src, true, frame.id)
+        remove_source(&frame.base, &frame.src, true, frame.id, None)
     })
 }
 
@@ -862,7 +876,7 @@ fn remove_sources(r: &mut Runner<'_>, list: &[Removal]) -> Result<bool, Stop> {
     let mut all = true;
     for x in list {
         all &= r.attempt(&x.path, &x.path, |_, _| {
-            remove_source(&x.base, &x.path, false, x.id)
+            remove_source(&x.base, &x.path, false, x.id, x.stamp)
         })?;
     }
     Ok(all)
@@ -883,13 +897,14 @@ fn remove_source(
     path: &Path,
     dir: bool,
     id: Option<(u64, u64)>,
+    stamp: Option<Stamp>,
 ) -> Result<(), OpError> {
     match path.strip_prefix(base) {
-        Ok(rel) if !rel.as_os_str().is_empty() => remove_rel(base, rel, dir, id),
+        Ok(rel) if !rel.as_os_str().is_empty() => remove_rel(base, rel, dir, id, stamp),
         _ => {
             let parent = parent_of(path);
             let rel = path.strip_prefix(parent).unwrap_or(path);
-            remove_rel(parent, rel, dir, id)
+            remove_rel(parent, rel, dir, id, stamp)
         }
     }
 }

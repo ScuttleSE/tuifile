@@ -3,7 +3,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use tuifile_core::ops::{
@@ -528,6 +528,86 @@ fn source_replaced_after_its_copy_is_not_removed() {
     assert!(h.errors[0].contains("changed"), "{:?}", h.errors);
     assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"new data");
     assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"alpha");
+}
+
+// A10, issue 13: an edit to the same inode after its copy keeps the
+// source. The test runs with and without the check of the content.
+#[test]
+fn source_edited_after_its_copy_is_not_removed() {
+    use std::io::Write;
+    for check_content in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let s = tree(d.path());
+        let t = d.path().join("dst");
+        fs::create_dir_all(t.join("src")).unwrap();
+        let a = s.join("a.txt");
+        let ino = fs::metadata(&a).unwrap().ino();
+        let b = s.join("sub/b.bin");
+        let mut done = false;
+        let mut h = Script {
+            on_conflict: vec![ConflictChoice::Overwrite],
+            on_error: vec![ErrorChoice::Skip],
+            on_progress: Some(Box::new(move |p: &Progress| {
+                if !done && p.current == b {
+                    done = true;
+                    let mut f = fs::OpenOptions::new().append(true).open(&a).unwrap();
+                    f.write_all(b" edit").unwrap();
+                }
+            })),
+            ..Default::default()
+        };
+        let opts = Options {
+            check_content,
+            ..Options::new(Mode::Move)
+        };
+        let r = run_by_copy(std::slice::from_ref(&s), &t, opts, &mut h);
+        assert!(!r.stopped, "{:?}", h.errors);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert!(h.errors[0].contains("changed"), "{:?}", h.errors);
+        assert_eq!(fs::metadata(s.join("a.txt")).unwrap().ino(), ino);
+        assert_eq!(fs::read(s.join("a.txt")).unwrap(), b"alpha edit");
+        assert_eq!(fs::read(t.join("src/a.txt")).unwrap(), b"alpha");
+        assert!(!s.join("sub/b.bin").exists());
+    }
+}
+
+// Issue 13: a file that the user selected directly. An edit after its
+// copy keeps it. An unchanged file in the same job moves.
+#[test]
+fn selected_file_edited_after_its_copy_is_not_removed() {
+    use std::io::Write;
+    for check_content in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let s = tree(d.path());
+        let t = d.path().join("dst");
+        fs::create_dir(&t).unwrap();
+        let a = s.join("a.txt");
+        let c = s.join("sub/deep/c");
+        let a2 = a.clone();
+        let mut done = false;
+        let mut h = Script {
+            on_error: vec![ErrorChoice::Skip],
+            on_progress: Some(Box::new(move |p: &Progress| {
+                if !done && p.current == c {
+                    done = true;
+                    let mut f = fs::OpenOptions::new().append(true).open(&a2).unwrap();
+                    f.write_all(b"!").unwrap();
+                }
+            })),
+            ..Default::default()
+        };
+        let opts = Options {
+            check_content,
+            ..Options::new(Mode::Move)
+        };
+        let r = run_by_copy(&[a.clone(), s.join("sub/deep/c")], &t, opts, &mut h);
+        assert!(!r.stopped, "{:?}", h.errors);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!(fs::read(&a).unwrap(), b"alpha!");
+        assert_eq!(fs::read(t.join("a.txt")).unwrap(), b"alpha");
+        assert!(!s.join("sub/deep/c").exists());
+        assert_eq!(fs::read(t.join("c")).unwrap(), b"c");
+    }
 }
 
 // A10, A11: a source directory that another program replaced with a

@@ -557,7 +557,7 @@ impl<'a> Runner<'a> {
         let dir = item.entry.kind() == EntryKind::Dir;
         if location.is_local() {
             // The removal does not follow a link in the path.
-            remove_rel(base, &item.rel, dir, item.id)?;
+            remove_rel(base, &item.rel, dir, item.id, None)?;
         } else {
             if !dir {
                 // Another program can change a source after the scan.
@@ -1259,12 +1259,12 @@ mod tests {
         std::fs::write(out.join("f"), "keep").unwrap();
         // Another program replaced the directory `m/s` with a link.
         symlink(&out, base.join("m/s")).unwrap();
-        assert!(remove_rel(&base, Path::new("m/s/f"), false, None).is_err());
+        assert!(remove_rel(&base, Path::new("m/s/f"), false, None, None).is_err());
         assert_eq!(read(out.join("f")), "keep");
         // The link itself is removed as a file.
-        remove_rel(&base, Path::new("m/s"), false, None).unwrap();
+        remove_rel(&base, Path::new("m/s"), false, None, None).unwrap();
         assert!(std::fs::symlink_metadata(base.join("m/s")).is_err());
-        remove_rel(&base, Path::new("m"), true, None).unwrap();
+        remove_rel(&base, Path::new("m"), true, None, None).unwrap();
         assert!(!base.join("m").exists());
     }
 

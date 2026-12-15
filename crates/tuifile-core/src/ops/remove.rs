@@ -318,17 +318,58 @@ impl Deleter<'_> {
     }
 }
 
+/// The state of a regular file at the time of its copy.
+///
+/// An edit to the same inode changes the size, the modification time or
+/// the change time. Thus a move does not remove a source that differs
+/// from its copy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Stamp {
+    dev: u64,
+    ino: u64,
+    size: u64,
+    mtime: (i64, i64),
+    ctime: (i64, i64),
+}
+
+impl Stamp {
+    /// The stamp of the file with the metadata `m`.
+    pub fn of(m: &std::fs::Metadata) -> Self {
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            dev: m.dev(),
+            ino: m.ino(),
+            size: m.size(),
+            mtime: (m.mtime(), m.mtime_nsec()),
+            ctime: (m.ctime(), m.ctime_nsec()),
+        }
+    }
+
+    #[allow(clippy::unnecessary_cast)]
+    fn of_stat(st: &rfs::Stat) -> Self {
+        Self {
+            dev: st.st_dev as u64,
+            ino: st.st_ino as u64,
+            size: st.st_size as u64,
+            mtime: (st.st_mtime as i64, st.st_mtime_nsec as i64),
+            ctime: (st.st_ctime as i64, st.st_ctime_nsec as i64),
+        }
+    }
+}
+
 /// Remove the one entry `base/rel`. A directory must be empty. The
 /// function opens each directory of `rel` with `O_NOFOLLOW`, thus it
 /// does not remove an entry through a symbolic link in `rel`.
 ///
 /// When `id` has a device and an inode, the entry must have them. Else
-/// the function gives an error and does not remove the entry.
+/// the function gives an error and does not remove the entry. When
+/// `stamp` has a value, the entry must also have the same [`Stamp`].
 pub(super) fn remove_rel(
     base: &Path,
     rel: &Path,
     dir: bool,
     id: Option<(u64, u64)>,
+    stamp: Option<Stamp>,
 ) -> Result<(), OpError> {
     let path = base.join(rel);
     let Some(name) = rel.file_name() else {
@@ -339,10 +380,11 @@ pub(super) fn remove_rel(
     for part in rel.parent().into_iter().flat_map(Path::iter) {
         fd = open_dir(&fd, part).map_err(OpError::io("remove", &path))?;
     }
-    if let Some(id) = id {
+    if id.is_some() || stamp.is_some() {
         let st = rfs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(OpError::io("remove", &path))?;
-        if (st.st_dev as u64, st.st_ino as u64) != id {
+        let now = Stamp::of_stat(&st);
+        if id.is_some_and(|id| (now.dev, now.ino) != id) || stamp.is_some_and(|s| s != now) {
             return Err(OpError::io("remove", &path)(io::Error::other(
                 "the source changed after the copy",
             )));

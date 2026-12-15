@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use rustix::fs::{self as rfs, AtFlags, CWD, Gid, RenameFlags, Timestamps, Uid, XattrFlags};
 use rustix::io::Errno;
 
+use super::remove::Stamp;
 use super::{Control, OpError};
 
 /// The start of the name of a temporary file.
@@ -461,6 +462,10 @@ pub fn hash_file(path: &Path, ctl: &Control) -> Result<blake3::Hash, OpError> {
 /// exists, the function gives [`OpError::Exists`]. On each error and on a
 /// stop, the function removes the temporary file. `dst` does not change.
 ///
+/// The function gives the [`Stamp`] of the source that it copied. When
+/// the source changes during the copy, the function gives
+/// [`OpError::CheckFailed`].
+///
 /// The caller must call [`sync_dir`] on the directory of `dst` before it
 /// removes the source.
 pub fn copy_file(
@@ -471,7 +476,7 @@ pub fn copy_file(
     keep: Keep,
     ctl: &Control,
     on_bytes: &mut dyn FnMut(u64),
-) -> Result<(), OpError> {
+) -> Result<Stamp, OpError> {
     if ctl.is_stopped() {
         return Err(OpError::Stopped);
     }
@@ -514,7 +519,8 @@ pub fn copy_file(
 
     let now = from.metadata().map_err(OpError::io("read", src))?;
     let written = to.metadata().map_err(OpError::io("read", dst))?;
-    if written.len() != now.len() {
+    let stamp = Stamp::of(&meta);
+    if written.len() != now.len() || Stamp::of(&now) != stamp {
         return Err(OpError::CheckFailed(dst.to_path_buf()));
     }
     drop(to);
@@ -526,7 +532,7 @@ pub fn copy_file(
     }
     install(&tmp, dst, replace)?;
     guard.disarm();
-    Ok(())
+    Ok(stamp)
 }
 
 /// Copy the symbolic link `src` to `dst` as a link. Do not follow it.

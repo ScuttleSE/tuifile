@@ -34,7 +34,7 @@ pub use mask::{KEEP_NAME, MaskError, NameMask, valid_target_name};
 pub use multi_rename::{RENAME_SUFFIX, run_multi_rename};
 pub use pack::{PackFormat, run_pack};
 pub use plan::{Item, ItemKind, Plan, ScanOptions, check_targets, scan, scan_with, target_name};
-pub use remove::{run_delete, run_secure_delete};
+pub use remove::{Stamp, run_delete, run_secure_delete};
 pub use run::{
     ConflictChoice, CopyOptions, ErrorChoice, Handler, Mode, Options, Progress, Report, free_space,
     run_transfer, run_transfer_by_copy,
