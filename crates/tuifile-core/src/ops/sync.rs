@@ -1842,6 +1842,26 @@ mod tests {
         assert!(rep.stopped);
         assert_eq!(rep.done, 0);
         assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+
+        // The same plan with a delete of a directory and a copy into it
+        // at the end. The check runs through all copies with the index.
+        let mut job = job;
+        job.rows
+            .push(plan_row("zz", EntryKind::Dir, SyncAction::DeleteRight));
+        job.rows
+            .push(plan_row("zz/x", EntryKind::File, SyncAction::CopyRight));
+        let mut h = H::default();
+        let start = std::time::Instant::now();
+        let rep = run(&f, &job, &mut h);
+        let took = start.elapsed();
+        assert!(rep.stopped);
+        assert_eq!(rep.done, 0);
+        assert!(
+            h.errors[0].contains("after the copy into it"),
+            "{:?}",
+            h.errors
+        );
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     // Issue 38: the index of the check finds a conflict below several
