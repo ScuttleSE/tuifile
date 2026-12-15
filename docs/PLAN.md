@@ -712,6 +712,11 @@ The watcher watches the directory of the config file, because many
 editors write a new file and rename it. When the changes stop for
 300 ms, the program reads the file in a background task.
 
+The directory of the config file can be missing at the start. Then the
+watcher watches the nearest directory above it that exists. When the
+directory appears, the watcher watches it. The first config file then
+applies without a restart.
+
 - When the new file has no errors, the program uses it immediately.
   The status bar shows "Reloaded the config file".
 - When the new file has an error, the program keeps the current config.

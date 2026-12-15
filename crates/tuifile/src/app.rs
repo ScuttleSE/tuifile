@@ -7013,6 +7013,30 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn config_that_starts_after_the_program_applies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config/tuifile");
+        let config = config_dir.join("config.toml");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.config_path = Some(config.clone());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        std::fs::create_dir_all(&config_dir).expect("mkdir");
+        for theme in ["amber", "phosphor", "amber"] {
+            std::fs::write(&config, format!("theme = \"{theme}\"\n")).expect("write");
+            let wait = async {
+                while app.theme_name != theme {
+                    let ev = rx.recv().await.expect("event");
+                    app.handle_app_event(ev);
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+                .await
+                .unwrap_or_else(|_| panic!("theme {theme}"));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn association_editor_adds_changes_and_removes() {
         use crossterm::event::{KeyCode, KeyModifiers};
         let dir = tempfile::tempdir().expect("tempdir");

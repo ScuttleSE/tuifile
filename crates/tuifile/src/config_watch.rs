@@ -4,7 +4,8 @@
 //! The thread watches the directory, because many editors write a new
 //! file and rename it. When the config file changes, the thread waits
 //! until the changes stop for a short time. Then it sends one
-//! [`AppEvent::ConfigChanged`] message.
+//! [`AppEvent::ConfigChanged`] message. When the directory does not
+//! exist yet, the thread watches the nearest directory above it.
 
 use std::{
     path::{Path, PathBuf},
@@ -30,13 +31,16 @@ pub struct ConfigWatch {
 
 impl ConfigWatch {
     /// Start the watcher thread for the config file `path`. It sends
-    /// its messages to `app_tx`. Return `None` when the directory of
-    /// the file does not exist or the watch fails.
+    /// its messages to `app_tx`. Return `None` when the watch fails.
+    ///
+    /// The directory of the file can be missing at the start. Then the
+    /// thread watches the nearest directory above it that exists. When
+    /// the directory of the file appears, the thread watches it.
     pub fn start(path: &Path, app_tx: mpsc::UnboundedSender<AppEvent>) -> Option<Self> {
         let dir = path.parent()?.to_path_buf();
         let name = path.file_name()?.to_os_string();
         let (tx, rx) = std_mpsc::channel::<notify::Result<notify::Event>>();
-        let mut watcher = match notify::recommended_watcher(move |ev| {
+        let watcher = match notify::recommended_watcher(move |ev| {
             let _ = tx.send(ev);
         }) {
             Ok(w) => w,
@@ -45,15 +49,19 @@ impl ConfigWatch {
                 return None;
             }
         };
-        if let Err(e) = watcher.watch(&dir, RecursiveMode::NonRecursive) {
-            tracing::info!("cannot watch {}: {e}", dir.display());
-            return None;
-        }
+        let mut target = Target {
+            watcher,
+            file: dir.join(name),
+            dir,
+            watched: None,
+        };
+        // A file that exists at the start is not a change.
+        target.update();
+        target.watched.as_ref()?;
         let (stop_tx, stop_rx) = std_mpsc::channel();
-        let file = dir.join(name);
         let spawned = thread::Builder::new()
             .name("tuifile-config-watch".into())
-            .spawn(move || run(watcher, rx, stop_rx, file, app_tx));
+            .spawn(move || run(target, rx, stop_rx, app_tx));
         if let Err(e) = spawned {
             tracing::warn!("cannot start the config watcher: {e}");
             return None;
@@ -62,11 +70,66 @@ impl ConfigWatch {
     }
 }
 
+/// The directory that the watcher watches, and its identity.
+struct Watched {
+    path: PathBuf,
+    id: (u64, u64),
+}
+
+struct Target {
+    watcher: RecommendedWatcher,
+    /// The config file.
+    file: PathBuf,
+    /// The directory of the config file.
+    dir: PathBuf,
+    watched: Option<Watched>,
+}
+
+fn dir_id(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path)
+        .ok()
+        .filter(std::fs::Metadata::is_dir)
+        .map(|m| (m.dev(), m.ino()))
+}
+
+impl Target {
+    /// Watch the directory of the file, or the nearest directory above
+    /// it that exists. Return true when the watch of the directory of
+    /// the file starts again and the file exists. Then the file can
+    /// have changes that the watcher did not see.
+    fn update(&mut self) -> bool {
+        let found = self
+            .dir
+            .ancestors()
+            .find_map(|p| dir_id(p).map(|id| (p.to_path_buf(), id)));
+        let Some((path, id)) = found else {
+            return false;
+        };
+        if let Some(w) = &self.watched
+            && w.path == path
+            && w.id == id
+        {
+            return false;
+        }
+        if let Some(old) = self.watched.take() {
+            // The watch of a removed directory is gone already.
+            let _ = self.watcher.unwatch(&old.path);
+        }
+        if let Err(e) = self.watcher.watch(&path, RecursiveMode::NonRecursive) {
+            tracing::info!("cannot watch {}: {e}", path.display());
+            return false;
+        }
+        let at_dir = path == self.dir;
+        self.watched = Some(Watched { path, id });
+        at_dir && self.file.exists()
+    }
+}
+
 fn run(
-    _watcher: RecommendedWatcher,
+    mut target: Target,
     rx: std_mpsc::Receiver<notify::Result<notify::Event>>,
     stop: std_mpsc::Receiver<()>,
-    file: PathBuf,
     app_tx: mpsc::UnboundedSender<AppEvent>,
 ) {
     let mut last: Option<Instant> = None;
@@ -80,13 +143,19 @@ fn run(
         });
         match rx.recv_timeout(wait) {
             Ok(Ok(ev)) => {
-                if !matches!(ev.kind, EventKind::Access(_)) && ev.paths.contains(&file) {
+                if !matches!(ev.kind, EventKind::Access(_)) && ev.paths.contains(&target.file) {
                     last = Some(Instant::now());
                 }
             }
             Ok(Err(e)) => tracing::warn!("config watcher: {e}"),
             Err(std_mpsc::RecvTimeoutError::Timeout) => {}
             Err(std_mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        // A directory can appear, or go and come back. The check also
+        // runs at each timeout, because a watch can start too late to
+        // see the creation of a directory below it.
+        if target.update() {
+            last = Some(Instant::now());
         }
         if let Some(l) = last
             && Instant::now() >= l + QUIET
@@ -123,6 +192,36 @@ mod tests {
         assert!(matches!(ev, AppEvent::ConfigChanged));
         let more = tokio::time::timeout(Duration::from_millis(600), rx.recv()).await;
         assert!(more.is_err(), "only one message");
+    }
+
+    async fn next_message(rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        let ev = tokio::time::timeout(Duration::from_secs(5), rx.recv())
+            .await
+            .expect("a message")
+            .expect("channel open");
+        assert!(matches!(ev, AppEvent::ConfigChanged));
+    }
+
+    #[tokio::test]
+    async fn a_config_directory_that_starts_later_gives_messages() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("home/.config/tuifile");
+        let path = dir.join("config.toml");
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let _watch = ConfigWatch::start(&path, tx).expect("watch");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "theme = \"amber\"\n").unwrap();
+        next_message(&mut rx).await;
+        // A later change in the same process also gives a message.
+        let tmp = dir.join("config.toml.tmp");
+        std::fs::write(&tmp, "theme = \"phosphor\"\n").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        next_message(&mut rx).await;
+        // The directory goes and comes back.
+        std::fs::remove_dir_all(root.path().join("home/.config")).unwrap();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "theme = \"amber\"\n").unwrap();
+        next_message(&mut rx).await;
     }
 
     #[tokio::test]
