@@ -6,7 +6,7 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Next review: group C, archive extraction.** Groups A and B are complete.
+**Next review: group D, viewer search and text display.** Groups A, B and C are complete.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -14,7 +14,7 @@ Gitea PR numbers. Check Gitea for the current state.
 |---|---|---|---|
 | A | Local file operations | #13, #14, #21, #15 | [Merged PR #27](https://git.hemmalab.se/scuttle/tuifile/pulls/27) |
 | B | Synchronization | #16, #18, #17 | [Merged PR #33](https://git.hemmalab.se/scuttle/tuifile/pulls/33) |
-| C | Archive extraction | #6, #10 | `fix/review-22-archives` |
+| C | Archive extraction | #6, #10, #46, #49, #47, #48 | [Merged PR #45](https://git.hemmalab.se/scuttle/tuifile/pulls/45) |
 | D | Viewer search and text display | #8, #7, #9 | `fix/review-22-viewer` |
 | E | Jobs and panel state | #12, #22, #19, #20 | `fix/review-22-jobs` |
 | F | Saved settings and startup | #23, #11, #24, #25 | `fix/review-22-startup` |
@@ -32,17 +32,16 @@ implementation branch clean. Do not start the fixes for the next group.
 6. Review `git diff <base>...<head>` against `docs/PLAN.md` and the tests in the group table.
 7. For a second review, compare the last reviewed hash with the new head. Repeat each failed case.
 8. Run the checks below. Use `cargo fmt --all -- --check` during review to avoid edits.
-9. Test at least one independent failure case with disposable data. Check the actual bytes and paths after the operation.
+9. Test at least one independent failure case with disposable data. Check the result against the group table.
 10. Remove only your temporary tests. Check `git status` for unexpected changes.
 11. Check existing issues before reporting a defect. Create one issue per new defect with area, priority and kind labels.
 12. Post a review comment on the PR. Include the reviewed hash, verdict, evidence, issue links and remaining risks.
 13. Give the user the comment URL. Stop for changes or explicit merge instructions. Approval alone does not authorize a merge.
 
-For group C, test extraction of a TAR alias without its target in the
-selection. Compare its bytes with the original file. Test a valid
-multi-frame Zstandard file and an incomplete second frame. For each
-failure, check that the original destination stays intact. Check for
-temporary files after the job stops.
+For group D, test F3 search in the terminal viewer in both directions.
+In `tuifile-view`, change the encoding without a change to the window width.
+Check the row boundaries. Check that the viewer shows the highlighted
+match on a long line. A correct search offset alone is not sufficient.
 
 ### Gitea access and merge procedure
 
