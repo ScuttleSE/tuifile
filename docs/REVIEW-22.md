@@ -117,7 +117,7 @@ each new defect. Do these steps for each round:
    commit, change and test. Add the Opus verdict and the open risks.
 9. Give the user the PR URL and stop for the next review.
 
-### Lessons from groups A and B
+### Lessons from groups A, B and C
 
 - The reviewer tests the edge cases with disposable directories. Test
   the same cases before you open the PR. Examples are a change by
@@ -132,6 +132,18 @@ each new defect. Do these steps for each round:
 - The hook `pre-push` runs all checks. The hook `pre-commit` runs the
   fast checks. A commit or push that a hook refuses does not occur.
   Fix the problem and try again.
+- Install the two hooks in each clone. `AGENTS.md` gives the commands.
+- Run `cargo test` for the changed crate before each commit. The full
+  checks run at the push and take some minutes. Ask the user before a
+  command that takes more than one minute.
+- Test replaced and changed data, not only missing data. Examples are a
+  member that a later member replaces and a changed checksum. Group C
+  failed its first review on these cases.
+- Make the test data with the real tool when the library cannot make
+  it, for example `/usr/bin/zstd` for frames with a checksum.
+- A subagent can fix one issue in its own worktree. Give each subagent
+  a different file set. Copy its commits to the work branch with
+  `git cherry-pick`. Remove the worktrees after the merge.
 
 ## A. Local file operations
 
