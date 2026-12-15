@@ -18,6 +18,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | D | Viewer search and text display | #8, #7, #9, #51 | [Merged PR #50](https://git.hemmalab.se/scuttle/tuifile/pulls/50) |
 | E | Jobs and panel state | #12, #22, #19, #20, #55, #57, #58 | [Merged PR #54](https://git.hemmalab.se/scuttle/tuifile/pulls/54) |
 | F | Saved settings and startup | #23, #11, #24, #25 | `fix/review-22-startup` |
+| G | Follow-ups from group E | #56, #53, #52 | `fix/review-22-followups` |
 
 ## Instructions for the independent reviewer
 
@@ -146,9 +147,15 @@ each new defect. Do these steps for each round:
 - A subagent can fix one issue in its own worktree. Give each subagent
   a different file set. Copy its commits to the work branch with
   `git cherry-pick`. Remove the worktrees after the merge.
-
 - Group E: A read can end after a job but contain only entries from before the job.
   Control the order of events. Check inactive tabs after they become active again.
+- Group E failed two reviews on event orders. Before you open the PR,
+  test each order. Test the first batch, the last batch, `DirDone` and
+  the tab change.
+- The test helper `settle` waits only for active tabs. Use `settle_all`
+  in `app.rs` when a test checks an inactive tab.
+- Hold an event in a test: receive events until the event arrives, keep
+  it, do the next step, then send the event to the app.
 
 ## A. Local file operations
 
@@ -210,6 +217,16 @@ also covers issues 55, 57 and 58. Issues 52, 53 and 56 remain open.
 | Medium | [#11](https://git.hemmalab.se/scuttle/tuifile/issues/11) Preserve literal `%` characters in saved remote paths. | Save and parse `report%20final`, `report final` and `100%`. Check that each path retains its exact name. |
 | Medium | [#24](https://git.hemmalab.se/scuttle/tuifile/issues/24) Apply `-P` without paths. | Test both panel choices against the opposite saved choice. Keep both saved directories. |
 | Medium | [#25](https://git.hemmalab.se/scuttle/tuifile/issues/25) Start config reload on the first run. | Start with an empty config root. Create the config directory and file. Check the first theme and a later edit without a restart. |
+
+## G. Follow-ups from group E
+
+Start group G only after the user merges group F.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Medium | [#56](https://git.hemmalab.se/scuttle/tuifile/issues/56) Keep a navigation in another tab at job completion. | Navigate a tab into a subdirectory. Send the job completion before the first batch. Check the new directory. |
+| Low | [#53](https://git.hemmalab.se/scuttle/tuifile/issues/53) Remove a selection request when the tab drops a sort. | Send a stale sort result after the end of the read. Move the cursor. Check that a later sort does not move it. |
+| Low | [#52](https://git.hemmalab.se/scuttle/tuifile/issues/52) Use the device of the parent for a file destination that is a link. | Split, Combine and Pack to a link. VfsDelete and VfsRename of a local link. |
 
 ## Checks and PR description
 
