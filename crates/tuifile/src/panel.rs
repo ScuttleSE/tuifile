@@ -734,7 +734,10 @@ impl Tab {
     /// When a read of another directory runs and no batch arrived, the
     /// tab reads that directory again. Then it ignores `select`.
     pub fn reload(&mut self, select: Option<OsString>) -> u64 {
-        if let Some(incoming) = self.incoming.take() {
+        if let Some(mut incoming) = self.incoming.take() {
+            if incoming.location == self.location && incoming.select.is_none() {
+                incoming.select = select;
+            }
             let generation = self.begin_load(true);
             self.incoming = Some(incoming);
             return generation;
@@ -1891,6 +1894,33 @@ mod tests {
         assert_eq!(t.select_name.as_deref(), Some(OsStr::new("f40")));
         t.scroll_by(10, 5);
         assert!(t.select_name.is_none());
+    }
+
+    #[test]
+    fn reload_keeps_a_navigation_from_the_history() {
+        let mut t = tab_at("/x", vec![file("f", 1)]);
+        let g = t.begin_navigate(Location::local("/y"), None);
+        t.apply_batch(g, vec![file("a", 1)], false);
+        t.finish_load(g);
+        let g = t.begin_history(0).expect("history");
+        let g2 = t.reload(Some("f".into()));
+        assert_ne!(g, g2);
+        assert_eq!(t.load_location().path, Path::new("/x"));
+        t.apply_batch(g2, vec![file("e", 1), file("f", 1)], false);
+        t.finish_load(g2);
+        assert_eq!(t.location().path, Path::new("/x"));
+        assert_eq!(t.history_pos(), 0);
+        assert_eq!(t.history().len(), 2);
+        // A navigation to the same directory keeps the name of the reload.
+        let g = t.begin_navigate(Location::local("/x"), None);
+        let g2 = t.reload(Some("f".into()));
+        assert_ne!(g, g2);
+        t.apply_batch(g2, vec![file("e", 1), file("f", 1)], false);
+        t.finish_load(g2);
+        assert_eq!(
+            t.cursor_entry().map(|e| e.name().to_os_string()),
+            Some("f".into())
+        );
     }
 
     #[test]
