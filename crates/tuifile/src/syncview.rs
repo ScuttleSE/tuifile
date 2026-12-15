@@ -7,12 +7,14 @@
 //! the end, it makes the [`SyncJob`] for the job queue.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use tuifile_core::compare::Method;
 use tuifile_core::ops::{Control, SyncJob};
 use tuifile_core::sync::{
     Direction, Filter, SyncAction, SyncOptions, SyncPlan, SyncRow, SyncState, WalkOptions,
+    delete_undoes_copy,
 };
 use tuifile_core::{EntryKind, Location};
 
@@ -449,14 +451,72 @@ impl SyncPreview {
     pub fn set_action(&mut self, action: SyncAction) -> usize {
         let keep = self.cursor_row();
         let mut changed = 0;
+        let mut set = Vec::new();
         for row in self.targets() {
             if self.can_set(row, action) && self.plan.rows[row].action != action {
                 self.plan.rows[row].action = action;
-                changed += 1;
+                set.push(row);
             }
         }
+        changed += set.len() + self.resolve(&set);
         self.refresh(keep);
         changed
+    }
+
+    /// Remove the actions that conflict with the new actions of the rows
+    /// `set`. A delete of a directory and a copy into it conflict. The
+    /// new action stays. The result is the number of rows that changed.
+    ///
+    /// The rows are in the order of the paths. Thus the rows below a
+    /// directory follow its row, and a binary search finds a parent.
+    fn resolve(&mut self, set: &[usize]) -> usize {
+        debug_assert!(
+            self.plan.rows.is_sorted_by(|a, b| a.path <= b.path),
+            "the rows must be in the order of the paths"
+        );
+        let mut cleared = 0;
+        for &new in set {
+            let n = &self.plan.rows[new];
+            match n.action {
+                SyncAction::DeleteLeft | SyncAction::DeleteRight => {
+                    let mut j = new + 1;
+                    while let Some(o) = self.plan.rows.get(j) {
+                        if !o.path.starts_with(&self.plan.rows[new].path) {
+                            break;
+                        }
+                        if delete_undoes_copy(&self.plan.rows[new], o) {
+                            self.plan.rows[j].action = SyncAction::None;
+                            cleared += 1;
+                        }
+                        j += 1;
+                    }
+                }
+                SyncAction::CopyLeft | SyncAction::CopyRight => {
+                    let parents: Vec<PathBuf> = n
+                        .path
+                        .ancestors()
+                        .skip(1)
+                        .filter(|a| !a.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                        .collect();
+                    for a in parents {
+                        let Ok(k) = self
+                            .plan
+                            .rows
+                            .binary_search_by(|r| r.path.as_path().cmp(a.as_path()))
+                        else {
+                            continue;
+                        };
+                        if delete_undoes_copy(&self.plan.rows[k], &self.plan.rows[new]) {
+                            self.plan.rows[k].action = SyncAction::None;
+                            cleared += 1;
+                        }
+                    }
+                }
+                SyncAction::None | SyncAction::Error => {}
+            }
+        }
+        cleared
     }
 
     /// True when a delete needs the side from the user: the direction
@@ -477,6 +537,7 @@ impl SyncPreview {
     pub fn set_delete(&mut self, side: Option<Side>) -> usize {
         let keep = self.cursor_row();
         let mut changed = 0;
+        let mut set = Vec::new();
         for row in self.targets() {
             let r = &self.plan.rows[row];
             let side = match self.settings.opts.direction {
@@ -494,9 +555,10 @@ impl SyncPreview {
             };
             if self.can_set(row, action) && self.plan.rows[row].action != action {
                 self.plan.rows[row].action = action;
-                changed += 1;
+                set.push(row);
             }
         }
+        changed += set.len() + self.resolve(&set);
         self.refresh(keep);
         changed
     }
@@ -528,19 +590,12 @@ impl SyncPreview {
 
     /// Make the sync job. It has only the rows with an action.
     pub fn job(&self) -> SyncJob {
-        SyncJob {
-            left: self.left.clone(),
-            right: self.right.clone(),
-            rows: self
-                .plan
-                .rows
-                .iter()
-                .filter(|r| !matches!(r.action, SyncAction::None | SyncAction::Error))
-                .cloned()
-                .collect(),
-            verify: self.settings.verify,
-            walk: self.settings.walk.clone(),
-        }
+        self.plan.job(
+            self.left.clone(),
+            self.right.clone(),
+            self.settings.verify,
+            self.settings.walk.clone(),
+        )
     }
 
     /// Do a movement or a filter action. The other actions need the
@@ -574,7 +629,7 @@ pub fn time_text(t: SystemTime) -> String {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tuifile_core::Entry;
     use tuifile_core::sync::SyncState as S;
 
@@ -617,7 +672,10 @@ mod tests {
             Location::local("/l"),
             Location::local("/r"),
             [true, true],
-            SyncPlan { rows },
+            SyncPlan {
+                rows,
+                ..SyncPlan::default()
+            },
         )
     }
 
@@ -681,6 +739,113 @@ mod tests {
         assert_eq!(p.set_action(SyncAction::CopyRight), 0);
         assert_eq!(p.set_action(SyncAction::None), 1);
         assert_eq!(p.counts().copies, 2);
+    }
+
+    /// The directory `sub` on both sides and the file `sub/a.txt` only on
+    /// the left, with a copy to the right. All rows show.
+    fn sub_with_a_copy() -> SyncPreview {
+        let mut sub = row("sub", true, true, S::Equal, SyncAction::None);
+        sub.left = Some(ent("sub", EntryKind::Dir, 0));
+        sub.right = Some(ent("sub", EntryKind::Dir, 0));
+        let mut p = preview(
+            Direction::LeftToRight,
+            vec![
+                sub,
+                row("sub/a.txt", true, false, S::LeftOnly, SyncAction::CopyRight),
+            ],
+        );
+        p.toggle_filter(0);
+        p.home_end(false);
+        p
+    }
+
+    // Issue 18: a delete of a directory removes the copies into it.
+    #[test]
+    fn delete_of_a_directory_removes_the_copies_into_it() {
+        let mut p = sub_with_a_copy();
+        assert_eq!(p.cursor_row(), Some(0));
+        // The delete and the removed copy.
+        assert_eq!(p.set_delete(None), 2);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteRight);
+        assert_eq!(p.plan.rows[1].action, SyncAction::None);
+        assert!(
+            p.job()
+                .rows
+                .iter()
+                .all(|r| r.path != Path::new("sub/a.txt"))
+        );
+    }
+
+    // Issue 18: a copy into a directory removes the delete of the
+    // directory.
+    #[test]
+    fn copy_into_a_directory_removes_its_delete() {
+        let mut p = sub_with_a_copy();
+        p.set_delete(None);
+        p.move_cursor(1);
+        assert_eq!(p.cursor_row(), Some(1));
+        assert_eq!(p.set_action(SyncAction::CopyRight), 2);
+        assert_eq!(p.plan.rows[0].action, SyncAction::None);
+        assert_eq!(p.plan.rows[1].action, SyncAction::CopyRight);
+    }
+
+    // Issue 18: the direction Both. The user selects the side of the
+    // delete.
+    #[test]
+    fn delete_with_a_side_removes_the_copies_into_it() {
+        let mut p = sub_with_a_copy();
+        p.settings.opts.direction = Direction::Both;
+        assert!(p.delete_needs_side());
+        assert_eq!(p.set_delete(Some(Side::Right)), 2);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteRight);
+        assert_eq!(p.plan.rows[1].action, SyncAction::None);
+        // A delete on the left side does not remove a copy to the right.
+        p.move_cursor(1);
+        p.set_action(SyncAction::CopyRight);
+        p.home_end(false);
+        assert_eq!(p.set_delete(Some(Side::Left)), 1);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteLeft);
+        assert_eq!(p.plan.rows[1].action, SyncAction::CopyRight);
+    }
+
+    // Issue 35: bulk edits in a large preview. The check of conflicts
+    // must not compare each changed row with each row.
+    #[test]
+    fn bulk_edits_of_a_large_preview_are_fast() {
+        let rows = (0..200_000)
+            .map(|i| {
+                row(
+                    &format!("f{i:06}"),
+                    true,
+                    true,
+                    S::Different,
+                    SyncAction::CopyRight,
+                )
+            })
+            .collect();
+        let mut p = preview(Direction::LeftToRight, rows);
+        for _ in 0..20_000 {
+            p.toggle_mark();
+        }
+        assert_eq!(p.mark_count(), 20_000);
+        let start = std::time::Instant::now();
+        assert_eq!(p.set_action(SyncAction::None), 20_000);
+        assert_eq!(p.set_action(SyncAction::CopyRight), 20_000);
+        assert_eq!(p.set_delete(None), 20_000);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
+    // Issue 18: a delete of a directory with marks on the directory and
+    // on the copy. The copy goes.
+    #[test]
+    fn delete_of_marked_rows_keeps_no_copy_into_a_deleted_directory() {
+        let mut p = sub_with_a_copy();
+        p.toggle_mark();
+        p.toggle_mark();
+        p.set_delete(None);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteRight);
+        assert_eq!(p.plan.rows[1].action, SyncAction::None);
     }
 
     #[test]

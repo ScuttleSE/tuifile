@@ -1661,7 +1661,10 @@ shows only the directions that the panels allow. A panel with an
 archive can only be the source. When an archive is in the target
 panel, the dialog shows an error. With an archive in a panel, only one
 direction is available. The search tab, the trash and the panels of
-the same directory give an error.
+the same directory give an error. A panel directory that contains the
+other panel directory also gives an error. The sync job does the same
+check again with the paths after it resolves the links. When the check
+fails, the job does not write or delete.
 
 ### Tree walk
 
@@ -1769,7 +1772,10 @@ The theme gives a color to each arrow.
 | Esc, F10 | Close the preview. Do not change files. |
 
 A sync action that is not possible is not available. For example, an
-archive side cannot get a copy or a delete. The preview stays open
+archive side cannot get a copy or a delete. A delete of a directory
+and a copy into the same directory cannot be in one plan. The last
+action that the user sets stays. The preview sets the other action to
+`None`. The preview stays open
 while the sync job runs. At the end, the preview reads the two trees
 again.
 
@@ -1794,8 +1800,8 @@ and does not copy their code:
 | Local to local | `ops::run::run_transfer` with `Mode::Copy` |
 | Archive or remote to local | `ops::upload::run_download` with `Mode::Copy` |
 | Any VFS to remote | `ops::upload::run_upload` with `Mode::Copy` |
-| Delete on local | `ops::remove::run_delete` |
-| Delete on remote | `ops::upload::run_vfs_delete` |
+| Delete on local | `remove_rel`, one entry, not recursive |
+| Delete on remote | `Vfs::remove_file` and `Vfs::remove_dir`, one entry |
 
 The sync job groups the copies by the target directory and by the
 direction. It calls the engine one time for each group. The sync job
@@ -1820,9 +1826,14 @@ These rules keep the data safe:
    "Delete", "Skip", "Skip all" and "Stop". The choice "Overwrite all"
    counts as "Overwrite" for one entry. A delete of an entry that has a
    different type, for example a file that is now a directory or a
-   link, gives an error. It never deletes the new entry. The job reads
-   the metadata again for each group of 256 entries, just before their
-   delete.
+   link, gives an error. It never deletes the new entry. A directory
+   is removed only when the preview has a directory at the same path. The job reads
+   the metadata of each entry again just before its delete. After the
+   answer "Delete", the job reads the metadata again. A change during
+   the question gives a new question. After "Retry" in an error
+   question, the job checks the entry again with the last state that
+   the user approved. The delete of a file or a link is
+   not recursive.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
 6. A delete of a directory does not remove the entries that the filter
@@ -1831,13 +1842,23 @@ These rules keep the data safe:
    deletes only the files and the links of this tree. Then it removes
    each directory of the tree, from the deepest to the first, only when
    the directory is empty. A directory with an excluded entry stays.
+   The job gets the entries of the preview below the directory. It
+   deletes only these entries. An entry that another program added
+   after the preview stays. A changed entry gets the question of rule
+   3. When the walk has no subdirectories, the preview has no entries
+   below the directory. Then the job uses the entries of its own walk.
 7. Write each copy to a temporary file, then rename it. The engines
    do this.
 8. A stop removes the temporary files. Entries that are complete
    stay. The preview shows the new state after the job.
-9. With Verify, a local copy uses `check_content` of
-   `ops::run::Options`. A remote copy reads the target again and
-   compares the BLAKE3 hash with the hash of the source.
+9. Before the first copy, check the plan. Refuse a local root that is
+   gone or that is not a directory. The root of an archive is in the
+   archive file. Thus only this file must exist. Refuse two roots where one root contains the other. Refuse a
+   delete of a directory with a copy into the same directory. Then the
+   job does no write and no delete.
+10. With Verify, a local copy uses `check_content` of
+    `ops::run::Options`. A remote copy reads the target again and
+    compares the BLAKE3 hash with the hash of the source.
 
 An error gives the error dialog with retry, skip, skip all and stop.
 The handler of the job queue shows it. The job list shows the sync

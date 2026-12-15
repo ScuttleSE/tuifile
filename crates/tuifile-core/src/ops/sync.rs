@@ -1,11 +1,12 @@
 //! The sync job: it copies and deletes the entries of a sync plan.
 //!
 //! The job does all copies first. It does the deletes only after all
-//! copies are complete. The job uses the engines of the other jobs:
-//! [`run_transfer`], [`run_download`], [`run_upload`], [`run_delete`]
-//! and [`run_vfs_delete`]. Thus each copy writes a temporary file, calls
-//! `fsync` and renames the file. A replacement of a target uses the same
-//! steps.
+//! copies are complete. The job uses the copy engines of the other
+//! jobs: [`run_transfer`], [`run_download`] and [`run_upload`]. Thus
+//! each copy writes a temporary file, calls `fsync` and renames the
+//! file. A replacement of a target uses the same steps. The job deletes
+//! each file or link alone, just after its check. The delete is not
+//! recursive.
 //!
 //! These rules keep the data safe:
 //!
@@ -17,9 +18,11 @@
 //! - A delete of a directory removes only the entries that the tree
 //!   walk found with the filter. Then it removes the directories that
 //!   are empty. Thus an entry that the filter or the hidden option
-//!   excluded stays.
+//!   excluded stays. An entry that is not in the preview also stays.
 //! - A delete does not follow links.
 //! - The job never writes to an archive and never deletes in an archive.
+//! - The job refuses two roots where one root contains the other.
+//! - The job refuses a delete of a directory with a copy into it.
 //!
 //! Limits: the copy of a directory that exists only in the source
 //! copies all of its content, also the entries that the filter
@@ -36,19 +39,16 @@ use tokio::io::AsyncReadExt;
 use tokio::runtime::Handle;
 
 use super::extract::vfs_error;
-use super::remove::{remove_rel, run_delete};
+use super::remove::remove_rel;
 use super::run::{
     ConflictChoice, ErrorChoice, Handler, Mode, Options, Progress, Report, run_transfer,
 };
-use super::upload::{run_download, run_upload, run_vfs_delete};
+use super::upload::{run_download, run_upload};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
 use crate::location::Location;
-use crate::sync::{SyncAction, SyncRow, WalkOptions, walk};
+use crate::sync::{SyncAction, SyncRow, WalkOptions, delete_undoes_copy, roots_overlap, walk};
 use crate::vfs::{DEFAULT_BATCH, VfsError};
-
-/// The number of entries that the job checks and then deletes together.
-const DELETE_CHUNK: usize = 256;
 
 /// The size of the read buffer of the check of the content.
 const BUFFER: usize = 256 * 1024;
@@ -69,6 +69,11 @@ pub struct SyncJob {
     /// The options of the tree walk. A delete of a directory uses them to
     /// find the entries that it can delete.
     pub walk: WalkOptions,
+    /// For each delete of a directory, the entries below the directory
+    /// in the preview. The keys of the inner map are relative to the
+    /// directory. The delete keeps the entries that are not in the map.
+    /// A directory without a value uses the entries of a new walk.
+    pub contents: BTreeMap<PathBuf, BTreeMap<PathBuf, Entry>>,
 }
 
 /// The marker of a stopped job.
@@ -272,6 +277,8 @@ impl Runner<'_> {
             .iter()
             .filter(|r| matches!(r.action, SyncAction::DeleteRight | SyncAction::DeleteLeft))
             .collect();
+        self.check_roots()?;
+        self.check_conflicts(&copies, &deletes)?;
         self.check_targets(&copies, &deletes)?;
         self.copy_phase(&copies)?;
         self.delete_phase(&deletes)
@@ -300,6 +307,113 @@ impl Runner<'_> {
         self.report.done += r.done;
         self.report.skipped += r.skipped;
         if r.stopped { Err(Stop) } else { Ok(()) }
+    }
+
+    /// Refuse two roots where one contains the other. A copy or a
+    /// delete can then change the source. Refuse a local root that is
+    /// gone or that is not a directory. The check uses the paths of
+    /// the panels and, for local files, the paths with resolved links.
+    fn check_roots(&mut self) -> Flow {
+        let job = self.job;
+        let mut resolved = Vec::new();
+        for root in [&job.left, &job.right] {
+            let a = root.local_anchor();
+            if !a.is_local() {
+                resolved.push(None);
+                continue;
+            }
+            // A local root that is gone stops the job. Without the root,
+            // the plan is not correct, and the check below is not
+            // possible.
+            // A local root must be a directory. The root of an archive is
+            // in the archive file, thus its local file is not a directory.
+            let resolve = std::fs::canonicalize(&a.path).and_then(|p| {
+                if root.is_local() && !std::fs::metadata(&p)?.is_dir() {
+                    return Err(io::Error::other("it is not a directory"));
+                }
+                Ok(p)
+            });
+            match resolve {
+                Ok(p) => resolved.push(Some(Location::local(p))),
+                Err(e) => {
+                    self.w.error(&OpError::io("read", &a.path)(e));
+                    return Err(Stop);
+                }
+            }
+        }
+        let overlap = roots_overlap(&job.left, &job.right)
+            || matches!(
+                (&resolved[0], &resolved[1]),
+                (Some(a), Some(b)) if roots_overlap(a, b)
+            );
+        if !overlap {
+            return Ok(());
+        }
+        let e = OpError::Io {
+            op: "synchronize",
+            path: job.left.path.clone(),
+            source: io::Error::other(format!(
+                "one directory contains the other: {} and {}",
+                job.left.display(),
+                job.right.display()
+            )),
+        };
+        self.w.error(&e);
+        Err(Stop)
+    }
+
+    /// Refuse a plan with a delete of a directory and a copy into the
+    /// same directory. The delete runs after the copy and removes it.
+    fn check_conflicts(&mut self, copies: &[&SyncRow], deletes: &[&SyncRow]) -> Flow {
+        // Only a delete of a directory can remove a copy. The index has
+        // the side and the path of each such delete.
+        let dirs: HashMap<(bool, &Path), &SyncRow> = deletes
+            .iter()
+            .filter(|d| {
+                let e = if d.action == SyncAction::DeleteLeft {
+                    &d.left
+                } else {
+                    &d.right
+                };
+                e.as_ref().is_none_or(|e| e.kind() == EntryKind::Dir)
+            })
+            .map(|d| ((d.action == SyncAction::DeleteLeft, d.path.as_path()), *d))
+            .collect();
+        let mut found = None;
+        if !dirs.is_empty() {
+            for (i, c) in copies.iter().enumerate() {
+                if i % 4096 == 0 && self.ctl.is_stopped() {
+                    return Err(Stop);
+                }
+                let left = c.action == SyncAction::CopyLeft;
+                if let Some(d) = c
+                    .path
+                    .ancestors()
+                    .skip(1)
+                    .find_map(|a| dirs.get(&(left, a)))
+                    .filter(|d| delete_undoes_copy(d, c))
+                {
+                    found = Some((*d, *c));
+                    break;
+                }
+            }
+        }
+        if self.ctl.is_stopped() {
+            return Err(Stop);
+        }
+        let Some((d, c)) = found else {
+            return Ok(());
+        };
+        let e = OpError::Io {
+            op: "synchronize",
+            path: c.path.clone(),
+            source: io::Error::other(format!(
+                "the plan deletes {} after the copy into it",
+                d.path.display()
+            )),
+        };
+        self.w.error(&e);
+        Err(Stop)
     }
 
     /// Refuse a side that the job cannot write. An archive is such a side.
@@ -501,7 +615,7 @@ impl Runner<'_> {
                     self.delete_dir(root, &row.path)?;
                 }
             } else {
-                self.delete_files(vec![(root.join(&row.path), walked.clone())])?;
+                self.delete_files(root, vec![(row.path.clone(), walked.clone())])?;
             }
         }
         Ok(())
@@ -529,44 +643,80 @@ impl Runner<'_> {
                 }
             }
         };
-        let files: Vec<(Location, Entry)> = tree
-            .entries
-            .iter()
-            .filter(|(_, e)| e.kind() != EntryKind::Dir)
-            .map(|(p, e)| (top.join(p), e.clone()))
-            .collect();
-        self.delete_files(files)?;
+        // The preview gives the entries that the user approved. An entry
+        // that another program added after the preview stays. A changed
+        // entry gets the question of `recheck`.
+        let preview = self.job.contents.get(rel);
+        let mut files = Vec::new();
+        for (p, now) in &tree.entries {
+            if now.kind() == EntryKind::Dir {
+                continue;
+            }
+            match preview {
+                None => files.push((rel.join(p), now.clone())),
+                // An entry that is not in the preview stays. It is not a
+                // skip: the user saw no question for it.
+                Some(m) => {
+                    if let Some(walked) = m.get(p) {
+                        files.push((rel.join(p), walked.clone()));
+                    }
+                }
+            }
+        }
+        self.delete_files(root, files)?;
         // A child path is greater than its parent path. Thus the reverse
         // order removes the content before its directory.
-        let dirs: Vec<PathBuf> = tree
+        // A directory must be a directory in the preview too. A file of
+        // the preview that is now a directory gives an error and stays.
+        let dirs: Vec<&PathBuf> = tree
             .entries
             .iter()
             .rev()
             .filter(|(_, e)| e.kind() == EntryKind::Dir)
-            .map(|(p, _)| rel.join(p))
-            .chain(std::iter::once(rel.to_path_buf()))
+            .map(|(p, _)| p)
             .collect();
-        for d in dirs {
-            self.remove_empty_dir(root, &d)?;
+        for p in dirs {
+            match preview.map(|m| m.get(p)) {
+                None => {}
+                // Not in the preview: another program made it.
+                Some(None) => continue,
+                Some(Some(e)) if e.kind() == EntryKind::Dir => {}
+                Some(Some(_)) => {
+                    // A retry cannot change the type, thus the job asks
+                    // only one time. The entry stays.
+                    self.ask(&OpError::SourceChanged(top.join(p).path))?;
+                    continue;
+                }
+            }
+            self.remove_empty_dir(root, &rel.join(p))?;
         }
-        Ok(())
+        self.remove_empty_dir(root, rel)
     }
 
     /// Read the metadata of a target again, just before a delete.
-    fn recheck(&mut self, loc: &Location, walked: &Entry) -> Flow<Check> {
-        let Some(now) = self.read_again(loc, walked)? else {
-            return Ok(Check::Leave);
-        };
-        if same(walked, &now) {
-            return Ok(Check::Go);
-        }
-        let path = &loc.path;
-        match self.w.ask_changed(|h| h.delete_changed(path, walked, &now)) {
-            ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => Ok(Check::Go),
-            ConflictChoice::Stop => Err(Stop),
-            _ => {
-                self.report.skipped += 1;
-                Ok(Check::Leave)
+    ///
+    /// When the target changed after the tree walk, ask the user. After
+    /// the answer Delete, read the metadata again. A target that changed
+    /// during the question gets a new question. `expected` is the last
+    /// state that the user approved. The function updates it.
+    fn recheck(&mut self, loc: &Location, expected: &mut Entry) -> Flow<Check> {
+        loop {
+            let Some(now) = self.read_again(loc, expected)? else {
+                return Ok(Check::Leave);
+            };
+            if same(expected, &now) {
+                return Ok(Check::Go);
+            }
+            let path = &loc.path;
+            // The question shows the last state that the user saw.
+            let seen = &*expected;
+            match self.w.ask_changed(|h| h.delete_changed(path, seen, &now)) {
+                ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => *expected = now,
+                ConflictChoice::Stop => return Err(Stop),
+                _ => {
+                    self.report.skipped += 1;
+                    return Ok(Check::Leave);
+                }
             }
         }
     }
@@ -609,27 +759,43 @@ impl Runner<'_> {
         }
     }
 
-    /// Delete files and links. The engines do not follow links.
-    fn delete_files(&mut self, items: Vec<(Location, Entry)>) -> Flow {
-        for chunk in items.chunks(DELETE_CHUNK) {
-            let mut local = Vec::new();
-            let mut remote = Vec::new();
-            for (loc, walked) in chunk {
-                if let Check::Go = self.recheck(loc, walked)? {
-                    if loc.is_local() {
-                        local.push(loc.path.clone());
-                    } else {
-                        remote.push(loc.clone());
+    /// Delete files and links. `items` has paths relative to `root`.
+    ///
+    /// The job checks each entry just before its delete. The delete is
+    /// not recursive and does not follow links. Thus a directory that
+    /// another program put at the place of a file stays. A question
+    /// about one entry cannot make the check of another entry old.
+    fn delete_files(&mut self, root: &Location, items: Vec<(PathBuf, Entry)>) -> Flow {
+        for (rel, mut expected) in items {
+            if self.ctl.is_stopped() {
+                return Err(Stop);
+            }
+            let loc = at(root, &rel);
+            self.w.note(&loc.path);
+            // Check the entry before each try. An error question can take
+            // a long time, and another program can change the entry.
+            loop {
+                if let Check::Leave = self.recheck(&loc, &mut expected)? {
+                    break;
+                }
+                let result = if loc.is_local() {
+                    remove_rel(&root.path, &rel, false, None, None, None)
+                } else {
+                    self.rt
+                        .block_on(loc.vfs.remove_file(&loc.path))
+                        .map_err(vfs_error("remove", &loc.path))
+                };
+                match result {
+                    Ok(()) => {
+                        self.report.done += 1;
+                        break;
+                    }
+                    Err(e) => {
+                        if !self.ask(&e)? {
+                            break;
+                        }
                     }
                 }
-            }
-            if !local.is_empty() {
-                let r = run_delete(&local, self.ctl, &mut self.w);
-                self.merge(r)?;
-            }
-            if !remote.is_empty() {
-                let r = run_vfs_delete(self.rt, &remote, self.ctl, &mut self.w);
-                self.merge(r)?;
             }
         }
         Ok(())
@@ -746,13 +912,11 @@ mod tests {
         let tr =
             f.rt.block_on(walk(Arc::clone(&right.vfs), &right.path, &wo, &ctl))
                 .unwrap();
-        SyncJob {
-            left,
-            right,
-            rows: plan(&tl, &tr, &o).rows,
-            verify: false,
-            walk: wo,
-        }
+        let p = plan(&tl, &tr, &o);
+        let mut job = p.job(left, right, false, wo);
+        // Some tests change the action of a row without an action.
+        job.rows = p.rows;
+        job
     }
 
     fn local_job(f: &Fx, o: SyncOptions, wo: WalkOptions) -> SyncJob {
@@ -765,6 +929,9 @@ mod tests {
         )
     }
 
+    type OnChanged = Box<dyn FnMut(&Path)>;
+    type OnError = Box<dyn FnMut(&OpError) -> ErrorChoice>;
+
     #[derive(Default)]
     struct H {
         log: Vec<PathBuf>,
@@ -775,9 +942,19 @@ mod tests {
         delete_answer: bool,
         delete_asked: usize,
         stop_at: Option<(PathBuf, Control)>,
+        /// Runs in the question about a changed target.
+        on_changed: Option<OnChanged>,
+        /// Gives the answer to an error when it has a value.
+        on_error: Option<OnError>,
     }
 
     impl Handler for H {
+        fn delete_changed(&mut self, path: &Path, _: &Entry, _: &Entry) -> ConflictChoice {
+            if let Some(f) = &mut self.on_changed {
+                f(path);
+            }
+            self.conflict(path, path)
+        }
         fn progress(&mut self, p: &Progress) {
             if self.log.last() != Some(&p.current) {
                 self.log.push(p.current.clone());
@@ -790,6 +967,9 @@ mod tests {
         }
         fn error(&mut self, e: &OpError) -> ErrorChoice {
             self.errors.push(e.to_string());
+            if let Some(f) = &mut self.on_error {
+                return f(e);
+            }
             self.error_answer.unwrap_or(ErrorChoice::Skip)
         }
         fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
@@ -1277,5 +1457,526 @@ mod tests {
         // The size is equal, thus there is no row with an action.
         let rep = run(&f, &job, &mut H::default());
         assert_eq!(rep, Report::default());
+    }
+
+    /// List all paths below `root`, for a check that nothing changed.
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                let m = fs::symlink_metadata(&p).unwrap();
+                if m.is_dir() {
+                    todo.push(p.clone());
+                    out.push((p, Vec::new()));
+                } else if m.is_file() {
+                    let data = fs::read(&p).unwrap();
+                    out.push((p, data));
+                } else {
+                    out.push((p, Vec::new()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    // Issue 16: roots where one contains the other. The job refuses the
+    // plan before it writes or deletes. Both nesting directions and a
+    // nesting through a link.
+    #[test]
+    fn overlapping_roots_are_refused() {
+        let f = fx();
+        let t = f.l.path().join("test");
+        put(&t, "source/a.txt", "a");
+        symlink(&t, f.l.path().join("link")).unwrap();
+        let cases = [
+            (t.join("source"), t.clone(), Direction::LeftToRight),
+            (t.clone(), t.join("source"), Direction::LeftToRight),
+            (t.join("source"), t.clone(), Direction::RightToLeft),
+            (
+                t.join("source"),
+                f.l.path().join("link"),
+                Direction::LeftToRight,
+            ),
+        ];
+        for (l, r, dir) in cases {
+            let job = job_for(
+                &f,
+                Location::local(&l),
+                Location::local(&r),
+                opts(dir, true),
+                WalkOptions::default(),
+            );
+            assert!(
+                job.rows.iter().any(|r| r.action != SyncAction::None),
+                "{l:?} {r:?}"
+            );
+            let before = snapshot(f.l.path());
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{l:?} {r:?}");
+            assert_eq!(h.errors.len(), 1, "{l:?} {r:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("contains"), "{:?}", h.errors);
+            assert_eq!(snapshot(f.l.path()), before, "{l:?} {r:?}");
+        }
+    }
+
+    // Issue 16: separate roots below one parent still sync.
+    #[test]
+    fn separate_roots_below_one_parent_sync() {
+        let f = fx();
+        let t = f.l.path().join("test");
+        put(&t, "a/x", "x");
+        put(&t, "ab/y", "y");
+        let job = job_for(
+            &f,
+            Location::local(t.join("a")),
+            Location::local(t.join("ab")),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(read(&t, "ab/x").as_deref(), Some("x"));
+        assert!(!t.join("ab/y").exists());
+    }
+
+    // Issue 18: a plan with a delete of a directory and a copy into it.
+    // The job refuses it before a write. The order of the rows has no
+    // effect.
+    #[test]
+    fn delete_of_a_copy_target_is_refused() {
+        for (reverse, direction) in [
+            (false, Direction::LeftToRight),
+            (true, Direction::LeftToRight),
+            (false, Direction::Both),
+        ] {
+            let f = fx();
+            put(f.l.path(), "sub/a.txt", "a");
+            put(f.r.path(), "sub/keep", "k");
+            put(f.l.path(), "sub/keep", "k");
+            let mut job = local_job(&f, opts(direction, false), WalkOptions::default());
+            let sub = job
+                .rows
+                .iter_mut()
+                .find(|r| r.path == Path::new("sub"))
+                .unwrap();
+            sub.action = SyncAction::DeleteRight;
+            assert!(job.rows.iter().any(|r| r.action == SyncAction::CopyRight));
+            if reverse {
+                job.rows.reverse();
+            }
+            let before = snapshot(f.r.path());
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{reverse}");
+            assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+            assert_eq!(snapshot(f.r.path()), before, "{reverse}");
+        }
+    }
+
+    // Issue 17: a file that another program adds below a deleted
+    // directory after the preview stays. An edited file needs a new
+    // approval. Skip and Stop keep it. Delete removes only the edited
+    // file.
+    #[test]
+    fn directory_delete_keeps_entries_added_after_the_preview() {
+        for (answer, edit_kept) in [
+            (ConflictChoice::Skip, true),
+            (ConflictChoice::Stop, true),
+            (ConflictChoice::Overwrite, false),
+        ] {
+            let f = fx();
+            put(f.r.path(), "extra/old.txt", "old");
+            put(f.r.path(), "extra/edit.txt", "e");
+            put(f.r.path(), "extra/deep/old", "o");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "extra/new.txt", "new");
+            put(f.r.path(), "extra/deep/new", "new");
+            put(f.r.path(), "extra/made/n", "new");
+            put(f.r.path(), "extra/edit.txt", "edited after the preview");
+            let mut h = H {
+                conflict_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let r = f.r.path();
+            assert_eq!(h.conflicts, 1, "{answer:?}");
+            assert_eq!(rep.stopped, answer == ConflictChoice::Stop);
+            for n in ["extra/new.txt", "extra/deep/new", "extra/made/n"] {
+                assert_eq!(read(r, n).as_deref(), Some("new"), "{answer:?}: {n}");
+            }
+            assert_eq!(r.join("extra/edit.txt").exists(), edit_kept, "{answer:?}");
+            if answer != ConflictChoice::Stop {
+                assert!(!r.join("extra/old.txt").exists(), "{answer:?}");
+                assert!(!r.join("extra/deep/old").exists(), "{answer:?}");
+            }
+        }
+    }
+
+    // Issue 17: a directory of the preview that is now a file. The job
+    // does not delete the file without a new approval.
+    #[test]
+    fn directory_that_became_a_file_after_the_preview_stays() {
+        let f = fx();
+        put(f.r.path(), "extra/sub/x", "x");
+        put(f.r.path(), "extra/y", "y");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::remove_dir_all(f.r.path().join("extra/sub")).unwrap();
+        put(f.r.path(), "extra/sub", "a file now");
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!(read(f.r.path(), "extra/sub").as_deref(), Some("a file now"));
+        assert!(!f.r.path().join("extra/y").exists());
+    }
+
+    // Issue 37: a question about one entry can make the check of an
+    // earlier entry old. The job does not delete a directory that
+    // another program put at the place of a checked file, and it keeps
+    // an edit.
+    #[test]
+    fn question_cannot_make_an_earlier_check_old() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        for replace in [true, false] {
+            let f = fx();
+            put(f.r.path(), "extra/a", "a");
+            put(f.r.path(), "extra/b", "b");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "extra/b", "b is longer now");
+            let a = f.r.path().join("extra/a");
+            let acted = Rc::new(Cell::new(false));
+            let acted2 = Rc::clone(&acted);
+            let mut h = H {
+                conflict_answer: Some(ConflictChoice::Skip),
+                on_changed: Some(Box::new(move |_| {
+                    if a.is_file() {
+                        acted2.set(true);
+                        fs::remove_file(&a).unwrap();
+                        if replace {
+                            put(&a, "new", "new");
+                        } else {
+                            fs::write(&a, b"a was edited").unwrap();
+                        }
+                    }
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let r = f.r.path();
+            assert!(!rep.stopped, "{replace}: {:?}", h.errors);
+            assert_eq!(read(r, "extra/b").as_deref(), Some("b is longer now"));
+            match (acted.get(), replace) {
+                (false, _) => assert!(!r.join("extra/a").exists()),
+                (true, true) => assert_eq!(read(r, "extra/a/new").as_deref(), Some("new")),
+                (true, false) => {
+                    assert_eq!(read(r, "extra/a").as_deref(), Some("a was edited"));
+                }
+            }
+        }
+    }
+
+    // Issue 37: the entry of the question changes during the question.
+    // The answer Delete does not remove the new entry.
+    #[test]
+    fn change_during_the_question_needs_a_new_answer() {
+        for replace in [true, false] {
+            let f = fx();
+            put(f.r.path(), "extra/b", "b");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "extra/b", "b is longer now");
+            let b = f.r.path().join("extra/b");
+            let mut done = false;
+            let mut h = H {
+                conflict_answer: Some(ConflictChoice::Overwrite),
+                error_answer: Some(ErrorChoice::Skip),
+                on_changed: Some(Box::new(move |_| {
+                    if !done {
+                        done = true;
+                        fs::remove_file(&b).unwrap();
+                        if replace {
+                            put(&b, "new", "new");
+                        } else {
+                            fs::write(&b, b"edited in the question").unwrap();
+                        }
+                    }
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let r = f.r.path();
+            assert!(!rep.stopped, "{replace}: {:?}", h.errors);
+            if replace {
+                assert_eq!(read(r, "extra/b/new").as_deref(), Some("new"));
+            } else {
+                // The second question shows the new state. The answer
+                // Delete then applies to it.
+                assert_eq!(h.conflicts, 2, "{:?}", h.errors);
+                assert!(!b_exists(r));
+            }
+        }
+    }
+
+    fn b_exists(r: &Path) -> bool {
+        r.join("extra/b").exists()
+    }
+
+    // Issues 36 and 43: a local root that is gone, a link to nothing or
+    // a regular file. The job stops before a delete. Both sides.
+    #[test]
+    fn missing_local_root_stops_the_job() {
+        for case in ["left", "right", "dangling", "left file", "right file"] {
+            let f = fx();
+            let base = f.l.path().to_path_buf();
+            let (l, r) = (base.join("l"), base.join("r"));
+            fs::create_dir(&l).unwrap();
+            put(&r, "extra/a", "a");
+            put(&r, "extra/b", "b");
+            let target = base.join("target");
+            let (left, right) = if case == "dangling" {
+                fs::create_dir(&target).unwrap();
+                symlink(&target, base.join("link")).unwrap();
+                (base.join("link"), r.clone())
+            } else {
+                (l.clone(), r.clone())
+            };
+            let job = job_for(
+                &f,
+                Location::local(&left),
+                Location::local(&right),
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            match case {
+                "left" => fs::remove_dir(&l).unwrap(),
+                "right" => fs::rename(&r, base.join("moved")).unwrap(),
+                // Issue 43: a regular file at the place of a root.
+                "left file" => {
+                    fs::remove_dir(&l).unwrap();
+                    fs::write(&l, b"not a directory").unwrap();
+                }
+                "right file" => {
+                    fs::rename(&r, base.join("moved")).unwrap();
+                    fs::write(&r, b"not a directory").unwrap();
+                }
+                _ => fs::remove_dir(&target).unwrap(),
+            }
+            let before = snapshot(&base);
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{case}");
+            assert_eq!(h.errors.len(), 1, "{case}: {:?}", h.errors);
+            assert_eq!(snapshot(&base), before, "{case}");
+        }
+    }
+
+    // Issue 34: a file of the preview that is now an empty directory.
+    // The job gives an error and keeps the directory.
+    #[test]
+    fn file_that_became_an_empty_directory_stays() {
+        let f = fx();
+        put(f.r.path(), "extra/a", "a");
+        put(f.r.path(), "extra/b", "b");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::remove_file(f.r.path().join("extra/a")).unwrap();
+        fs::create_dir(f.r.path().join("extra/a")).unwrap();
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert!(f.r.path().join("extra/a").is_dir());
+        assert!(!f.r.path().join("extra/b").exists());
+    }
+
+    /// A row of a plan for the test of the check before the copies.
+    fn plan_row(path: &str, kind: EntryKind, action: SyncAction) -> SyncRow {
+        let e = Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new(path)),
+            kind,
+            1,
+            1,
+            0,
+            0o644,
+        );
+        let copy = action == SyncAction::CopyRight;
+        SyncRow {
+            path: PathBuf::from(path),
+            left: copy.then(|| e.clone()),
+            right: (!copy || kind == EntryKind::Dir).then_some(e),
+            state: crate::sync::SyncState::LeftOnly,
+            action,
+        }
+    }
+
+    // Issue 38: a large flat mirror. The check before the copies does
+    // not compare each copy with each delete, and it obeys a stop.
+    #[test]
+    fn check_of_a_large_plan_is_fast_and_obeys_a_stop() {
+        let f = fx();
+        let mut rows = Vec::new();
+        for i in 0..50_000 {
+            rows.push(plan_row(
+                &format!("n{i:05}"),
+                EntryKind::File,
+                SyncAction::CopyRight,
+            ));
+            rows.push(plan_row(
+                &format!("o{i:05}"),
+                EntryKind::File,
+                SyncAction::DeleteRight,
+            ));
+        }
+        let job = SyncJob {
+            left: Location::local(f.l.path()),
+            right: Location::local(f.r.path()),
+            rows,
+            verify: false,
+            walk: WalkOptions::default(),
+            contents: BTreeMap::new(),
+        };
+        let ctl = Control::new();
+        ctl.stop();
+        let start = std::time::Instant::now();
+        let rep = run_sync(f.rt.handle(), &job, &ctl, &mut H::default());
+        let took = start.elapsed();
+        assert!(rep.stopped);
+        assert_eq!(rep.done, 0);
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+
+        // The same plan with a delete of a directory and a copy into it
+        // at the end. The check runs through all copies with the index.
+        let mut job = job;
+        job.rows
+            .push(plan_row("zz", EntryKind::Dir, SyncAction::DeleteRight));
+        job.rows
+            .push(plan_row("zz/x", EntryKind::File, SyncAction::CopyRight));
+        let mut h = H::default();
+        let start = std::time::Instant::now();
+        let rep = run(&f, &job, &mut h);
+        let took = start.elapsed();
+        assert!(rep.stopped);
+        assert_eq!(rep.done, 0);
+        assert!(
+            h.errors[0].contains("after the copy into it"),
+            "{:?}",
+            h.errors
+        );
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
+    // Issue 38: the index of the check finds a conflict below several
+    // directory levels, and only on the same side.
+    #[test]
+    fn check_finds_a_deep_conflict() {
+        let f = fx();
+        let rows = vec![
+            plan_row("a", EntryKind::Dir, SyncAction::DeleteRight),
+            plan_row("a/b/c/d", EntryKind::File, SyncAction::CopyRight),
+        ];
+        let job = SyncJob {
+            left: Location::local(f.l.path()),
+            right: Location::local(f.r.path()),
+            rows,
+            verify: false,
+            walk: WalkOptions::default(),
+            contents: BTreeMap::new(),
+        };
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(rep.stopped);
+        assert!(
+            h.errors[0].contains("after the copy into it"),
+            "{:?}",
+            h.errors
+        );
+    }
+
+    // Issue 42: a retry after a delete error checks the entry again.
+    // A change during the error question gets the question about a
+    // changed entry. Without a change, the retry deletes the entry.
+    #[test]
+    fn retry_of_a_delete_checks_the_entry_again() {
+        use std::os::unix::fs::PermissionsExt;
+        if rustix::process::geteuid().is_root() {
+            return;
+        }
+        for (edit, answer) in [
+            (true, ConflictChoice::Skip),
+            (true, ConflictChoice::Stop),
+            (true, ConflictChoice::Overwrite),
+            (false, ConflictChoice::Skip),
+        ] {
+            let f = fx();
+            put(f.r.path(), "extra/a", "a");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            let extra = f.r.path().join("extra");
+            fs::set_permissions(&extra, fs::Permissions::from_mode(0o500)).unwrap();
+            let extra2 = extra.clone();
+            let mut tries = 0;
+            let mut h = H {
+                conflict_answer: Some(answer),
+                on_error: Some(Box::new(move |_| {
+                    tries += 1;
+                    if tries > 1 {
+                        return ErrorChoice::Skip;
+                    }
+                    fs::set_permissions(&extra2, fs::Permissions::from_mode(0o700)).unwrap();
+                    if edit {
+                        fs::write(extra2.join("a"), b"edited in the error question").unwrap();
+                    }
+                    ErrorChoice::Retry
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            // The job removes `extra` when it deletes `a`.
+            let _ = fs::set_permissions(&extra, fs::Permissions::from_mode(0o700));
+            let case = format!("edit: {edit}, {answer:?}");
+            assert_eq!(h.conflicts, usize::from(edit), "{case}: {:?}", h.errors);
+            assert_eq!(
+                rep.stopped,
+                answer == ConflictChoice::Stop && edit,
+                "{case}"
+            );
+            let skip = edit && answer == ConflictChoice::Skip;
+            assert_eq!(rep.skipped, usize::from(skip), "{case}");
+            let kept = edit && answer != ConflictChoice::Overwrite;
+            assert_eq!(extra.join("a").exists(), kept, "{case}");
+            if kept {
+                assert_eq!(
+                    read(f.r.path(), "extra/a").as_deref(),
+                    Some("edited in the error question")
+                );
+            }
+        }
     }
 }

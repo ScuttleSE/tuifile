@@ -3471,7 +3471,10 @@ mod tests {
             Location::local("/l"),
             Location::local("/r"),
             [true, true],
-            SyncPlan { rows },
+            SyncPlan {
+                rows,
+                ..SyncPlan::default()
+            },
         ));
         let mut term = Terminal::new(TestBackend::new(100, 20)).unwrap();
         term.draw(|f| draw(f, &app)).unwrap();

@@ -2704,7 +2704,8 @@ impl App {
     }
 
     /// Open the sync dialog. A result tab, the same directory in both
-    /// panels or two panels that cannot be a target give an error.
+    /// panels, a directory in the other directory or two panels that
+    /// cannot be a target give an error.
     fn open_sync(&mut self) {
         if self.refuse_result_tab(0, "You cannot synchronize a result tab")
             || self.refuse_result_tab(1, "You cannot synchronize a result tab")
@@ -2723,8 +2724,14 @@ impl App {
             return;
         }
         let writable = [self.sync_writable(0), self.sync_writable(1)];
-        let error = if self.panels[0].tab().location() == self.panels[1].tab().location() {
+        let (left, right) = (
+            self.panels[0].tab().location(),
+            self.panels[1].tab().location(),
+        );
+        let error = if left == right {
             Some("The two panels show the same directory")
+        } else if tuifile_core::sync::roots_overlap(left, right) {
+            Some("One panel directory contains the other panel directory")
         } else if !writable[0] && !writable[1] {
             Some("An archive is read-only. One panel must be a directory or a server")
         } else {
@@ -2850,7 +2857,7 @@ impl App {
                 return;
             }
         };
-        let plan = tuifile_core::sync::plan(&l, &r, &run.settings.opts);
+        let plan = tuifile_core::sync::plan_owned(l, r, &run.settings.opts);
         let checked = plan.check_rows();
         if checked.is_empty() {
             self.open_sync_preview(run, plan);
@@ -6061,7 +6068,7 @@ mod tests {
         use crossterm::event::KeyCode;
         use tuifile_core::Location;
         use tuifile_core::compare::Method;
-        use tuifile_core::ops::{Control, SyncJob};
+        use tuifile_core::ops::Control;
         use tuifile_core::sync::{Direction, SyncOptions, WalkOptions, plan, walk};
         let (l, r) = (
             tempfile::tempdir().expect("tempdir"),
@@ -6082,18 +6089,12 @@ mod tests {
             direction: Direction::LeftToRight,
             delete: true,
         };
-        let rows = plan(&tl, &tr, &o).rows;
+        let plan = plan(&tl, &tr, &o);
         std::fs::write(r.path().join("extra"), b"changed").expect("write");
         let (mut app, mut rx) = App::new(l.path().to_path_buf());
         app.push_job(Job {
             spec: JobSpec::Sync {
-                job: Box::new(SyncJob {
-                    left,
-                    right,
-                    rows,
-                    verify: false,
-                    walk: wo,
-                }),
+                job: Box::new(plan.job(left, right, false, wo)),
             },
             source_panel: None,
             select: None,
@@ -7913,6 +7914,30 @@ mod tests {
         app.handle_action(Action::Synchronize);
         assert_eq!(app.dialogs[0].purpose, Purpose::Notice);
         assert!(app.sync_run.is_none());
+    }
+
+    // Issue 16: a panel with a directory that contains the other panel
+    // directory gives an error. Both nesting directions.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_of_nested_directories_gives_an_error() {
+        for nested_left in [true, false] {
+            let (mut app, mut rx, l, _r) = compare_app(&[("a", "1")], &[]).await;
+            std::fs::create_dir(l.path().join("source")).unwrap();
+            let (outer, inner) = (l.path().to_path_buf(), l.path().join("source"));
+            let (a, b) = if nested_left {
+                (inner, outer)
+            } else {
+                (outer, inner)
+            };
+            app.panels[0] = Panel::new(Location::local(a));
+            app.panels[1] = Panel::new(Location::local(b));
+            app.start();
+            settle(&mut app, &mut rx).await;
+            app.handle_action(Action::Synchronize);
+            assert_eq!(app.dialogs.len(), 1, "{nested_left}");
+            assert_eq!(app.dialogs[0].purpose, Purpose::Notice, "{nested_left}");
+            assert!(app.sync_run.is_none());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

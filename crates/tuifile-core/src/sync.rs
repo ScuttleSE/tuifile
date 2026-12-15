@@ -38,7 +38,8 @@ use globset::GlobSet;
 use crate::compare::{Method, Verdict, judge_pair};
 use crate::config::pattern_set;
 use crate::entry::{Entry, EntryKind};
-use crate::ops::{Control, OpError};
+use crate::location::Location;
+use crate::ops::{Control, OpError, SyncJob};
 use crate::vfs::{DEFAULT_BATCH, Vfs, VfsError};
 
 /// The filter of the files. Directories always agree with the filter.
@@ -120,7 +121,7 @@ impl Default for WalkOptions {
 
 /// The entries of a directory tree. The keys are paths relative to the
 /// root.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Tree {
     /// Each relative path with its entry.
     pub entries: BTreeMap<PathBuf, Entry>,
@@ -278,9 +279,57 @@ pub struct SyncRow {
 #[derive(Debug, Clone, Default)]
 pub struct SyncPlan {
     pub rows: Vec<SyncRow>,
+    /// The left tree and the right tree of the preview. A delete of a
+    /// directory removes only the entries that the preview found.
+    pub trees: Arc<[Tree; 2]>,
 }
 
 impl SyncPlan {
+    /// Make the sync job for the rows with an action.
+    ///
+    /// For each delete of a directory, the job gets the entries below the
+    /// directory from the tree of the preview. The job deletes only these
+    /// entries. When `walk` has no subdirectories, the preview has no
+    /// entries below a directory. Then the job reads them at the delete.
+    pub fn job(&self, left: Location, right: Location, verify: bool, walk: WalkOptions) -> SyncJob {
+        let rows: Vec<SyncRow> = self
+            .rows
+            .iter()
+            .filter(|r| !matches!(r.action, SyncAction::None | SyncAction::Error))
+            .cloned()
+            .collect();
+        let mut contents = BTreeMap::new();
+        if walk.subdirs {
+            for r in &rows {
+                let (side, entry) = match r.action {
+                    SyncAction::DeleteLeft => (0, &r.left),
+                    SyncAction::DeleteRight => (1, &r.right),
+                    _ => continue,
+                };
+                if entry.as_ref().is_some_and(|e| e.kind() == EntryKind::Dir) {
+                    let below = self.trees[side]
+                        .entries
+                        .range::<PathBuf, _>(r.path.clone()..)
+                        .take_while(|(p, _)| p.starts_with(&r.path))
+                        .filter_map(|(p, e)| {
+                            let rel = p.strip_prefix(&r.path).ok()?;
+                            (!rel.as_os_str().is_empty()).then(|| (rel.to_path_buf(), e.clone()))
+                        })
+                        .collect();
+                    contents.insert(r.path.clone(), below);
+                }
+            }
+        }
+        SyncJob {
+            left,
+            right,
+            rows,
+            verify,
+            walk,
+            contents,
+        }
+    }
+
     /// The indices of the rows with the state `Check`.
     pub fn check_rows(&self) -> Vec<usize> {
         self.rows
@@ -328,6 +377,20 @@ fn state_of_pair(l: &Entry, r: &Entry, opts: &SyncOptions) -> SyncState {
 /// Make the plan for two trees. This function does no file system
 /// operations.
 pub fn plan(left: &Tree, right: &Tree, opts: &SyncOptions) -> SyncPlan {
+    plan_owned(left.clone(), right.clone(), opts)
+}
+
+/// Make the plan like [`plan`]. The plan keeps the two trees and does
+/// not copy them.
+pub fn plan_owned(left: Tree, right: Tree, opts: &SyncOptions) -> SyncPlan {
+    let rows = plan_rows(&left, &right, opts);
+    SyncPlan {
+        rows,
+        trees: Arc::new([left, right]),
+    }
+}
+
+fn plan_rows(left: &Tree, right: &Tree, opts: &SyncOptions) -> Vec<SyncRow> {
     let errors: BTreeSet<&Path> = left
         .errors
         .iter()
@@ -366,7 +429,31 @@ pub fn plan(left: &Tree, right: &Tree, opts: &SyncOptions) -> SyncPlan {
             action: action_for(state, opts),
         });
     }
-    SyncPlan { rows }
+    rows
+}
+
+/// True when the delete of `delete` removes the target of the copy of
+/// `copy`. The delete is on the side that the copy writes, and the path
+/// of the delete contains the path of the copy.
+pub fn delete_undoes_copy(delete: &SyncRow, copy: &SyncRow) -> bool {
+    let same_side = matches!(
+        (delete.action, copy.action),
+        (SyncAction::DeleteRight, SyncAction::CopyRight)
+            | (SyncAction::DeleteLeft, SyncAction::CopyLeft)
+    );
+    same_side && copy.path != delete.path && copy.path.starts_with(&delete.path)
+}
+
+/// True when one root of a sync contains the other root.
+///
+/// A sync of such roots can copy into its source or delete its source.
+/// The function compares the paths of the local files that hold the
+/// roots, see [`Location::local_anchor`]. It compares the components of
+/// the paths. It does no file system operations, thus it does not
+/// resolve links. The sync job also compares the resolved paths.
+pub fn roots_overlap(a: &Location, b: &Location) -> bool {
+    let (a, b) = (a.local_anchor(), b.local_anchor());
+    a.vfs.id() == b.vfs.id() && (a.path.starts_with(&b.path) || b.path.starts_with(&a.path))
 }
 
 /// Apply the result of a content compare to the rows with the state
@@ -653,6 +740,40 @@ mod tests {
         assert_eq!(p.rows[0].action, A::DeleteRight);
     }
 
+    // Issue 17: the job gets the entries of the preview below a deleted
+    // directory. Without subdirectories, the preview has none.
+    #[test]
+    fn job_has_the_preview_entries_of_a_deleted_directory() {
+        let l = tree(&[]);
+        let r = tree(&[
+            ("d", D, 0, 1),
+            ("d/x", F, 1, 1),
+            ("d/s", D, 0, 1),
+            ("d/s/z", F, 1, 1),
+            ("d2", D, 0, 1),
+            ("e", F, 1, 1),
+        ]);
+        let p = plan(&l, &r, &opts(Method::Time, Direction::LeftToRight, true));
+        let job = p.job(
+            Location::local("/l"),
+            Location::local("/r"),
+            false,
+            WalkOptions::default(),
+        );
+        assert_eq!(job.rows.len(), 3);
+        let below: Vec<_> = job.contents[Path::new("d")].keys().cloned().collect();
+        let want: Vec<PathBuf> = ["s", "s/z", "x"].iter().map(PathBuf::from).collect();
+        assert_eq!(below, want);
+        assert!(job.contents[Path::new("d2")].is_empty());
+        assert!(!job.contents.contains_key(Path::new("e")));
+        let flat = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let job = p.job(Location::local("/l"), Location::local("/r"), false, flat);
+        assert!(job.contents.is_empty());
+    }
+
     #[test]
     fn children_of_a_type_conflict_are_hidden() {
         let l = tree(&[("d", F, 1, 1)]);
@@ -700,6 +821,17 @@ mod tests {
         let mut p = plan(&l, &r, &ob);
         apply_content(&mut p, &ob, &[0], &[0], &[]);
         assert_eq!((p.rows[0].state, p.rows[0].action), (S::Conflict, A::None));
+    }
+
+    // Issue 16: nested roots overlap in both directions.
+    #[test]
+    fn nested_roots_overlap() {
+        let loc = |p: &str| Location::local(p);
+        assert!(roots_overlap(&loc("/t/source"), &loc("/t")));
+        assert!(roots_overlap(&loc("/t"), &loc("/t/source")));
+        assert!(roots_overlap(&loc("/t"), &loc("/t")));
+        assert!(!roots_overlap(&loc("/t/a"), &loc("/t/b")));
+        assert!(!roots_overlap(&loc("/t/source"), &loc("/t/sourced")));
     }
 
     #[test]
