@@ -106,10 +106,9 @@ fn at(root: &Location, rel: &Path) -> Location {
 }
 
 /// Decode the octal escapes of a field of the mount table, for example
-/// `\040` for a space.
-fn unescape(field: &str) -> PathBuf {
+/// `\040` for a space. The other bytes stay as they are.
+fn unescape(b: &[u8]) -> PathBuf {
     use std::os::unix::ffi::OsStringExt;
-    let b = field.as_bytes();
     let mut out = Vec::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
@@ -132,18 +131,20 @@ fn unescape(field: &str) -> PathBuf {
 }
 
 /// The device and the path in its file system of the resolved local
-/// path `path`. `table` is the text of `/proc/self/mountinfo`.
+/// path `path`. `table` is the content of `/proc/self/mountinfo`. The
+/// function keeps the bytes of the paths, thus a name that is not UTF-8
+/// has no effect on the other mounts.
 ///
 /// A bind mount shows a directory at a second path. The mount table
 /// gives the directory of the file system that each mount shows. Thus
 /// two aliases of one directory get the same key. A later mount at the
 /// same point hides an earlier one. `None` means that no mount contains
 /// the path.
-fn fs_key(table: &str, path: &Path) -> Option<(String, PathBuf)> {
-    let mut best: Option<(usize, &str, PathBuf, PathBuf)> = None;
-    for line in table.lines() {
-        let f: Vec<&str> = line.split(' ').collect();
-        let (Some(dev), Some(root), Some(point)) = (f.get(2), f.get(3), f.get(4)) else {
+fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
+    let mut best: Option<(usize, &[u8], PathBuf, PathBuf)> = None;
+    for line in table.split(|&c| c == b'\n') {
+        let mut f = line.split(|&c| c == b' ').skip(2);
+        let (Some(dev), Some(root), Some(point)) = (f.next(), f.next(), f.next()) else {
             continue;
         };
         let point = unescape(point);
@@ -161,7 +162,7 @@ fn fs_key(table: &str, path: &Path) -> Option<(String, PathBuf)> {
         } else {
             root.join(rest)
         };
-        (dev.to_string(), p)
+        (String::from_utf8_lossy(dev).into_owned(), p)
     })
 }
 
@@ -177,31 +178,33 @@ fn identities(path: &Path) -> Vec<(u64, u64)> {
 
 /// True when one of two resolved local paths contains the other through
 /// a bind mount. A bind mount shows one directory at two paths, thus a
-/// compare of the paths cannot find it.
+/// compare of the paths cannot find it. `None` means that the check is
+/// not possible, for example without the mount table.
+fn same_tree(a: &Path, b: &Path) -> Option<bool> {
+    let table = std::fs::read("/proc/self/mountinfo")
+        .inspect_err(|e| tracing::warn!("sync: cannot read the mount table: {e}"))
+        .ok();
+    same_tree_in(table.as_deref(), a, b)
+}
+
+/// The check of [`same_tree`] with the mount table `table`.
 ///
 /// The function compares the identities (device and inode) of each
 /// path with the identities of the parents of the other path. It also
 /// compares the paths in the file systems from the mount table, because
 /// the parents of an alias are not the parents of its directory.
-fn same_tree(a: &Path, b: &Path) -> bool {
+fn same_tree_in(table: Option<&[u8]>, a: &Path, b: &Path) -> Option<bool> {
     let (ia, ib) = (identities(a), identities(b));
     let by_id =
         ia.first().is_some_and(|i| ib.contains(i)) || ib.first().is_some_and(|i| ia.contains(i));
     if by_id {
-        return true;
+        return Some(true);
     }
-    let table = match std::fs::read_to_string("/proc/self/mountinfo") {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::warn!("sync: cannot read the mount table: {e}");
-            return false;
-        }
-    };
-    match (fs_key(&table, a), fs_key(&table, b)) {
+    match (fs_key(table?, a), fs_key(table?, b)) {
         (Some((da, pa)), Some((db, pb))) => {
-            da == db && (pa.starts_with(&pb) || pb.starts_with(&pa))
+            Some(da == db && (pa.starts_with(&pb) || pb.starts_with(&pa)))
         }
-        _ => false,
+        _ => None,
     }
 }
 
@@ -500,19 +503,27 @@ impl Runner<'_> {
                 }
             }
         }
-        let overlap = roots_overlap(&job.left, &job.right)
-            || matches!(
-                (&resolved[0], &resolved[1]),
-                (Some(a), Some(b)) if roots_overlap(a, b) || same_tree(&a.path, &b.path)
-            );
-        if !overlap {
-            return Ok(());
-        }
+        let overlap = if roots_overlap(&job.left, &job.right) {
+            Some(true)
+        } else {
+            match (&resolved[0], &resolved[1]) {
+                (Some(a), Some(b)) if roots_overlap(a, b) => Some(true),
+                (Some(a), Some(b)) => same_tree(&a.path, &b.path),
+                _ => Some(false),
+            }
+        };
+        let text = match overlap {
+            Some(false) => return Ok(()),
+            Some(true) => "one directory contains the other",
+            // Without proof that the roots are separate, the job does
+            // not start. A bind mount can hide an overlap.
+            None => "the mount table is not available, thus the overlap check is not possible",
+        };
         let e = OpError::Io {
             op: "synchronize",
             path: job.left.path.clone(),
             source: io::Error::other(format!(
-                "one directory contains the other: {} and {}",
+                "{text}: {} and {}",
                 job.left.display(),
                 job.right.display()
             )),
@@ -2393,7 +2404,7 @@ mod tests {
 905 30 0:47 /t/a /tmp/b\\040m rw - tmpfs tmpfs rw
 906 22 8:1 /home/u /srv rw - ext4 /dev/sda1 rw
 ";
-        let key = |p: &str| fs_key(table, Path::new(p));
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
         assert_eq!(key("/tmp/t"), Some(("0:47".into(), PathBuf::from("/t"))));
         assert_eq!(
             key("/tmp/b m/x"),
@@ -2401,7 +2412,37 @@ mod tests {
         );
         assert_eq!(key("/srv"), Some(("8:1".into(), PathBuf::from("/home/u"))));
         assert_eq!(key("/srvx"), Some(("8:1".into(), PathBuf::from("/srvx"))));
-        assert_eq!(fs_key("", Path::new("/x")), None);
+        assert_eq!(fs_key(b"", Path::new("/x")), None);
+    }
+
+    // Issue 77: the mount table keeps the bytes of each path. A name that
+    // is not UTF-8 does not disable the check.
+    #[test]
+    fn mount_table_with_bytes_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let table = b"\
+30 22 0:47 / /tmp rw - tmpfs tmpfs rw
+31 30 0:9 / /tmp/odd\xff rw - tmpfs tmpfs rw
+905 30 0:47 /t/\xfe /tmp/b rw - tmpfs tmpfs rw
+";
+        let raw = |b: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(b));
+        assert_eq!(
+            fs_key(table, Path::new("/tmp/b/x")),
+            Some(("0:47".into(), raw(b"/t/\xfe/x")))
+        );
+        assert_eq!(
+            fs_key(table, &raw(b"/tmp/odd\xff/y")),
+            Some(("0:9".into(), PathBuf::from("/y")))
+        );
+        // Without the mount table, the check cannot prove that two roots
+        // are separate.
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("a")).unwrap();
+        fs::create_dir(d.path().join("b")).unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        assert_eq!(same_tree_in(None, &a, &b), None);
+        assert_eq!(same_tree_in(Some(table), &a, &b), Some(false));
+        assert_eq!(same_tree_in(None, d.path(), &a), Some(true));
     }
 
     /// The environment variable that gives the paths of the bind mount
@@ -2470,6 +2511,15 @@ mod tests {
                 .unwrap();
             assert!(st.success());
         };
+        // Issue 77: an unrelated mount with a name that is not UTF-8.
+        use std::os::unix::ffi::OsStrExt;
+        let odd = base.join(std::ffi::OsStr::from_bytes(b"odd\xff"));
+        let empty = base.join("empty");
+        fs::create_dir(&odd).unwrap();
+        fs::create_dir(&empty).unwrap();
+        bind(&empty, &odd);
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        assert!(table.windows(4).any(|w| w == b"odd\xff"));
         bind(&t.join("a"), &alias);
         bind(&t, &whole);
         let f = fx();
