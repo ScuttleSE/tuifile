@@ -11,7 +11,7 @@ use tuifile::{
     terminal, window,
 };
 use tuifile_core::config::{Settings, config_dir};
-use tuifile_core::instance::{self, PanelSide};
+use tuifile_core::instance;
 
 fn init_logging() -> anyhow::Result<()> {
     let dir = state::state_dir().context("HOME is not set")?;
@@ -59,16 +59,7 @@ fn main() -> anyhow::Result<()> {
         Mode::Window => true,
         Mode::Auto => window::auto_window(window::is_available(), window::is_ssh()),
     };
-    let open = if request.is_empty() {
-        None
-    } else {
-        request.place(PanelSide::Left).map_err(anyhow::Error::msg)?;
-        let open = OpenPaths::resolve(request);
-        if let Some((path, Err(e))) = open.targets.iter().find(|(_, t)| t.is_err()) {
-            anyhow::bail!("Cannot open {}: {e}", path.display());
-        }
-        Some(open)
-    };
+    let open = OpenPaths::for_start(request).map_err(anyhow::Error::msg)?;
 
     init_logging()?;
     let state_path = state::state_path();

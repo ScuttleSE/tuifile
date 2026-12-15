@@ -82,6 +82,17 @@ impl Location {
         cur
     }
 
+    /// Make the URL of a remote location. The path has percent codes,
+    /// thus `RemoteUrl::parse` gives the same path again. A location that
+    /// is not remote gives `None`.
+    pub fn url(&self) -> Option<String> {
+        let prefix = self.vfs.url()?;
+        Some(format!(
+            "{prefix}{}",
+            crate::remote::url::encode_path(&self.path)
+        ))
+    }
+
     /// Make the text that shows the location to the user.
     ///
     /// A location in an archive shows the path of the archive file, then
@@ -156,6 +167,9 @@ mod tests {
         );
         assert!(!Location::local("/a").is_remote());
         assert_eq!(Location::local("/a").display(), "/a");
+        assert_eq!(Location::local("/a").url(), None);
+        let l = Location::new(Arc::new(Fake), "/srv/100%/a b");
+        assert_eq!(l.url().as_deref(), Some("sftp://u@h:2222/srv/100%25/a%20b"));
     }
 
     #[test]

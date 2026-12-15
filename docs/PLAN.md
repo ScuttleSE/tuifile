@@ -468,6 +468,10 @@ colors.
 The program reads the directory of a tab again when the tab becomes
 the active tab. The state file keeps the tabs of each panel.
 
+The state file keeps each path exactly. A UTF-8 path is a TOML string.
+A path that is not UTF-8 is a table with the bytes of the path, for
+example `{ bytes = [47, 255] }`.
+
 ### History and hotlist
 
 Each tab keeps a history of a maximum of 100 directories. Alt+Left and
@@ -707,6 +711,13 @@ file.
 The watcher watches the directory of the config file, because many
 editors write a new file and rename it. When the changes stop for
 300 ms, the program reads the file in a background task.
+
+The directory of the config file can be missing at the start. Then the
+watcher watches the nearest directory above it that exists. When the
+directory appears, the watcher watches it. The first config file then
+applies without a restart. When the watch starts and the file exists,
+the program reads the file one time. Thus a file that changes before
+the watch starts also applies.
 
 - When the new file has no errors, the program uses it immediately.
   The status bar shows "Reloaded the config file".

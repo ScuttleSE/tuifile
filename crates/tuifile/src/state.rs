@@ -105,8 +105,10 @@ pub struct FindTemplate {
 #[serde(default)]
 pub struct SavedState {
     /// The directory of the left panel.
+    #[serde(with = "saved_path::option")]
     pub left: Option<PathBuf>,
     /// The directory of the right panel.
+    #[serde(with = "saved_path::option")]
     pub right: Option<PathBuf>,
     /// The active panel.
     pub active: Side,
@@ -119,19 +121,92 @@ pub struct SavedState {
     /// The name of the theme that the user selected in the theme menu.
     pub theme: Option<String>,
     /// The directories of all tabs of the left panel, from left to right.
+    #[serde(with = "saved_path::list")]
     pub left_tabs: Vec<PathBuf>,
     /// The index of the active tab of the left panel.
     pub left_tab: usize,
     /// The directories of all tabs of the right panel, from left to right.
+    #[serde(with = "saved_path::list")]
     pub right_tabs: Vec<PathBuf>,
     /// The index of the active tab of the right panel.
     pub right_tab: usize,
     /// The directories of the hotlist.
+    #[serde(with = "saved_path::list")]
     pub hotlist: Vec<PathBuf>,
     /// True when the preview panel is on.
     pub preview_panel: bool,
     /// The search templates.
     pub find_templates: Vec<FindTemplate>,
+}
+
+/// The format of a path in the state file.
+///
+/// A UTF-8 path is a TOML string, as in the previous versions. A path
+/// that is not UTF-8 is a table with the bytes of the path, for example
+/// `{ bytes = [47, 255] }`. Thus the state file keeps each path exactly.
+mod saved_path {
+    use std::{
+        ffi::OsString,
+        os::unix::ffi::{OsStrExt, OsStringExt},
+        path::{Path, PathBuf},
+    };
+
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum Repr<'a> {
+        Text(std::borrow::Cow<'a, str>),
+        Bytes { bytes: std::borrow::Cow<'a, [u8]> },
+    }
+
+    fn repr(path: &Path) -> Repr<'_> {
+        match path.to_str() {
+            Some(t) => Repr::Text(t.into()),
+            None => Repr::Bytes {
+                bytes: path.as_os_str().as_bytes().into(),
+            },
+        }
+    }
+
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct Owned(#[serde(deserialize_with = "deserialize")] PathBuf);
+
+    fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<PathBuf, D::Error> {
+        Ok(match Repr::deserialize(d)? {
+            Repr::Text(t) => PathBuf::from(t.into_owned()),
+            Repr::Bytes { bytes } => PathBuf::from(OsString::from_vec(bytes.into_owned())),
+        })
+    }
+
+    pub mod option {
+        use super::*;
+
+        #[allow(clippy::ref_option)] // serde gives a reference to the field.
+        pub fn serialize<S: Serializer>(p: &Option<PathBuf>, s: S) -> Result<S::Ok, S::Error> {
+            p.as_deref().map(repr).serialize(s)
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<PathBuf>, D::Error> {
+            Ok(Option::<Owned>::deserialize(d)?.map(|o| o.0))
+        }
+    }
+
+    pub mod list {
+        use super::*;
+
+        pub fn serialize<S: Serializer>(list: &[PathBuf], s: S) -> Result<S::Ok, S::Error> {
+            s.collect_seq(list.iter().map(|p| repr(p)))
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<PathBuf>, D::Error> {
+            Ok(Vec::<Owned>::deserialize(d)?
+                .into_iter()
+                .map(|o| o.0)
+                .collect())
+        }
+    }
 }
 
 /// What the program needs at the start: the directories and the settings.
@@ -408,6 +483,38 @@ mod tests {
         let private = dir.path().join("new/dir");
         create_state_dir(&private).unwrap();
         assert_eq!(fs::metadata(&private).unwrap().mode() & 0o777, 0o700);
+    }
+
+    #[test]
+    fn save_keeps_a_non_utf8_path_and_the_other_data() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let bad = PathBuf::from(OsStr::from_bytes(b"/tmp/bad\xff"));
+        let mut s = sample();
+        s.left = Some(bad.clone());
+        s.left_tabs = vec![bad.clone(), "/home/a".into()];
+        s.hotlist = vec!["/srv".into(), "/opt".into(), bad.clone()];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.toml");
+        save(&path, &s).unwrap();
+        let loaded = load(&path).unwrap();
+        assert_eq!(loaded, s);
+        assert_eq!(loaded.left.unwrap().as_os_str().as_bytes(), b"/tmp/bad\xff");
+        assert_eq!(loaded.left_tabs[1], Path::new("/home/a"));
+        assert_eq!(loaded.hotlist[1], Path::new("/opt"));
+        // A UTF-8 path stays a TOML string, as in the previous version.
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("right = \"/tmp\""), "{text}");
+    }
+
+    #[test]
+    fn load_a_state_file_of_the_previous_version() {
+        let old = "left = \"/x\"\nright = \"/y\"\nleft_tabs = [\"/x\", \"/z\"]\n\
+                   hotlist = [\"/h\"]\ntheme = \"amber\"\n";
+        let s: SavedState = toml::from_str(old).unwrap();
+        assert_eq!(s.left.as_deref(), Some(Path::new("/x")));
+        assert_eq!(s.right.as_deref(), Some(Path::new("/y")));
+        assert_eq!(s.left_tabs, [Path::new("/x"), Path::new("/z")]);
+        assert_eq!(s.hotlist, [Path::new("/h")]);
     }
 
     fn dirs(list: &'static [&'static str]) -> impl Fn(&Path) -> bool {

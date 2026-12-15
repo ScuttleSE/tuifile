@@ -122,6 +122,21 @@ impl OpenPaths {
             .collect();
         Self { request, targets }
     }
+
+    /// Check the request of the command line at the start. This function
+    /// blocks. A request without a path and without a panel gives `None`.
+    /// A path that the program cannot open gives an error.
+    pub fn for_start(request: OpenRequest) -> Result<Option<Self>, String> {
+        if request.is_empty() {
+            return Ok(None);
+        }
+        request.place(PanelSide::Left)?;
+        let open = Self::resolve(request);
+        if let Some((path, Err(e))) = open.targets.iter().find(|(_, t)| t.is_err()) {
+            return Err(format!("Cannot open {}: {e}", path.display()));
+        }
+        Ok(Some(open))
+    }
 }
 
 /// A message from a background task to the event loop.
@@ -5677,6 +5692,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn start_option_p_without_paths_sets_the_panel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        std::fs::create_dir_all(d.join("l")).expect("mkdir");
+        std::fs::create_dir_all(d.join("r")).expect("mkdir");
+        for (saved, wanted) in [
+            (Side::Left, PanelSide::Right),
+            (Side::Right, PanelSide::Left),
+        ] {
+            let saved_state = SavedState {
+                left: Some(d.join("l")),
+                right: Some(d.join("r")),
+                active: saved,
+                ..Default::default()
+            };
+            let plan = crate::state::plan_start(Some(&saved_state), None, &d, Path::is_dir);
+            let request = OpenRequest {
+                active: Some(wanted),
+                ..Default::default()
+            };
+            let open = OpenPaths::for_start(request).expect("request");
+            let (mut app, mut rx) = App::from_plan(&plan);
+            app.start_paths = open;
+            app.start();
+            settle(&mut app, &mut rx).await;
+            let index = usize::from(wanted == PanelSide::Right);
+            assert_eq!(app.active, index, "saved {saved:?}");
+            assert_eq!(app.panels[0].tab().location().path, d.join("l"));
+            assert_eq!(app.panels[1].tab().location().path, d.join("r"));
+        }
+        assert!(
+            OpenPaths::for_start(OpenRequest::default())
+                .expect("empty")
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
     async fn start_paths_open_dirs_and_files() {
         let dir = tempfile::tempdir().expect("tempdir");
         let d = std::fs::canonicalize(dir.path()).expect("canonicalize");
@@ -6956,6 +7009,84 @@ mod tests {
                 return text;
             }
             app.handle_app_event(ev);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn config_that_starts_before_the_watch_applies() {
+        use tuifile_core::config::Settings;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config/tuifile");
+        let config = config_dir.join("config.toml");
+        // The settings are read when the directory does not exist.
+        let settings = Settings::load(Some(&config_dir));
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.configure(settings, None);
+        app.config_path = Some(config.clone());
+        std::fs::create_dir_all(&config_dir).expect("mkdir");
+        std::fs::write(&config, "theme = \"amber\"\n").expect("write");
+        app.start();
+        let wait = async {
+            while app.theme_name != "amber" {
+                let ev = rx.recv().await.expect("event");
+                app.handle_app_event(ev);
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+            .await
+            .expect("the first config applies without a second write");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unchanged_config_at_the_start_keeps_the_saved_theme() {
+        use tuifile_core::config::Settings;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("tuifile");
+        std::fs::create_dir_all(&config_dir).expect("mkdir");
+        let config = config_dir.join("config.toml");
+        std::fs::write(&config, "# no theme\n").expect("write");
+        let settings = Settings::load(Some(&config_dir));
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.configure(settings, Some("amber"));
+        app.config_path = Some(config.clone());
+        assert_eq!(app.theme_name, "amber");
+        app.start();
+        let wait = async {
+            loop {
+                let ev = rx.recv().await.expect("event");
+                let loaded = matches!(ev, AppEvent::ConfigLoaded { .. });
+                app.handle_app_event(ev);
+                if loaded {
+                    break;
+                }
+            }
+        };
+        // The old code sends no event. Then the theme also stays.
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), wait).await;
+        assert_eq!(app.theme_name, "amber");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn config_that_starts_after_the_program_applies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let config_dir = dir.path().join("config/tuifile");
+        let config = config_dir.join("config.toml");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.config_path = Some(config.clone());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        std::fs::create_dir_all(&config_dir).expect("mkdir");
+        for theme in ["amber", "phosphor", "amber"] {
+            std::fs::write(&config, format!("theme = \"{theme}\"\n")).expect("write");
+            let wait = async {
+                while app.theme_name != theme {
+                    let ev = rx.recv().await.expect("event");
+                    app.handle_app_event(ev);
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(5), wait)
+                .await
+                .unwrap_or_else(|_| panic!("theme {theme}"));
         }
     }
 
