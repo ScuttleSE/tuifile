@@ -2651,34 +2651,56 @@ mod tests {
         assert!(table.windows(4).any(|w| w == b"odd\xff"));
         bind(&t.join("a"), &alias);
         bind(&t, &whole);
+        // Issue 73: an archive in a bind mount alias of the other root.
+        zip_with(&t.join("a/x.zip"), "in_zip", b"hello");
+        let zip = |p: PathBuf| {
+            let vfs = crate::ArchiveVfs::new(Location::local(p));
+            Location::new(Arc::new(vfs), "/")
+        };
+        let local = |p: &PathBuf| Location::local(p);
         let f = fx();
         let cases = [
             // The source is an alias of a descendant of the target.
-            (alias.clone(), t.clone(), Direction::LeftToRight),
-            (t.clone(), alias.clone(), Direction::RightToLeft),
+            (local(&alias), local(&t), Direction::LeftToRight),
+            (local(&t), local(&alias), Direction::RightToLeft),
             // The target is an alias of an ancestor of the source.
-            (t.join("a"), whole.clone(), Direction::LeftToRight),
-            (alias.clone(), whole.clone(), Direction::LeftToRight),
+            (local(&t.join("a")), local(&whole), Direction::LeftToRight),
+            (local(&alias), local(&whole), Direction::LeftToRight),
+            // The archive is in an alias of a descendant of the target.
+            (zip(alias.join("x.zip")), local(&t), Direction::LeftToRight),
+            (local(&t), zip(alias.join("x.zip")), Direction::RightToLeft),
+            // The target is an alias of the directory of the archive.
+            (
+                zip(t.join("a/x.zip")),
+                local(&alias),
+                Direction::LeftToRight,
+            ),
+            (
+                zip(whole.join("a/x.zip")),
+                local(&alias),
+                Direction::LeftToRight,
+            ),
         ];
         for (l, r, dir) in cases {
+            let name = format!("{} {}", l.display(), r.display());
             let job = job_for(
                 &f,
-                Location::local(&l),
-                Location::local(&r),
+                l.clone(),
+                r.clone(),
                 opts(dir, true),
                 WalkOptions::default(),
             );
             assert!(
                 job.rows.iter().any(|r| r.action != SyncAction::None),
-                "{l:?} {r:?}"
+                "{name}"
             );
             let before = snapshot(&t);
             let mut h = H::default();
             let rep = run(&f, &job, &mut h);
-            assert!(rep.stopped, "{l:?} {r:?}");
-            assert_eq!(h.errors.len(), 1, "{l:?} {r:?}: {:?}", h.errors);
+            assert!(rep.stopped, "{name}");
+            assert_eq!(h.errors.len(), 1, "{name}: {:?}", h.errors);
             assert!(h.errors[0].contains("contains"), "{:?}", h.errors);
-            assert_eq!(snapshot(&t), before, "{l:?} {r:?}");
+            assert_eq!(snapshot(&t), before, "{name}");
         }
         // Separate sibling roots below the bind mount stay valid.
         let job = job_for(
