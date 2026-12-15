@@ -221,7 +221,7 @@ pub struct Tab {
     history_pos: usize,
     /// The name to select at the next refresh. A job that ends while the
     /// tab is not active sets it.
-    job_select: Option<OsString>,
+    job_select: Option<(Location, OsString)>,
 }
 
 impl Tab {
@@ -275,14 +275,20 @@ impl Tab {
         self.id
     }
 
-    /// Keep a name to select at the next refresh of the tab.
-    pub fn set_job_select(&mut self, name: Option<OsString>) {
-        self.job_select = name;
+    /// Keep a name to select at the next refresh of the tab, for a job
+    /// in `location`. A read of another location drops the name.
+    pub fn set_job_select(&mut self, location: &Location, name: OsString) {
+        if self.loading && self.load_location() != location {
+            self.job_select = None;
+            return;
+        }
+        self.job_select = Some((location.clone(), name));
     }
 
     /// Remove and return the name from [`Tab::set_job_select`].
     pub fn take_job_select(&mut self) -> Option<OsString> {
-        self.job_select.take()
+        let (location, name) = self.job_select.take()?;
+        (location == self.location).then_some(name)
     }
 
     /// The Git status of the entry `name`. `None` when the status is not

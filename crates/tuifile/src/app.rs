@@ -4512,9 +4512,11 @@ impl App {
                 if clean {
                     tab.mark_all(false);
                 }
-                if index != active && job.select.is_some() {
+                if let (true, Some(name), Some(source)) =
+                    (index != active, &job.select, &job.source)
+                {
                     // The tab reads its directory when it becomes active.
-                    tab.set_job_select(job.select.clone());
+                    tab.set_job_select(&source.location, name.clone());
                 }
             }
             let tab = self.panels[id].tab_mut();
@@ -6233,6 +6235,50 @@ mod tests {
         settle(&mut app, &mut rx).await;
         assert_eq!(marked_names(&app, 0), ["x"]);
         assert_eq!(cursor_text(app.panels[0].tab()), cursor);
+    }
+
+    /// Handle events until no tab in any panel reads or sorts.
+    async fn settle_all(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while app
+            .panels
+            .iter()
+            .any(|p| p.tabs().iter().any(|t| t.is_loading() || t.is_sorting()))
+        {
+            let ev = rx.recv().await.expect("channel open");
+            app.handle_app_event(ev);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn job_select_does_not_go_to_a_new_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir(&a).expect("mkdir");
+        std::fs::create_dir(&b).expect("mkdir");
+        for f in ["new", "wanted"] {
+            std::fs::write(b.join(f), b"1").expect("write");
+        }
+        let (mut app, mut rx) = App::new(a.clone());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let job = Job {
+            spec: JobSpec::MakeDir {
+                path: a.join("new"),
+            },
+            source: app.job_source(),
+            select: Some("new".into()),
+        };
+        // The source tab goes to B. A new tab opens before the first batch.
+        app.navigate(Some((Location::local(&b), Some("wanted".into()))));
+        app.handle_action(Action::NewTab);
+        app.job_done(job, Report::default());
+        settle_all(&mut app, &mut rx).await;
+        let source = &app.panels[0].tabs()[0];
+        assert_eq!(source.location(), &Location::local(&b));
+        assert_eq!(cursor_text(source).as_deref(), Some("wanted"));
+        app.handle_action(Action::PrevTab);
+        settle_all(&mut app, &mut rx).await;
+        assert_eq!(cursor_text(app.panels[0].tab()).as_deref(), Some("wanted"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
