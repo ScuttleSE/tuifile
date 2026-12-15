@@ -1192,6 +1192,8 @@ impl App {
             tracing::warn!("config reload: {e}");
         }
         if self.shown_config_errors.contains(&errors) {
+            let text = "The config file still has errors";
+            self.status_message = Some((text.into(), Severity::Warn));
             return;
         }
         self.shown_config_errors = ShownErrors::Reload(errors.clone());
@@ -7163,6 +7165,7 @@ mod tests {
         app.start();
         next_load(&mut app, &mut rx).await;
         assert_eq!(app.dialogs.len(), 1, "the same error shows one time");
+        assert!(matches!(app.status_message, Some((_, Severity::Warn))));
         // A different error shows a new dialog.
         std::fs::write(&config, "theme = 5\n").expect("write");
         next_load(&mut app, &mut rx).await;
