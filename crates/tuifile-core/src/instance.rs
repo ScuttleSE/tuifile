@@ -85,9 +85,13 @@ pub struct Target {
 }
 
 impl OpenRequest {
-    /// True when the request has no path.
+    /// True when the request has no path and no panel. The option `-P`
+    /// alone makes a request that is not empty.
     pub fn is_empty(&self) -> bool {
-        self.left.is_none() && self.right.is_none() && self.paths.is_empty()
+        self.left.is_none()
+            && self.right.is_none()
+            && self.paths.is_empty()
+            && self.active.is_none()
     }
 
     /// Make the line of the request, without the line feed.

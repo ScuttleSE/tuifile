@@ -122,6 +122,21 @@ impl OpenPaths {
             .collect();
         Self { request, targets }
     }
+
+    /// Check the request of the command line at the start. This function
+    /// blocks. A request without a path and without a panel gives `None`.
+    /// A path that the program cannot open gives an error.
+    pub fn for_start(request: OpenRequest) -> Result<Option<Self>, String> {
+        if request.is_empty() {
+            return Ok(None);
+        }
+        request.place(PanelSide::Left)?;
+        let open = Self::resolve(request);
+        if let Some((path, Err(e))) = open.targets.iter().find(|(_, t)| t.is_err()) {
+            return Err(format!("Cannot open {}: {e}", path.display()));
+        }
+        Ok(Some(open))
+    }
 }
 
 /// A message from a background task to the event loop.
@@ -5674,6 +5689,44 @@ mod tests {
             new_tab,
             ..Default::default()
         })
+    }
+
+    #[tokio::test]
+    async fn start_option_p_without_paths_sets_the_panel() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        std::fs::create_dir_all(d.join("l")).expect("mkdir");
+        std::fs::create_dir_all(d.join("r")).expect("mkdir");
+        for (saved, wanted) in [
+            (Side::Left, PanelSide::Right),
+            (Side::Right, PanelSide::Left),
+        ] {
+            let saved_state = SavedState {
+                left: Some(d.join("l")),
+                right: Some(d.join("r")),
+                active: saved,
+                ..Default::default()
+            };
+            let plan = crate::state::plan_start(Some(&saved_state), None, &d, Path::is_dir);
+            let request = OpenRequest {
+                active: Some(wanted),
+                ..Default::default()
+            };
+            let open = OpenPaths::for_start(request).expect("request");
+            let (mut app, mut rx) = App::from_plan(&plan);
+            app.start_paths = open;
+            app.start();
+            settle(&mut app, &mut rx).await;
+            let index = usize::from(wanted == PanelSide::Right);
+            assert_eq!(app.active, index, "saved {saved:?}");
+            assert_eq!(app.panels[0].tab().location().path, d.join("l"));
+            assert_eq!(app.panels[1].tab().location().path, d.join("r"));
+        }
+        assert!(
+            OpenPaths::for_start(OpenRequest::default())
+                .expect("empty")
+                .is_none()
+        );
     }
 
     #[tokio::test]
