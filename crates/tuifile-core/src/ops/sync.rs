@@ -825,6 +825,12 @@ impl Runner<'_> {
         // directory. Then no entry below it is approved.
         let empty = BTreeMap::new();
         let preview = self.job.contents.get(rel).unwrap_or(&empty);
+        // The user saw no entry below the directory, but it has entries.
+        // The directory stays. Count it as a skip.
+        if preview.is_empty() && !tree.entries.is_empty() {
+            self.report.skipped += 1;
+            return Ok(());
+        }
         let mut files = Vec::new();
         for (p, now) in &tree.entries {
             if now.kind() == EntryKind::Dir {
@@ -1819,6 +1825,7 @@ mod tests {
         assert_eq!(read(r, "extra/new.txt").as_deref(), Some("new"));
         assert_eq!(read(r, "extra/old.txt").as_deref(), Some("old"));
         assert!(!r.join("empty").exists());
+        assert_eq!((rep.skipped, h.errors.len()), (1, 0));
     }
 
     // Issue 40: a delete of a directory and a delete of its child on the
