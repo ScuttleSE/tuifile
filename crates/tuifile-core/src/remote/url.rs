@@ -131,9 +131,8 @@ impl RemoteUrl {
     }
 
     /// Read the URL of a saved connection. Old versions saved the path
-    /// without percent codes. When the path has a character that
-    /// `encode_path` does not write, or a bad percent code, the path is
-    /// raw text. A raw path that looks like a valid percent code, for
+    /// without percent codes. When the path has a character that is not
+    /// valid in a URL, or a bad percent code, the path is raw text. A raw path that looks like a valid percent code, for
     /// example `%41`, is decoded. Such an entry must be saved again.
     pub fn parse_saved(text: &str) -> Result<RemoteUrl, UrlError> {
         let encoded = RemoteUrl::parse(text);
@@ -144,7 +143,11 @@ impl RemoteUrl {
             return encoded;
         };
         let path = &text[start..];
-        let legacy = path.bytes().any(|b| !is_plain(b, true) && b != b'%');
+        // A valid URL never has a space, a control character or a byte
+        // that is not ASCII. Other characters, for example `@`, are valid.
+        let legacy = path
+            .bytes()
+            .any(|b| !b.is_ascii_graphic() || b"\"<>\\^`{|}".contains(&b));
         match encoded {
             Ok(url) if !legacy => Ok(url),
             Ok(_) | Err(UrlError::Syntax) => {
@@ -385,6 +388,12 @@ mod tests {
             ("sftp://u@h/srv/100%25", "/srv/100%"),
             ("sftp://u@h/a b/50%off", "/a b/50%off"),
             ("sftp://u@h/x%20y z", "/x%20y z"),
+            // A valid URL keeps its meaning (#66).
+            (
+                "sftp://u@h/team@work/report%20final",
+                "/team@work/report final",
+            ),
+            ("sftp://u@h/a?b#c[d]/e%20f", "/a?b#c[d]/e f"),
         ];
         for (text, path) in cases {
             let url = RemoteUrl::parse_saved(text).unwrap();
