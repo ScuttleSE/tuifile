@@ -1662,7 +1662,7 @@ Commands. Ctrl+F2 has no function in Double Commander.
 | Compare by | Time | Time, Size or Content. The rules of "Directory compare" apply. |
 | Direction | Both | Left to right, Right to left or Both. |
 | Delete the entries that are not in the source | Off | Only for one direction. The sync job deletes the extra entries in the target. |
-| Include subdirectories | On | Compare the subdirectories too. When off, the sync uses only the entries of the two directories. |
+| Include subdirectories | On | Compare the subdirectories too. When off, the sync uses only the entries of the two directories. A delete of a directory then removes only an empty directory. |
 | Filter | `*` | Patterns with `;` between them. Only the files that agree with a pattern take part. A pattern with `!` at the start removes the files that agree with it. Directories always take part. |
 | Hidden entries | On | Include the entries with a name that starts with `.`. |
 | Verify after the copy | Off | Compare the BLAKE3 hash of the source and the target of each copy. |
@@ -1778,7 +1778,7 @@ The theme gives a color to each arrow.
 | Space | Set `None`. |
 | Delete | Set the delete of the target side. The direction gives the side. With Both, ask for the side. |
 | Insert | Set or remove the mark of the cursor row. |
-| 1 to 5 | Show or hide the rows: equal, copy right, copy left, delete, conflict. Equal rows are hidden at the start. |
+| 1 to 5 | Show or hide the rows: equal, copy right, copy left, delete, conflict. Equal rows are hidden at the start. The action of a row gives its group first. Thus an equal row with a delete is in the group delete. |
 | F5, Enter | Start the sync job. A confirm dialog shows the number of copies, deletes and bytes. |
 | Esc, F10 | Close the preview. Do not change files. |
 
@@ -1786,7 +1786,8 @@ A sync action that is not possible is not available. For example, an
 archive side cannot get a copy or a delete. A delete of a directory
 and a copy into the same directory cannot be in one plan. The last
 action that the user sets stays. The preview sets the other action to
-`None`. The preview stays open
+`None`. The status bar shows the number of actions that the preview
+set to `None`. The preview stays open
 while the sync job runs. At the end, the preview reads the two trees
 again.
 
@@ -1857,14 +1858,28 @@ These rules keep the data safe:
    deletes only these entries. An entry that another program added
    after the preview stays. A changed entry gets the question of rule
    3. When the walk has no subdirectories, the preview has no entries
-   below the directory. Then the job uses the entries of its own walk.
+   below the directory. Then the job deletes no entry below it. It
+   removes the directory only when the directory is empty. A delete
+   of a directory includes the deletes of the preview entries below it
+   on the same side. Thus a changed entry gets one question, and the
+   answer "Skip" keeps it.
 7. Write each copy to a temporary file, then rename it. The engines
    do this.
 8. A stop removes the temporary files. Entries that are complete
    stay. The preview shows the new state after the job.
-9. Before the first copy, check the plan. Refuse a local root that is
-   gone or that is not a directory. The root of an archive is in the
-   archive file. Thus only this file must exist. Refuse two roots where one root contains the other. Refuse a
+9. Before the first copy, check the plan. Refuse a root in a result
+   tab or in the stash. Refuse a local or remote root that is gone or
+   that is not a directory. The root of an archive is in the
+   archive file. Thus only this file must exist. Refuse two roots where
+   one root contains the other. The check removes `.` and `..` from the
+   paths. Two remote roots with the same server are on one file
+   system. For local roots, the job also compares the device and
+   inode of each root with the parents of the other root. It compares
+   the paths in the file systems from `/proc/self/mountinfo`. Thus a
+   bind mount cannot hide an overlap. The check keeps the bytes of the
+   paths in the mount table. When the mount table is not available, or
+   when no mount contains a root, the job does not start. This can occur
+   in a container without `/proc`. Refuse a
    delete of a directory with a copy into the same directory. Then the
    job does no write and no delete.
 10. With Verify, a local copy uses `check_content` of

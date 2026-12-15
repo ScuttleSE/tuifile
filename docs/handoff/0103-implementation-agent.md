@@ -56,3 +56,35 @@ K on `fix/review-22-upload`.
 - `crates/tuifile-core/src/sync.rs` and `crates/tuifile-core/src/ops/sync.rs`: The sync plan and the sync job (group J).
 - `crates/tuifile-core/src/ops/upload.rs`: The scan, `check_stamp` and the removal (group K).
 - `crates/tuifile-core/src/ops/remove.rs`: `Stamp`, `Unlinked` and `remove_rel` (group K).
+
+## Result of group J
+
+The implementation agent did group J on `fix/review-22-sync`:
+
+| Issue | Commit | Regression test |
+|---|---|---|
+| 44 | `sync: Check search, stash and remote roots in the job` | `search_and_stash_roots_are_refused`, `remote_root_that_is_not_a_directory_stops_the_job` |
+| 32 | `sync: Normalize remote roots in the overlap check` | `remote_roots_overlap_after_normalization` |
+| 41 | `sync: Detect overlapping local roots through a bind mount` | `bind_mount_alias_of_a_root_is_refused`, `mount_table_gives_the_path_in_the_file_system` |
+| 31 | `sync: Keep entries below a directory that the preview did not show` and a follow-up from the Opus review | `directory_delete_without_subdirectories_keeps_unseen_entries` |
+| 40 | `sync: Ask one time for a child of a deleted directory` | `parent_and_child_deletes_ask_one_time` |
+| 39 | `syncview: Show a delete of an equal row under the Delete filter` | `delete_of_an_equal_directory_shows_under_the_delete_filter`, `sync_delete_tells_the_number_of_cleared_copies` |
+
+Each test failed before its fix. The bind mount test uses `unshare -rm`.
+Without `unshare`, it does nothing. The Opus review approved the
+changes. It found issues 72, 73 and 74. They are open in milestone 22.
+The next step is the review of the PR. Group K starts after the merge.
+
+## Review round 1 of PR 76
+
+The independent review found issues 77, 78 and 79. The user selected
+all three. Each fix has its own commit and test:
+
+| Issue | Commit | Regression test |
+|---|---|---|
+| 77 | `sync: Read the mount table as bytes in the overlap check` and a follow-up from the Opus review | `bind_mount_alias_of_a_root_is_refused` with a mount name that has the byte `0xff`, `mount_table_with_bytes_that_are_not_utf8` |
+| 78 | `sync: Count a kept flat directory with a filtered child as a skip` | `flat_directory_delete_counts_a_filtered_child` |
+| 79 | `sync: Do not walk below a directory without preview entries` | `flat_directory_delete_reads_only_the_first_level` |
+
+The Opus review found issue 80. It is open. Without the mount table,
+the job refuses a local sync.

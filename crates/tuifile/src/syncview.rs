@@ -206,15 +206,14 @@ pub struct SyncCounts {
 }
 
 /// The filter group of a row: 0 equal, 1 copy right, 2 copy left, 3
-/// delete and 4 conflict, error or no action.
+/// delete and 4 conflict, error or no action. The action comes first.
+/// Thus an equal row with a delete is in group 3.
 pub fn category(row: &SyncRow) -> usize {
-    if row.state == SyncState::Equal {
-        return 0;
-    }
     match row.action {
         SyncAction::CopyRight => 1,
         SyncAction::CopyLeft => 2,
         SyncAction::DeleteRight | SyncAction::DeleteLeft => 3,
+        SyncAction::None if row.state == SyncState::Equal => 0,
         SyncAction::None | SyncAction::Error => 4,
     }
 }
@@ -276,6 +275,9 @@ pub struct SyncPreview {
     top: usize,
     page: usize,
     marks: BTreeSet<usize>,
+    /// The number of actions that the last action of the user cleared,
+    /// because they conflict with it.
+    cleared: usize,
 }
 
 impl SyncPreview {
@@ -300,6 +302,7 @@ impl SyncPreview {
             top: 0,
             page: 10,
             marks: BTreeSet::new(),
+            cleared: 0,
         };
         p.refresh(None);
         p
@@ -334,6 +337,13 @@ impl SyncPreview {
     /// True when the row with this index in the plan has a mark.
     pub fn is_marked(&self, row: usize) -> bool {
         self.marks.contains(&row)
+    }
+
+    /// The number of actions that the last action of the user cleared,
+    /// because they conflict with it. An example is a copy into a
+    /// directory that the user deletes.
+    pub fn cleared(&self) -> usize {
+        self.cleared
     }
 
     /// The number of marked rows.
@@ -458,7 +468,8 @@ impl SyncPreview {
                 set.push(row);
             }
         }
-        changed += set.len() + self.resolve(&set);
+        self.cleared = self.resolve(&set);
+        changed += set.len() + self.cleared;
         self.refresh(keep);
         changed
     }
@@ -558,7 +569,8 @@ impl SyncPreview {
                 set.push(row);
             }
         }
-        changed += set.len() + self.resolve(&set);
+        self.cleared = self.resolve(&set);
+        changed += set.len() + self.cleared;
         self.refresh(keep);
         changed
     }
@@ -774,6 +786,31 @@ mod tests {
                 .iter()
                 .all(|r| r.path != Path::new("sub/a.txt"))
         );
+    }
+
+    // Issue 39: a delete of an equal directory shows under the Delete
+    // filter when the equal rows are hidden. The preview tells how many
+    // copies the delete cleared.
+    #[test]
+    fn delete_of_an_equal_directory_shows_under_the_delete_filter() {
+        let mut p = sub_with_a_copy();
+        assert_eq!(p.set_delete(None), 2);
+        assert_eq!(p.cleared(), 1);
+        assert_eq!(category(&p.plan.rows[0]), 3);
+        // Hide the equal rows. The delete stays visible.
+        p.toggle_filter(0);
+        assert!(p.visible().contains(&0));
+        // Hide the deletes. The row goes.
+        p.toggle_filter(3);
+        assert!(!p.visible().contains(&0));
+        p.toggle_filter(3);
+        p.home_end(false);
+        assert_eq!(p.cursor_row(), Some(0));
+        // An action without a conflict clears nothing. The equal row
+        // without an action is hidden again.
+        assert_eq!(p.set_action(SyncAction::None), 1);
+        assert_eq!(p.cleared(), 0);
+        assert!(!p.visible().contains(&0));
     }
 
     // Issue 18: a copy into a directory removes the delete of the

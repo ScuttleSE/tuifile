@@ -2974,10 +2974,18 @@ impl App {
     }
 
     /// Tell the number of rows that an action in the preview changed.
+    /// Also tell the number of actions that the preview removed because
+    /// they conflict with the new action.
     fn sync_changed_message(&mut self, changed: usize) {
+        let cleared = self.syncview.as_ref().map_or(0, SyncPreview::cleared);
         if changed == 0 {
             self.status_message = Some((
                 "This sync action is not available for the row".into(),
+                Severity::Warn,
+            ));
+        } else if cleared > 0 {
+            self.status_message = Some((
+                format!("The preview removed {cleared} actions that conflict with this action"),
                 Severity::Warn,
             ));
         }
@@ -8285,7 +8293,9 @@ mod tests {
         let (l, r) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         for (d, files) in [(&l, left), (&r, right)] {
             for (n, c) in files {
-                std::fs::write(d.path().join(n), c).unwrap();
+                let p = d.path().join(n);
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(p, c).unwrap();
             }
         }
         let (mut app, mut rx) = App::new(l.path().to_path_buf());
@@ -8395,6 +8405,28 @@ mod tests {
         app.handle_dialog_action(DialogAction::Push(0));
         wait_sync(&mut app, &mut rx).await;
         assert!(!r.path().join("a").exists());
+    }
+
+    // Issue 39: the status bar tells how many copies a delete of a
+    // directory removed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_delete_tells_the_number_of_cleared_copies() {
+        let (mut app, mut rx, _l, _r) =
+            compare_app(&[("sub/a", "1"), ("sub/b", "2")], &[("sub/c", "3")]).await;
+        open_sync_preview_app(&mut app, &mut rx, 0).await;
+        let v = app.syncview.as_mut().unwrap();
+        v.toggle_filter(0);
+        v.home_end(false);
+        assert_eq!(
+            v.cursor_row().map(|i| v.plan.rows[i].path.clone()),
+            Some("sub".into())
+        );
+        // The direction Both asks for the side. Delete on the right.
+        app.handle_action(Action::SyncView(SyncViewAction::Delete));
+        assert_eq!(app.dialogs[0].purpose, Purpose::SyncDeleteSide);
+        app.handle_dialog_action(DialogAction::Push(1));
+        let (text, _) = app.status_message.clone().expect("message");
+        assert!(text.contains("removed 2 actions"), "{text}");
     }
 
     #[tokio::test(flavor = "multi_thread")]

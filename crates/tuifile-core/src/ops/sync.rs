@@ -15,13 +15,22 @@
 //!   after the tree walk, it asks the user.
 //! - When a copy failed or the user skipped it, the job asks the user
 //!   before the deletes: "Delete anyway" or "Stop".
-//! - A delete of a directory removes only the entries that the tree
-//!   walk found with the filter. Then it removes the directories that
-//!   are empty. Thus an entry that the filter or the hidden option
-//!   excluded stays. An entry that is not in the preview also stays.
+//! - A delete of a directory removes only the entries that the preview
+//!   found with the filter. Then it removes the directories that are
+//!   empty. Thus an entry that the filter or the hidden option excluded
+//!   stays. An entry that is not in the preview also stays. Without
+//!   subdirectories, the preview has no entries below a directory. Thus
+//!   the delete removes only empty directories.
 //! - A delete does not follow links.
+//! - A delete of a directory includes the deletes of the entries below
+//!   it on the same side. Thus a changed entry gets one question.
 //! - The job never writes to an archive and never deletes in an archive.
-//! - The job refuses two roots where one root contains the other.
+//! - The job refuses two roots where one root contains the other. For
+//!   local roots, it also compares the device and inode of the
+//!   directories and the paths from the mount table. Thus a bind mount
+//!   does not hide an overlap.
+//! - The job refuses a root in a result tab or in the stash. It refuses
+//!   a local or remote root that is gone or that is not a directory.
 //! - The job refuses a delete of a directory with a copy into it.
 //!
 //! Limits: the copy of a directory that exists only in the source
@@ -72,7 +81,8 @@ pub struct SyncJob {
     /// For each delete of a directory, the entries below the directory
     /// in the preview. The keys of the inner map are relative to the
     /// directory. The delete keeps the entries that are not in the map.
-    /// A directory without a value uses the entries of a new walk.
+    /// A directory without a value has no entries in the preview. Its
+    /// delete removes only empty directories.
     pub contents: BTreeMap<PathBuf, BTreeMap<PathBuf, Entry>>,
 }
 
@@ -92,6 +102,113 @@ fn at(root: &Location, rel: &Path) -> Location {
         root.clone()
     } else {
         root.join(rel)
+    }
+}
+
+/// Decode the octal escapes of a field of the mount table, for example
+/// `\040` for a space. The other bytes stay as they are.
+fn unescape(b: &[u8]) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        // An escape has exactly three octal digits.
+        let code = b
+            .get(i + 1..i + 4)
+            .filter(|d| d.iter().all(|c| (b'0'..=b'7').contains(c)))
+            .and_then(|d| {
+                let v = d.iter().fold(0u16, |v, c| v * 8 + u16::from(c - b'0'));
+                u8::try_from(v).ok()
+            });
+        match code {
+            Some(c) if b[i] == b'\\' => {
+                out.push(c);
+                i += 4;
+            }
+            _ => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
+/// The device and the path in its file system of the resolved local
+/// path `path`. `table` is the content of `/proc/self/mountinfo`. The
+/// function keeps the bytes of the paths, thus a name that is not UTF-8
+/// has no effect on the other mounts.
+///
+/// A bind mount shows a directory at a second path. The mount table
+/// gives the directory of the file system that each mount shows. Thus
+/// two aliases of one directory get the same key. A later mount at the
+/// same point hides an earlier one. `None` means that no mount contains
+/// the path.
+fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
+    let mut best: Option<(usize, &[u8], PathBuf, PathBuf)> = None;
+    for line in table.split(|&c| c == b'\n') {
+        let mut f = line.split(|&c| c == b' ').skip(2);
+        let (Some(dev), Some(root), Some(point)) = (f.next(), f.next(), f.next()) else {
+            continue;
+        };
+        let point = unescape(point);
+        let Ok(rest) = path.strip_prefix(&point) else {
+            continue;
+        };
+        let depth = point.components().count();
+        if best.as_ref().is_none_or(|b| depth >= b.0) {
+            best = Some((depth, dev, unescape(root), rest.to_path_buf()));
+        }
+    }
+    best.map(|(_, dev, root, rest)| {
+        let p = if rest.as_os_str().is_empty() {
+            root
+        } else {
+            root.join(rest)
+        };
+        (String::from_utf8_lossy(dev).into_owned(), p)
+    })
+}
+
+/// The device and the inode of `path` and of each of its parents. The
+/// list stops at the first path that the function cannot read.
+fn identities(path: &Path) -> Vec<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors()
+        .map_while(|p| std::fs::metadata(p).ok())
+        .map(|m| (m.dev(), m.ino()))
+        .collect()
+}
+
+/// True when one of two resolved local paths contains the other through
+/// a bind mount. A bind mount shows one directory at two paths, thus a
+/// compare of the paths cannot find it. `None` means that the check is
+/// not possible, for example without the mount table.
+fn same_tree(a: &Path, b: &Path) -> Option<bool> {
+    let table = std::fs::read("/proc/self/mountinfo")
+        .inspect_err(|e| tracing::warn!("sync: cannot read the mount table: {e}"))
+        .ok();
+    same_tree_in(table.as_deref(), a, b)
+}
+
+/// The check of [`same_tree`] with the mount table `table`.
+///
+/// The function compares the identities (device and inode) of each
+/// path with the identities of the parents of the other path. It also
+/// compares the paths in the file systems from the mount table, because
+/// the parents of an alias are not the parents of its directory.
+fn same_tree_in(table: Option<&[u8]>, a: &Path, b: &Path) -> Option<bool> {
+    let (ia, ib) = (identities(a), identities(b));
+    let by_id =
+        ia.first().is_some_and(|i| ib.contains(i)) || ib.first().is_some_and(|i| ia.contains(i));
+    if by_id {
+        return Some(true);
+    }
+    match (fs_key(table?, a), fs_key(table?, b)) {
+        (Some((da, pa)), Some((db, pb))) => {
+            Some(da == db && (pa.starts_with(&pb) || pb.starts_with(&pa)))
+        }
+        _ => None,
     }
 }
 
@@ -277,11 +394,46 @@ impl Runner<'_> {
             .iter()
             .filter(|r| matches!(r.action, SyncAction::DeleteRight | SyncAction::DeleteLeft))
             .collect();
+        let deletes = self.without_covered(deletes);
         self.check_roots()?;
         self.check_conflicts(&copies, &deletes)?;
         self.check_targets(&copies, &deletes)?;
         self.copy_phase(&copies)?;
         self.delete_phase(&deletes)
+    }
+
+    /// Remove the deletes that the delete of a directory on the same
+    /// side does. The preview entries of the directory must contain the
+    /// entry. Thus each changed entry gets one question, and a skip
+    /// keeps it.
+    fn without_covered<'r>(&self, deletes: Vec<&'r SyncRow>) -> Vec<&'r SyncRow> {
+        let left = |r: &SyncRow| r.action == SyncAction::DeleteLeft;
+        let dirs: HashMap<(bool, &Path), &BTreeMap<PathBuf, Entry>> = deletes
+            .iter()
+            .filter(|d| {
+                let e = if left(d) { &d.left } else { &d.right };
+                e.as_ref().is_some_and(|e| e.kind() == EntryKind::Dir)
+            })
+            .filter_map(|d| {
+                let below = self.job.contents.get(&d.path)?;
+                Some(((left(d), d.path.as_path()), below))
+            })
+            .collect();
+        if dirs.is_empty() {
+            return deletes;
+        }
+        deletes
+            .into_iter()
+            .filter(|r| {
+                !r.path.ancestors().skip(1).any(|a| {
+                    dirs.get(&(left(r), a)).is_some_and(|below| {
+                        r.path
+                            .strip_prefix(a)
+                            .is_ok_and(|rel| below.contains_key(rel))
+                    })
+                })
+            })
+            .collect()
     }
 
     /// Ask the user for a decision after an error. Return true for a
@@ -317,8 +469,22 @@ impl Runner<'_> {
         let job = self.job;
         let mut resolved = Vec::new();
         for root in [&job.left, &job.right] {
+            // A search tab or the stash shows a list, not a directory. A
+            // path in it is not the path of a file.
+            if root.vfs.search().is_some() {
+                let e = OpError::Io {
+                    op: "synchronize",
+                    path: root.path.clone(),
+                    source: io::Error::other("a result tab or the stash is not a directory"),
+                };
+                self.w.error(&e);
+                return Err(Stop);
+            }
             let a = root.local_anchor();
             if !a.is_local() {
+                if root.is_remote() {
+                    self.check_remote_root(root)?;
+                }
                 resolved.push(None);
                 continue;
             }
@@ -341,22 +507,48 @@ impl Runner<'_> {
                 }
             }
         }
-        let overlap = roots_overlap(&job.left, &job.right)
-            || matches!(
-                (&resolved[0], &resolved[1]),
-                (Some(a), Some(b)) if roots_overlap(a, b)
-            );
-        if !overlap {
-            return Ok(());
-        }
+        let overlap = if roots_overlap(&job.left, &job.right) {
+            Some(true)
+        } else {
+            match (&resolved[0], &resolved[1]) {
+                (Some(a), Some(b)) if roots_overlap(a, b) => Some(true),
+                (Some(a), Some(b)) => same_tree(&a.path, &b.path),
+                _ => Some(false),
+            }
+        };
+        let text = match overlap {
+            Some(false) => return Ok(()),
+            Some(true) => "one directory contains the other",
+            // Without proof that the roots are separate, the job does
+            // not start. A bind mount can hide an overlap.
+            None => {
+                "the overlap check is not possible: /proc/self/mountinfo is not available or no mount contains a root"
+            }
+        };
         let e = OpError::Io {
             op: "synchronize",
             path: job.left.path.clone(),
             source: io::Error::other(format!(
-                "one directory contains the other: {} and {}",
+                "{text}: {} and {}",
                 job.left.display(),
                 job.right.display()
             )),
+        };
+        self.w.error(&e);
+        Err(Stop)
+    }
+
+    /// Refuse a remote root that is gone or that is not a directory.
+    /// Without the root, the plan is not correct.
+    fn check_remote_root(&mut self, root: &Location) -> Flow {
+        let e = match self.rt.block_on(root.vfs.metadata(&root.path)) {
+            Ok(e) if e.is_dir_like() => return Ok(()),
+            Ok(_) => OpError::Io {
+                op: "read",
+                path: root.path.clone(),
+                source: io::Error::other("it is not a directory"),
+            },
+            Err(e) => vfs_error("read", &root.path)(e),
         };
         self.w.error(&e);
         Err(Stop)
@@ -625,6 +817,21 @@ impl Runner<'_> {
     /// the filter. Then remove the directories that are empty.
     fn delete_dir(&mut self, root: &Location, rel: &Path) -> Flow {
         let top = at(root, rel);
+        // A preview without subdirectories has no entries below the
+        // directory. Then no entry below it is approved, and the job
+        // does not read the tree below it.
+        let empty = BTreeMap::new();
+        let preview = self.job.contents.get(rel).unwrap_or(&empty);
+        if preview.is_empty() {
+            // The user saw no entry below the directory, but it has
+            // entries, also entries that the filter excludes. The
+            // directory stays. Count it as a skip.
+            if !self.is_empty_dir(&top) {
+                self.report.skipped += 1;
+                return Ok(());
+            }
+            return self.remove_empty_dir(root, rel);
+        }
         let opts = WalkOptions {
             subdirs: true,
             ..self.job.walk.clone()
@@ -646,21 +853,15 @@ impl Runner<'_> {
         // The preview gives the entries that the user approved. An entry
         // that another program added after the preview stays. A changed
         // entry gets the question of `recheck`.
-        let preview = self.job.contents.get(rel);
         let mut files = Vec::new();
         for (p, now) in &tree.entries {
             if now.kind() == EntryKind::Dir {
                 continue;
             }
-            match preview {
-                None => files.push((rel.join(p), now.clone())),
-                // An entry that is not in the preview stays. It is not a
-                // skip: the user saw no question for it.
-                Some(m) => {
-                    if let Some(walked) = m.get(p) {
-                        files.push((rel.join(p), walked.clone()));
-                    }
-                }
+            // An entry that is not in the preview stays. It is not a
+            // skip: the user saw no question for it.
+            if let Some(walked) = preview.get(p) {
+                files.push((rel.join(p), walked.clone()));
             }
         }
         self.delete_files(root, files)?;
@@ -676,12 +877,11 @@ impl Runner<'_> {
             .map(|(p, _)| p)
             .collect();
         for p in dirs {
-            match preview.map(|m| m.get(p)) {
-                None => {}
+            match preview.get(p) {
                 // Not in the preview: another program made it.
-                Some(None) => continue,
-                Some(Some(e)) if e.kind() == EntryKind::Dir => {}
-                Some(Some(_)) => {
+                None => continue,
+                Some(e) if e.kind() == EntryKind::Dir => {}
+                Some(_) => {
                     // A retry cannot change the type, thus the job asks
                     // only one time. The entry stays.
                     self.ask(&OpError::SourceChanged(top.join(p).path))?;
@@ -1621,6 +1821,174 @@ mod tests {
         }
     }
 
+    // Issue 31: a preview without subdirectories shows no entry below a
+    // directory. The delete of the directory removes no entry that the
+    // preview did not show. An empty directory goes.
+    #[test]
+    fn directory_delete_without_subdirectories_keeps_unseen_entries() {
+        let f = fx();
+        put(f.r.path(), "extra/old.txt", "old");
+        fs::create_dir(f.r.path().join("empty")).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let job = local_job(&f, opts(Direction::LeftToRight, true), wo);
+        assert!(
+            job.rows
+                .iter()
+                .any(|r| r.path == Path::new("extra") && r.action == SyncAction::DeleteRight)
+        );
+        put(f.r.path(), "extra/new.txt", "new");
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        let r = f.r.path();
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(read(r, "extra/new.txt").as_deref(), Some("new"));
+        assert_eq!(read(r, "extra/old.txt").as_deref(), Some("old"));
+        assert!(!r.join("empty").exists());
+        assert_eq!((rep.skipped, h.errors.len()), (1, 0));
+    }
+
+    // Issue 78: without subdirectories, a directory with a child that
+    // the filter excludes stays and counts as a skip.
+    #[test]
+    fn flat_directory_delete_counts_a_filtered_child() {
+        let f = fx();
+        fs::create_dir(f.r.path().join("D")).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            filter: crate::sync::Filter::new("*.txt").unwrap(),
+            ..WalkOptions::default()
+        };
+        let job = local_job(&f, opts(Direction::LeftToRight, true), wo);
+        assert!(job.contents[Path::new("D")].is_empty());
+        put(f.r.path(), "D/new.bin", "new");
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+        assert_eq!(read(f.r.path(), "D/new.bin").as_deref(), Some("new"));
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
+    }
+
+    /// A writable VFS on the local disk that records each `read_dir`.
+    #[derive(Debug, Default)]
+    struct Counting {
+        reads: std::sync::Mutex<Vec<PathBuf>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for Counting {
+        fn id(&self) -> &str {
+            "counting"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            self.reads.lock().unwrap().push(p.to_path_buf());
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    // Issue 79: without subdirectories, a delete of a directory does not
+    // read below the first level. An empty directory still goes.
+    #[test]
+    fn flat_directory_delete_reads_only_the_first_level() {
+        let f = fx();
+        put(f.r.path(), "D/sub/deep/x", "x");
+        fs::create_dir(f.r.path().join("E")).unwrap();
+        let vfs = Arc::new(Counting::default());
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs.clone(), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        vfs.reads.lock().unwrap().clear();
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!((rep.done, rep.skipped), (1, 1), "{:?}", h.errors);
+        assert!(!f.r.path().join("E").exists());
+        assert_eq!(read(f.r.path(), "D/sub/deep/x").as_deref(), Some("x"));
+        let reads = vfs.reads.lock().unwrap();
+        let below = f.r.path().join("D/sub");
+        assert!(!reads.iter().any(|p| p.starts_with(&below)), "{reads:?}");
+    }
+
+    // Issue 40: a delete of a directory and a delete of its child on the
+    // same side. A changed child gets one question. A skip keeps it.
+    #[test]
+    fn parent_and_child_deletes_ask_one_time() {
+        for answer in [ConflictChoice::Skip, ConflictChoice::Overwrite] {
+            let f = fx();
+            fs::create_dir(f.l.path().join("D")).unwrap();
+            put(f.r.path(), "D/item", "x");
+            let mut job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            for r in &mut job.rows {
+                if r.path == Path::new("D") {
+                    r.action = SyncAction::DeleteRight;
+                }
+            }
+            // The preview entries of the deleted directory.
+            let tree =
+                f.rt.block_on(walk(
+                    Arc::new(crate::vfs::LocalVfs),
+                    &f.r.path().join("D"),
+                    &WalkOptions::default(),
+                    &Control::new(),
+                ))
+                .unwrap();
+            job.contents.insert(PathBuf::from("D"), tree.entries);
+            let deletes = job
+                .rows
+                .iter()
+                .filter(|r| r.action == SyncAction::DeleteRight)
+                .count();
+            assert_eq!(deletes, 2);
+            put(f.r.path(), "D/item", "edited after the preview");
+            let mut h = H {
+                conflict_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert!(!rep.stopped, "{:?}", h.errors);
+            assert_eq!(h.conflicts, 1, "{answer:?}");
+            let skip = answer == ConflictChoice::Skip;
+            assert_eq!(rep.skipped, usize::from(skip), "{answer:?}");
+            assert_eq!(f.r.path().join("D/item").exists(), skip, "{answer:?}");
+            assert_eq!(f.r.path().join("D").exists(), skip, "{answer:?}");
+        }
+    }
+
     // Issue 17: a directory of the preview that is now a file. The job
     // does not delete the file without a new approval.
     #[test]
@@ -1978,5 +2346,324 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A remote VFS for the checks of the roots. The root has the type
+    /// `root`, or it is gone. Each other path is a file. The VFS records
+    /// each remove.
+    #[derive(Debug)]
+    struct FakeRemote {
+        root: Option<EntryKind>,
+        removed: std::sync::Mutex<Vec<PathBuf>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for FakeRemote {
+        fn id(&self) -> &str {
+            "fake-remote"
+        }
+        fn url(&self) -> Option<String> {
+            Some("sftp://u@h".into())
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            _: &Path,
+            _: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            tokio::sync::mpsc::channel(1).1
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            let kind = if p == Path::new("/srv") {
+                self.root
+                    .ok_or_else(|| VfsError::NotFound(p.to_path_buf()))?
+            } else {
+                EntryKind::File
+            };
+            let name = p.file_name().unwrap_or_default();
+            Ok(Entry::new(
+                Box::<std::ffi::OsStr>::from(name),
+                kind,
+                1,
+                1,
+                0,
+                0o644,
+            ))
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+        async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            self.removed.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        }
+    }
+
+    // Issue 44: the job refuses a root in a search tab or in the stash.
+    // It does not trust the check of the user interface.
+    #[test]
+    fn search_and_stash_roots_are_refused() {
+        use crate::vfs::SearchVfs;
+        for stash in [false, true] {
+            let f = fx();
+            put(f.r.path(), "extra", "x");
+            let search = if stash {
+                SearchVfs::new_stash(f.r.path())
+            } else {
+                SearchVfs::new(f.r.path(), "*", "")
+            };
+            let right = Location::new(Arc::new(search), f.r.path());
+            // The entry of the plan is the entry on the disk. Thus only
+            // the check of the root can stop the delete.
+            let entry =
+                f.rt.block_on(crate::vfs::Vfs::metadata(
+                    &crate::vfs::LocalVfs,
+                    &f.r.path().join("extra"),
+                ))
+                .unwrap();
+            let mut row = plan_row("extra", EntryKind::File, SyncAction::DeleteRight);
+            row.right = Some(entry);
+            let job = SyncJob {
+                left: Location::local(f.l.path()),
+                right,
+                rows: vec![row],
+                verify: false,
+                walk: WalkOptions::default(),
+                contents: BTreeMap::new(),
+            };
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "stash: {stash}");
+            assert_eq!(h.errors.len(), 1, "stash: {stash}: {:?}", h.errors);
+            assert_eq!(
+                read(f.r.path(), "extra").as_deref(),
+                Some("x"),
+                "stash: {stash}"
+            );
+        }
+    }
+
+    // Issue 44: a remote root that is gone or that is a file. The job
+    // stops before the first change.
+    #[test]
+    fn remote_root_that_is_not_a_directory_stops_the_job() {
+        for root in [None, Some(EntryKind::File)] {
+            let f = fx();
+            let vfs = Arc::new(FakeRemote {
+                root,
+                removed: std::sync::Mutex::default(),
+            });
+            let job = SyncJob {
+                left: Location::local(f.l.path()),
+                right: Location::new(vfs.clone(), "/srv"),
+                rows: vec![plan_row("extra", EntryKind::File, SyncAction::DeleteRight)],
+                verify: false,
+                walk: WalkOptions::default(),
+                contents: BTreeMap::new(),
+            };
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{root:?}");
+            assert_eq!(h.errors.len(), 1, "{root:?}: {:?}", h.errors);
+            assert!(vfs.removed.lock().unwrap().is_empty(), "{root:?}");
+        }
+        // A remote root that is a directory works.
+        let f = fx();
+        let vfs = Arc::new(FakeRemote {
+            root: Some(EntryKind::Dir),
+            removed: std::sync::Mutex::default(),
+        });
+        let job = SyncJob {
+            left: Location::local(f.l.path()),
+            right: Location::new(vfs.clone(), "/srv"),
+            rows: vec![plan_row("extra", EntryKind::File, SyncAction::DeleteRight)],
+            verify: false,
+            walk: WalkOptions::default(),
+            contents: BTreeMap::new(),
+        };
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(
+            *vfs.removed.lock().unwrap(),
+            vec![PathBuf::from("/srv/extra")]
+        );
+    }
+
+    // Issue 41: a bind mount shows one directory at two paths. The
+    // mount table gives the path in the file system of each root.
+    #[test]
+    fn mount_table_gives_the_path_in_the_file_system() {
+        let table = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+30 22 0:47 / /tmp rw - tmpfs tmpfs rw
+905 30 0:47 /t/a /tmp/b\\040m rw - tmpfs tmpfs rw
+906 22 8:1 /home/u /srv rw - ext4 /dev/sda1 rw
+";
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        assert_eq!(key("/tmp/t"), Some(("0:47".into(), PathBuf::from("/t"))));
+        assert_eq!(
+            key("/tmp/b m/x"),
+            Some(("0:47".into(), PathBuf::from("/t/a/x")))
+        );
+        assert_eq!(key("/srv"), Some(("8:1".into(), PathBuf::from("/home/u"))));
+        assert_eq!(key("/srvx"), Some(("8:1".into(), PathBuf::from("/srvx"))));
+        assert_eq!(fs_key(b"", Path::new("/x")), None);
+    }
+
+    // Issue 77: the mount table keeps the bytes of each path. A name that
+    // is not UTF-8 does not disable the check.
+    #[test]
+    fn mount_table_with_bytes_that_are_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let table = b"\
+1 0 8:1 / / rw - ext4 /dev/sda1 rw
+30 22 0:47 / /tmp rw - tmpfs tmpfs rw
+31 30 0:9 / /tmp/odd\xff rw - tmpfs tmpfs rw
+905 30 0:47 /t/\xfe /tmp/b rw - tmpfs tmpfs rw
+";
+        let raw = |b: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(b));
+        assert_eq!(
+            fs_key(table, Path::new("/tmp/b/x")),
+            Some(("0:47".into(), raw(b"/t/\xfe/x")))
+        );
+        assert_eq!(
+            fs_key(table, &raw(b"/tmp/odd\xff/y")),
+            Some(("0:9".into(), PathBuf::from("/y")))
+        );
+        // Without the mount table, the check cannot prove that two roots
+        // are separate.
+        let d = tempfile::tempdir().unwrap();
+        fs::create_dir(d.path().join("a")).unwrap();
+        fs::create_dir(d.path().join("b")).unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        assert_eq!(same_tree_in(None, &a, &b), None);
+        assert_eq!(same_tree_in(Some(table), &a, &b), Some(false));
+        assert_eq!(same_tree_in(None, d.path(), &a), Some(true));
+    }
+
+    /// The environment variable that gives the paths of the bind mount
+    /// test to the child process.
+    const BIND_ENV: &str = "TUIFILE_SYNC_BIND_TEST";
+
+    // Issue 41: a source alias of a target descendant through a bind
+    // mount, and a target alias of a source ancestor. A bind mount
+    // needs a mount namespace. The test starts itself in `unshare -rm`.
+    // Without `unshare`, the test does nothing.
+    #[test]
+    fn bind_mount_alias_of_a_root_is_refused() {
+        if std::env::var_os(BIND_ENV).is_some() {
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new("unshare")
+            .args(["-rm", "true"])
+            .output();
+        if !out.is_ok_and(|o| o.status.success()) {
+            eprintln!("unshare -rm is not available: no test");
+            return;
+        }
+        let out = std::process::Command::new("unshare")
+            .arg("-rm")
+            .arg(&exe)
+            .args([
+                "--exact",
+                "ops::sync::tests::bind_mount_child",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env(BIND_ENV, base.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The part of `bind_mount_alias_of_a_root_is_refused` in the mount
+    /// namespace.
+    #[test]
+    #[ignore = "bind_mount_alias_of_a_root_is_refused starts it"]
+    fn bind_mount_child() {
+        // Only the parent test gives the variable.
+        let Some(base) = std::env::var_os(BIND_ENV).map(PathBuf::from) else {
+            return;
+        };
+        let t = base.join("t");
+        put(&t, "a/keep", "precious");
+        put(&t, "other/x", "x");
+        let (alias, whole) = (base.join("alias"), base.join("whole"));
+        fs::create_dir(&alias).unwrap();
+        fs::create_dir(&whole).unwrap();
+        let bind = |src: &Path, dst: &Path| {
+            let st = std::process::Command::new("mount")
+                .arg("--bind")
+                .arg(src)
+                .arg(dst)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        };
+        // Issue 77: an unrelated mount with a name that is not UTF-8.
+        use std::os::unix::ffi::OsStrExt;
+        let odd = base.join(std::ffi::OsStr::from_bytes(b"odd\xff"));
+        let empty = base.join("empty");
+        fs::create_dir(&odd).unwrap();
+        fs::create_dir(&empty).unwrap();
+        bind(&empty, &odd);
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        assert!(table.windows(4).any(|w| w == b"odd\xff"));
+        bind(&t.join("a"), &alias);
+        bind(&t, &whole);
+        let f = fx();
+        let cases = [
+            // The source is an alias of a descendant of the target.
+            (alias.clone(), t.clone(), Direction::LeftToRight),
+            (t.clone(), alias.clone(), Direction::RightToLeft),
+            // The target is an alias of an ancestor of the source.
+            (t.join("a"), whole.clone(), Direction::LeftToRight),
+            (alias.clone(), whole.clone(), Direction::LeftToRight),
+        ];
+        for (l, r, dir) in cases {
+            let job = job_for(
+                &f,
+                Location::local(&l),
+                Location::local(&r),
+                opts(dir, true),
+                WalkOptions::default(),
+            );
+            assert!(
+                job.rows.iter().any(|r| r.action != SyncAction::None),
+                "{l:?} {r:?}"
+            );
+            let before = snapshot(&t);
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{l:?} {r:?}");
+            assert_eq!(h.errors.len(), 1, "{l:?} {r:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("contains"), "{:?}", h.errors);
+            assert_eq!(snapshot(&t), before, "{l:?} {r:?}");
+        }
+        // Separate sibling roots below the bind mount stay valid.
+        let job = job_for(
+            &f,
+            Location::local(whole.join("a")),
+            Location::local(t.join("other")),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(read(&t, "other/keep").as_deref(), Some("precious"));
     }
 }
