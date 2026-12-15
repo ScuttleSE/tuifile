@@ -116,7 +116,7 @@ each new defect. Do these steps for each round:
    commit, change and test. Add the Opus verdict and the open risks.
 9. Give the user the PR URL and stop for the next review.
 
-### Lessons from groups A, B and C
+### Lessons from groups A to D
 
 - The reviewer tests the edge cases with disposable directories. Test
   the same cases before you open the PR. Examples are a change by
@@ -140,6 +140,9 @@ each new defect. Do these steps for each round:
   failed its first review on these cases.
 - Make the test data with the real tool when the library cannot make
   it, for example `/usr/bin/zstd` for frames with a checksum.
+- Check all state that depends on the data, not only the reported
+  state. Group D failed its first review: after a new load, the search
+  match kept the offsets of the old text.
 - A subagent can fix one issue in its own worktree. Give each subagent
   a different file set. Copy its commits to the work branch with
   `git cherry-pick`. Remove the worktrees after the merge.
