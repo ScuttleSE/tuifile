@@ -1772,7 +1772,10 @@ The theme gives a color to each arrow.
 | Esc, F10 | Close the preview. Do not change files. |
 
 A sync action that is not possible is not available. For example, an
-archive side cannot get a copy or a delete. The preview stays open
+archive side cannot get a copy or a delete. A delete of a directory
+and a copy into the same directory cannot be in one plan. The last
+action that the user sets stays. The preview sets the other action to
+`None`. The preview stays open
 while the sync job runs. At the end, the preview reads the two trees
 again.
 
@@ -1838,6 +1841,9 @@ These rules keep the data safe:
    do this.
 8. A stop removes the temporary files. Entries that are complete
    stay. The preview shows the new state after the job.
+9. Before the first copy, check the plan. Refuse two roots where one
+   root contains the other. Refuse a delete of a directory with a copy
+   into the same directory. Then the job does no write and no delete.
 9. With Verify, a local copy uses `check_content` of
    `ops::run::Options`. A remote copy reads the target again and
    compares the BLAKE3 hash with the hash of the source.

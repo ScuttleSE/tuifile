@@ -13,6 +13,7 @@ use tuifile_core::compare::Method;
 use tuifile_core::ops::{Control, SyncJob};
 use tuifile_core::sync::{
     Direction, Filter, SyncAction, SyncOptions, SyncPlan, SyncRow, SyncState, WalkOptions,
+    delete_undoes_copy,
 };
 use tuifile_core::{EntryKind, Location};
 
@@ -449,14 +450,36 @@ impl SyncPreview {
     pub fn set_action(&mut self, action: SyncAction) -> usize {
         let keep = self.cursor_row();
         let mut changed = 0;
+        let mut set = Vec::new();
         for row in self.targets() {
             if self.can_set(row, action) && self.plan.rows[row].action != action {
                 self.plan.rows[row].action = action;
-                changed += 1;
+                set.push(row);
             }
         }
+        changed += set.len() + self.resolve(&set);
         self.refresh(keep);
         changed
+    }
+
+    /// Remove the actions that conflict with the new actions of the rows
+    /// `set`. A delete of a directory and a copy into it conflict. The
+    /// new action stays. The result is the number of rows that changed.
+    fn resolve(&mut self, set: &[usize]) -> usize {
+        let mut cleared = 0;
+        for &new in set {
+            for other in 0..self.plan.rows.len() {
+                let (n, o) = (&self.plan.rows[new], &self.plan.rows[other]);
+                if n.action == SyncAction::None || o.action == SyncAction::None {
+                    continue;
+                }
+                if delete_undoes_copy(n, o) || delete_undoes_copy(o, n) {
+                    self.plan.rows[other].action = SyncAction::None;
+                    cleared += 1;
+                }
+            }
+        }
+        cleared
     }
 
     /// True when a delete needs the side from the user: the direction
@@ -477,6 +500,7 @@ impl SyncPreview {
     pub fn set_delete(&mut self, side: Option<Side>) -> usize {
         let keep = self.cursor_row();
         let mut changed = 0;
+        let mut set = Vec::new();
         for row in self.targets() {
             let r = &self.plan.rows[row];
             let side = match self.settings.opts.direction {
@@ -494,9 +518,10 @@ impl SyncPreview {
             };
             if self.can_set(row, action) && self.plan.rows[row].action != action {
                 self.plan.rows[row].action = action;
-                changed += 1;
+                set.push(row);
             }
         }
+        changed += set.len() + self.resolve(&set);
         self.refresh(keep);
         changed
     }
@@ -574,7 +599,7 @@ pub fn time_text(t: SystemTime) -> String {
 mod tests {
     use super::*;
     use std::ffi::OsStr;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use tuifile_core::Entry;
     use tuifile_core::sync::SyncState as S;
 
@@ -681,6 +706,66 @@ mod tests {
         assert_eq!(p.set_action(SyncAction::CopyRight), 0);
         assert_eq!(p.set_action(SyncAction::None), 1);
         assert_eq!(p.counts().copies, 2);
+    }
+
+    /// The directory `sub` on both sides and the file `sub/a.txt` only on
+    /// the left, with a copy to the right. All rows show.
+    fn sub_with_a_copy() -> SyncPreview {
+        let mut sub = row("sub", true, true, S::Equal, SyncAction::None);
+        sub.left = Some(ent("sub", EntryKind::Dir, 0));
+        sub.right = Some(ent("sub", EntryKind::Dir, 0));
+        let mut p = preview(
+            Direction::LeftToRight,
+            vec![
+                sub,
+                row("sub/a.txt", true, false, S::LeftOnly, SyncAction::CopyRight),
+            ],
+        );
+        p.toggle_filter(0);
+        p.home_end(false);
+        p
+    }
+
+    // Issue 18: a delete of a directory removes the copies into it.
+    #[test]
+    fn delete_of_a_directory_removes_the_copies_into_it() {
+        let mut p = sub_with_a_copy();
+        assert_eq!(p.cursor_row(), Some(0));
+        // The delete and the removed copy.
+        assert_eq!(p.set_delete(None), 2);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteRight);
+        assert_eq!(p.plan.rows[1].action, SyncAction::None);
+        assert!(
+            p.job()
+                .rows
+                .iter()
+                .all(|r| r.path != Path::new("sub/a.txt"))
+        );
+    }
+
+    // Issue 18: a copy into a directory removes the delete of the
+    // directory.
+    #[test]
+    fn copy_into_a_directory_removes_its_delete() {
+        let mut p = sub_with_a_copy();
+        p.set_delete(None);
+        p.move_cursor(1);
+        assert_eq!(p.cursor_row(), Some(1));
+        assert_eq!(p.set_action(SyncAction::CopyRight), 2);
+        assert_eq!(p.plan.rows[0].action, SyncAction::None);
+        assert_eq!(p.plan.rows[1].action, SyncAction::CopyRight);
+    }
+
+    // Issue 18: a delete of a directory with marks on the directory and
+    // on the copy. The copy goes.
+    #[test]
+    fn delete_of_marked_rows_keeps_no_copy_into_a_deleted_directory() {
+        let mut p = sub_with_a_copy();
+        p.toggle_mark();
+        p.toggle_mark();
+        p.set_delete(None);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteRight);
+        assert_eq!(p.plan.rows[1].action, SyncAction::None);
     }
 
     #[test]

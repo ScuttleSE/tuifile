@@ -370,6 +370,18 @@ pub fn plan(left: &Tree, right: &Tree, opts: &SyncOptions) -> SyncPlan {
     SyncPlan { rows }
 }
 
+/// True when the delete of `delete` removes the target of the copy of
+/// `copy`. The delete is on the side that the copy writes, and the path
+/// of the delete contains the path of the copy.
+pub fn delete_undoes_copy(delete: &SyncRow, copy: &SyncRow) -> bool {
+    let same_side = matches!(
+        (delete.action, copy.action),
+        (SyncAction::DeleteRight, SyncAction::CopyRight)
+            | (SyncAction::DeleteLeft, SyncAction::CopyLeft)
+    );
+    same_side && copy.path != delete.path && copy.path.starts_with(&delete.path)
+}
+
 /// True when one root of a sync contains the other root.
 ///
 /// A sync of such roots can copy into its source or delete its source.

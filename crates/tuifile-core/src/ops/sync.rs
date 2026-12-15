@@ -21,6 +21,7 @@
 //! - A delete does not follow links.
 //! - The job never writes to an archive and never deletes in an archive.
 //! - The job refuses two roots where one root contains the other.
+//! - The job refuses a delete of a directory with a copy into it.
 //!
 //! Limits: the copy of a directory that exists only in the source
 //! copies all of its content, also the entries that the filter
@@ -45,7 +46,7 @@ use super::upload::{run_download, run_upload, run_vfs_delete};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
 use crate::location::Location;
-use crate::sync::{SyncAction, SyncRow, WalkOptions, roots_overlap, walk};
+use crate::sync::{SyncAction, SyncRow, WalkOptions, delete_undoes_copy, roots_overlap, walk};
 use crate::vfs::{DEFAULT_BATCH, VfsError};
 
 /// The number of entries that the job checks and then deletes together.
@@ -274,6 +275,7 @@ impl Runner<'_> {
             .filter(|r| matches!(r.action, SyncAction::DeleteRight | SyncAction::DeleteLeft))
             .collect();
         self.check_roots()?;
+        self.check_conflicts(&copies, &deletes)?;
         self.check_targets(&copies, &deletes)?;
         self.copy_phase(&copies)?;
         self.delete_phase(&deletes)
@@ -331,6 +333,29 @@ impl Runner<'_> {
                 "one directory contains the other: {} and {}",
                 job.left.display(),
                 job.right.display()
+            )),
+        };
+        self.w.error(&e);
+        Err(Stop)
+    }
+
+    /// Refuse a plan with a delete of a directory and a copy into the
+    /// same directory. The delete runs after the copy and removes it.
+    fn check_conflicts(&mut self, copies: &[&SyncRow], deletes: &[&SyncRow]) -> Flow {
+        let Some((d, c)) = deletes.iter().find_map(|d| {
+            copies
+                .iter()
+                .find(|c| delete_undoes_copy(d, c))
+                .map(|c| (d, c))
+        }) else {
+            return Ok(());
+        };
+        let e = OpError::Io {
+            op: "synchronize",
+            path: c.path.clone(),
+            source: io::Error::other(format!(
+                "the plan deletes {} after the copy into it",
+                d.path.display()
             )),
         };
         self.w.error(&e);
@@ -1397,5 +1422,39 @@ mod tests {
         assert!(!rep.stopped, "{:?}", h.errors);
         assert_eq!(read(&t, "ab/x").as_deref(), Some("x"));
         assert!(!t.join("ab/y").exists());
+    }
+
+    // Issue 18: a plan with a delete of a directory and a copy into it.
+    // The job refuses it before a write. The order of the rows has no
+    // effect.
+    #[test]
+    fn delete_of_a_copy_target_is_refused() {
+        for reverse in [false, true] {
+            let f = fx();
+            put(f.l.path(), "sub/a.txt", "a");
+            put(f.r.path(), "sub/keep", "k");
+            put(f.l.path(), "sub/keep", "k");
+            let mut job = local_job(
+                &f,
+                opts(Direction::LeftToRight, false),
+                WalkOptions::default(),
+            );
+            let sub = job
+                .rows
+                .iter_mut()
+                .find(|r| r.path == Path::new("sub"))
+                .unwrap();
+            sub.action = SyncAction::DeleteRight;
+            assert!(job.rows.iter().any(|r| r.action == SyncAction::CopyRight));
+            if reverse {
+                job.rows.reverse();
+            }
+            let before = snapshot(f.r.path());
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{reverse}");
+            assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+            assert_eq!(snapshot(f.r.path()), before, "{reverse}");
+        }
     }
 }
