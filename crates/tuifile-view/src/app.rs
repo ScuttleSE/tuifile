@@ -126,6 +126,18 @@ impl ViewState {
     }
 }
 
+impl ViewState {
+    /// Close the encoding menu and use `encoding` for the next load.
+    /// The offsets of the current match are not valid in the new text.
+    /// Thus the function forgets the match. It keeps the query.
+    fn select_encoding(&mut self, encoding: Option<&'static encoding_rs::Encoding>) {
+        self.menu_open = false;
+        self.encoding = encoding;
+        self.current = None;
+        self.text.reveal = None;
+    }
+}
+
 /// The viewer application.
 pub struct ViewerApp {
     messages: Receiver<Message>,
@@ -871,8 +883,8 @@ impl ViewerApp {
             }
         }
         if accept {
-            self.view.menu_open = false;
-            self.view.encoding = encodings::encoding_at(self.view.menu_selected);
+            self.view
+                .select_encoding(encodings::encoding_at(self.view.menu_selected));
             if let Some(location) = self.location.clone() {
                 self.start_load(ctx, location);
             }
@@ -1076,5 +1088,32 @@ impl eframe::App for ViewerApp {
             let area = ctx.content_rect();
             self.search_dialog(&ctx, area, cell);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoding_change_forgets_the_match_and_keeps_the_query() {
+        let mut view = ViewState::new(true, false);
+        view.query = "ABCDEFGH".into();
+        let m = Match {
+            line: 0,
+            start: 16,
+            end: 24,
+        };
+        view.current = Some(m);
+        view.text.reveal = Some(m);
+        view.menu_open = true;
+        view.select_encoding(Some(encoding_rs::WINDOWS_1252));
+        assert!(!view.menu_open);
+        assert_eq!(view.encoding, Some(encoding_rs::WINDOWS_1252));
+        assert_eq!(view.query, "ABCDEFGH");
+        // The offsets are not valid in the new text. The next search
+        // starts again from the top line in the two directions.
+        assert_eq!(view.current, None);
+        assert_eq!(view.text.reveal, None);
     }
 }

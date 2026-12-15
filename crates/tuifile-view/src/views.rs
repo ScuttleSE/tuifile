@@ -410,7 +410,8 @@ fn build_job(
             .find(|x| x.end as usize > a)
             .map_or(p.fg, |x| Color32::from_rgb(x.rgb[0], x.rgb[1], x.rgb[2]));
         let mut background = Color32::TRANSPARENT;
-        if current.is_some_and(|(x, y)| a >= x && b <= y) {
+        // The current match must also be a match in this text.
+        if current.is_some_and(|(x, y)| a >= x && b <= y && matches.contains(&(x, y))) {
             background = p.accent;
             color = p.bg;
         } else if matches.iter().any(|&(x, y)| a >= x && b <= y) {
@@ -758,6 +759,45 @@ mod tests {
             .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
             .collect();
         assert_eq!(marked, "MARKER");
+    }
+
+    #[test]
+    fn stale_current_match_gets_no_highlight() {
+        // F8 changed "éééé12345678ABCDEFGH" to Windows-1252. The old
+        // match [16, 24) now covers "12345678". The real match moved.
+        let (text, _) = crate::load::text::decode_text_with(
+            "éééé12345678ABCDEFGH".as_bytes(),
+            Some(encoding_rs::WINDOWS_1252),
+        );
+        let doc = TextDoc::new(text.clone());
+        let doc_rows = wrap_rows(&doc, 8);
+        let line = row_line(&doc, doc_rows[0], true);
+        let needle = search::Needle::new("ABCDEFGH");
+        let p = Palette::default();
+        let font = FontId::monospace(12.0);
+        let mut marked = Vec::new();
+        for &row in &doc_rows {
+            let matches = row_matches(&line, row, &needle);
+            let job = build_job(
+                &doc,
+                &line,
+                row,
+                None,
+                0,
+                &font,
+                p,
+                &matches,
+                Some((16, 24)),
+            );
+            let current = job
+                .sections
+                .iter()
+                .filter(|s| s.format.background == p.accent)
+                .map(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].to_string());
+            marked.extend(current);
+        }
+        assert_eq!(&line[16..24], "12345678");
+        assert!(marked.is_empty(), "{marked:?}");
     }
 
     #[test]
