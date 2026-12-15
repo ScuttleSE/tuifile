@@ -798,8 +798,11 @@ impl Tab {
         if let Some(staged) = staged {
             self.finish_staged(staged);
         }
-        self.select_name = None;
-        self.select_row = None;
+        // A sort that runs adds the last entries. It places the cursor.
+        if !self.sort_in_flight {
+            self.select_name = None;
+            self.select_row = None;
+        }
         self.restore_marks = None;
         if let Some(t) = self.load_started.take() {
             tracing::info!(
@@ -893,6 +896,10 @@ impl Tab {
         if self.sort_dirty {
             self.sort_dirty = false;
             self.request_sort(show_hidden);
+        }
+        if !self.loading && !self.sort_in_flight {
+            self.select_name = None;
+            self.select_row = None;
         }
         true
     }
@@ -1748,6 +1755,38 @@ mod tests {
             .collect();
         assert!(names.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(t.visible_stats(false).files, 20_000);
+    }
+
+    #[test]
+    fn selection_waits_for_a_pending_sort() {
+        let all = many(6_000);
+        let target = all[5_999].name().to_os_string();
+        // `done_first`: the read ends before the result of the last sort.
+        for done_first in [true, false] {
+            let mut t = tab_at("/x", vec![file("f", 1)]);
+            let g = t.begin_navigate(Location::local("/y"), Some(target.clone()));
+            t.apply_batch(g, all[..5_000].to_vec(), false);
+            let first = t.take_sort_job().expect("first job");
+            // The last batch arrives while the first sort runs.
+            t.apply_batch(g, all[5_000..].to_vec(), false);
+            let (jg, seq) = (first.generation, first.sort_seq);
+            assert!(t.apply_sort(jg, seq, first.run(), false));
+            let last = t.take_sort_job().expect("last job");
+            if done_first {
+                assert!(t.finish_load(g));
+            }
+            let (jg, seq) = (last.generation, last.sort_seq);
+            assert!(t.apply_sort(jg, seq, last.run(), false));
+            if !done_first {
+                assert!(t.finish_load(g));
+            }
+            assert!(!t.is_sorting());
+            assert_eq!(
+                t.cursor_entry().map(|e| e.name().to_os_string()),
+                Some(target.clone()),
+                "done_first = {done_first}"
+            );
+        }
     }
 
     #[test]
