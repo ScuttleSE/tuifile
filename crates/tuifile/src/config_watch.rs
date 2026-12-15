@@ -54,6 +54,7 @@ impl ConfigWatch {
             file: dir.join(name),
             dir,
             watched: None,
+            failed: None,
         };
         // A file that exists at the start is not a change.
         target.update();
@@ -76,6 +77,7 @@ struct Watched {
     id: (u64, u64),
 }
 
+/// The watcher and the paths that it must watch.
 struct Target {
     watcher: RecommendedWatcher,
     /// The config file.
@@ -83,8 +85,12 @@ struct Target {
     /// The directory of the config file.
     dir: PathBuf,
     watched: Option<Watched>,
+    /// The last path that the watcher cannot watch. It prevents a
+    /// log message at each try.
+    failed: Option<PathBuf>,
 }
 
+/// The device and the inode of a directory. Other types give `None`.
 fn dir_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
     std::fs::metadata(path)
@@ -112,13 +118,22 @@ impl Target {
         {
             return false;
         }
-        if let Some(old) = self.watched.take() {
-            // The watch of a removed directory is gone already.
+        // A watch of the same path is gone already. Remove it first,
+        // because the new watch uses the same path.
+        if let Some(old) = self.watched.take_if(|w| w.path == path) {
             let _ = self.watcher.unwatch(&old.path);
         }
         if let Err(e) = self.watcher.watch(&path, RecursiveMode::NonRecursive) {
-            tracing::info!("cannot watch {}: {e}", path.display());
+            if self.failed.as_ref() != Some(&path) {
+                tracing::info!("cannot watch {}: {e}", path.display());
+                self.failed = Some(path);
+            }
             return false;
+        }
+        self.failed = None;
+        // Keep the old watch until the new watch starts.
+        if let Some(old) = self.watched.take() {
+            let _ = self.watcher.unwatch(&old.path);
         }
         let at_dir = path == self.dir;
         self.watched = Some(Watched { path, id });
