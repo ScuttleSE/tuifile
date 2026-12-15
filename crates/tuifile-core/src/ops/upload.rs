@@ -174,7 +174,16 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
             }
             for child in children.into_iter().rev() {
                 let location = item.location.join(child.name());
-                let (id, stamp) = local_ids(&location, child.kind() == EntryKind::Dir)?;
+                let (id, stamp) = match local_ids(&location, child.kind() == EntryKind::Dir) {
+                    Ok(ids) => ids,
+                    // Another program removed the child after `read_dir`.
+                    Err(OpError::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 stack.push(Item {
                     id,
                     stamp,
@@ -1682,5 +1691,78 @@ mod tests {
         assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
         assert_eq!(read(e.r().join("a")), "changed and longer");
         assert!(e.l().join("a").exists());
+    }
+
+    /// A local VFS that adds one entry to each directory list. The entry
+    /// has the name `ghost`. Thus a child disappears between `read_dir`
+    /// and the read of its metadata.
+    #[derive(Debug)]
+    struct Ghost(&'static str);
+
+    #[async_trait]
+    impl Vfs for Ghost {
+        fn id(&self) -> &str {
+            "ghost"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            path: &Path,
+            batch: usize,
+        ) -> tokio::sync::mpsc::Receiver<VfsResult<Vec<Entry>>> {
+            let mut inner = crate::vfs::LocalVfs.read_dir(path, batch);
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            let ghost = self.0;
+            tokio::spawn(async move {
+                while let Some(b) = inner.recv().await {
+                    let _ = tx.send(b).await;
+                }
+                let e = Entry::new(std::ffi::OsStr::new(ghost), EntryKind::File, 1, 0, 0, 0o644);
+                let _ = tx.send(Ok(vec![e])).await;
+            });
+            rx
+        }
+        async fn metadata(&self, p: &Path) -> VfsResult<Entry> {
+            crate::vfs::LocalVfs.metadata(p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::LocalVfs.open_read(p).await
+        }
+    }
+
+    // Issue 71: a child that disappears during the scan.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_skips_a_child_that_disappears_during_the_scan() {
+        let e = env().await;
+        let d = e.l().join("d");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        std::fs::write(d.join("sub/b"), "beta").unwrap();
+        let src = Location::new(Arc::new(Ghost("ghost")), &d);
+        let (r, s) = up(vec![src], e.remote("/"), Mode::Move, Script::default()).await;
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert!(!r.stopped);
+        assert_eq!(read(e.r().join("d/a")), "alpha");
+        assert_eq!(read(e.r().join("d/sub/b")), "beta");
+        assert!(!e.r().join("d/ghost").exists());
+        assert!(!d.exists());
+
+        // Another read error still stops the scan of the tree. The path
+        // of the child goes through a file, thus the error is ENOTDIR.
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        let src = Location::new(Arc::new(Ghost("a/x")), &d);
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            ..Script::default()
+        };
+        let (_, s) = up(vec![src], e.remote("/new"), Mode::Move, s).await;
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert_eq!(read(d.join("a")), "alpha");
     }
 }
