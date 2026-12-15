@@ -699,7 +699,9 @@ impl Runner<'_> {
                 return Ok(Check::Go);
             }
             let path = &loc.path;
-            match self.w.ask_changed(|h| h.delete_changed(path, walked, &now)) {
+            // The question shows the last state that the user saw.
+            let seen = &expected;
+            match self.w.ask_changed(|h| h.delete_changed(path, seen, &now)) {
                 ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => expected = now,
                 ConflictChoice::Stop => return Err(Stop),
                 _ => {
