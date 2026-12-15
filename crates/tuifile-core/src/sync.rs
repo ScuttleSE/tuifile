@@ -377,6 +377,20 @@ fn state_of_pair(l: &Entry, r: &Entry, opts: &SyncOptions) -> SyncState {
 /// Make the plan for two trees. This function does no file system
 /// operations.
 pub fn plan(left: &Tree, right: &Tree, opts: &SyncOptions) -> SyncPlan {
+    plan_owned(left.clone(), right.clone(), opts)
+}
+
+/// Make the plan like [`plan`]. The plan keeps the two trees and does
+/// not copy them.
+pub fn plan_owned(left: Tree, right: Tree, opts: &SyncOptions) -> SyncPlan {
+    let rows = plan_rows(&left, &right, opts);
+    SyncPlan {
+        rows,
+        trees: Arc::new([left, right]),
+    }
+}
+
+fn plan_rows(left: &Tree, right: &Tree, opts: &SyncOptions) -> Vec<SyncRow> {
     let errors: BTreeSet<&Path> = left
         .errors
         .iter()
@@ -415,10 +429,7 @@ pub fn plan(left: &Tree, right: &Tree, opts: &SyncOptions) -> SyncPlan {
             action: action_for(state, opts),
         });
     }
-    SyncPlan {
-        rows,
-        trees: Arc::new([left.clone(), right.clone()]),
-    }
+    rows
 }
 
 /// True when the delete of `delete` removes the target of the copy of

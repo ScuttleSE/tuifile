@@ -606,10 +606,13 @@ impl Runner<'_> {
             }
             match preview {
                 None => files.push((top.join(p), now.clone())),
-                Some(m) => match m.get(p) {
-                    Some(walked) => files.push((top.join(p), walked.clone())),
-                    None => self.report.skipped += 1,
-                },
+                // An entry that is not in the preview stays. It is not a
+                // skip: the user saw no question for it.
+                Some(m) => {
+                    if let Some(walked) = m.get(p) {
+                        files.push((top.join(p), walked.clone()));
+                    }
+                }
             }
         }
         self.delete_files(files)?;
@@ -1514,5 +1517,27 @@ mod tests {
                 assert!(!r.join("extra/deep/old").exists(), "{answer:?}");
             }
         }
+    }
+
+    // Issue 17: a directory of the preview that is now a file. The job
+    // does not delete the file without a new approval.
+    #[test]
+    fn directory_that_became_a_file_after_the_preview_stays() {
+        let f = fx();
+        put(f.r.path(), "extra/sub/x", "x");
+        put(f.r.path(), "extra/y", "y");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::remove_dir_all(f.r.path().join("extra/sub")).unwrap();
+        put(f.r.path(), "extra/sub", "a file now");
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!(read(f.r.path(), "extra/sub").as_deref(), Some("a file now"));
+        assert!(!f.r.path().join("extra/y").exists());
     }
 }

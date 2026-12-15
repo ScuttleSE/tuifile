@@ -2857,7 +2857,7 @@ impl App {
                 return;
             }
         };
-        let plan = tuifile_core::sync::plan(&l, &r, &run.settings.opts);
+        let plan = tuifile_core::sync::plan_owned(l, r, &run.settings.opts);
         let checked = plan.check_rows();
         if checked.is_empty() {
             self.open_sync_preview(run, plan);
