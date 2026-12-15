@@ -27,6 +27,7 @@ use super::run::{ConflictChoice, ErrorChoice, Handler, Mode, Progress, Report};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
 use crate::location::Location;
+use crate::vfs::local::make_entry;
 use crate::vfs::{DEFAULT_BATCH, VfsError, VfsWriter};
 
 /// The size of the read buffer.
@@ -122,9 +123,11 @@ type LocalIds = (Option<(u64, u64)>, Option<Stamp>);
 /// The device and the inode of a local source, and its [`Stamp`] when
 /// it is not a directory. Both are `None` for other VFS. A directory has
 /// no stamp, because a removal of its content changes it. One read
-/// gives both values. A failed read is an error, thus a move never
-/// removes a local file without a stamp.
-fn local_ids(location: &Location, dir: bool) -> Result<LocalIds, OpError> {
+/// gives both values and replaces `entry`. Thus the metadata, the
+/// identity and the stamp come from one version of the source. A failed
+/// read is an error, thus a move never removes a local file without a
+/// stamp.
+fn local_ids(location: &Location, entry: &mut Entry) -> Result<LocalIds, OpError> {
     use std::os::unix::fs::MetadataExt;
     if !location.is_local() {
         return Ok((None, None));
@@ -134,7 +137,11 @@ fn local_ids(location: &Location, dir: bool) -> Result<LocalIds, OpError> {
         path: location.path.clone(),
         source: e,
     })?;
-    Ok((Some((m.dev(), m.ino())), (!dir).then(|| Stamp::of(&m))))
+    *entry = make_entry(entry.name().into(), &location.path, &m);
+    Ok((
+        Some((m.dev(), m.ino())),
+        (!m.is_dir()).then(|| Stamp::of(&m)),
+    ))
 }
 
 /// Read the tree of `src`. Directories come before their content. The
@@ -147,11 +154,11 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
             source: std::io::Error::other("the path has no name"),
         });
     };
-    let entry = rt
+    let mut entry = rt
         .block_on(src.vfs.metadata(&src.path))
         .map_err(vfs_error("read", &src.path))?;
     let mut items = Vec::new();
-    let (id, stamp) = local_ids(src, entry.kind() == EntryKind::Dir)?;
+    let (id, stamp) = local_ids(src, &mut entry)?;
     let mut stack = vec![Item {
         location: src.clone(),
         rel: PathBuf::from(name),
@@ -172,9 +179,9 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
             while let Some(batch) = rx.blocking_recv() {
                 children.extend(batch.map_err(vfs_error("read", &item.location.path))?);
             }
-            for child in children.into_iter().rev() {
+            for mut child in children.into_iter().rev() {
                 let location = item.location.join(child.name());
-                let (id, stamp) = match local_ids(&location, child.kind() == EntryKind::Dir) {
+                let (id, stamp) = match local_ids(&location, &mut child) {
                     Ok(ids) => ids,
                     // Another program removed the child after `read_dir`.
                     Err(OpError::Io { source, .. })
@@ -554,9 +561,11 @@ impl<'a> Runner<'a> {
     /// checks the stamp of the uploaded content.
     fn refresh(&mut self, item: &mut Item) -> Result<(), OpError> {
         let path = &item.location.path;
-        let entry = self
+        let mut entry = self
             .block(item.location.vfs.metadata(path))
-            .map_err(vfs_error("read", path))?;
+            .map_err(vfs_error("read", path))?
+            .with_name(item.entry.name());
+        let (id, stamp) = local_ids(&item.location, &mut entry)?;
         if entry.kind() != EntryKind::File {
             return Err(OpError::Io {
                 op: "read",
@@ -564,11 +573,9 @@ impl<'a> Runner<'a> {
                 source: std::io::Error::other("the source is not a file"),
             });
         }
-        let (id, stamp) = local_ids(&item.location, false)?;
         self.progress.bytes_total =
             self.progress.bytes_total.saturating_sub(item.entry.size()) + entry.size();
-        let name = item.entry.name().to_os_string();
-        item.entry = entry.with_name(name);
+        item.entry = entry;
         item.id = id;
         item.stamp = stamp;
         Ok(())
@@ -1467,7 +1474,15 @@ mod tests {
         std::fs::write(d.join("x"), "original").unwrap();
         // A failed read of the metadata gives an error in the scan.
         let gone = Location::local(e.l().join("gone"));
-        assert!(local_ids(&gone, false).is_err());
+        let mut entry = Entry::new(
+            std::ffi::OsStr::new("gone"),
+            EntryKind::File,
+            0,
+            0,
+            0,
+            0o644,
+        );
+        assert!(local_ids(&gone, &mut entry).is_err());
         let rt = Handle::current();
         let dest = e.remote("/");
         let (srcs, errors) = tokio::task::spawn_blocking(move || {
@@ -1856,5 +1871,84 @@ mod tests {
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(read(e.r().join("d/x")), "changed and longer");
         assert_eq!(read(e.l().join("d/x")), "changed and longer edit");
+    }
+
+    /// A local VFS that replaces the file `path` with the file `with`
+    /// after the second read of the metadata of `path`. The read gives
+    /// the metadata of the old file.
+    #[derive(Debug)]
+    struct Swap {
+        path: PathBuf,
+        with: PathBuf,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Vfs for Swap {
+        fn id(&self) -> &str {
+            "swap"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            batch: usize,
+        ) -> tokio::sync::mpsc::Receiver<VfsResult<Vec<Entry>>> {
+            crate::vfs::LocalVfs.read_dir(p, batch)
+        }
+        async fn metadata(&self, p: &Path) -> VfsResult<Entry> {
+            let r = crate::vfs::LocalVfs.metadata(p).await;
+            if p == self.path && self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                std::fs::rename(&self.with, &self.path).unwrap();
+            }
+            r
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::LocalVfs.open_read(p).await
+        }
+    }
+
+    // Issue 83: a Retry uses one read for the metadata and the stamp.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_uses_one_read_for_the_metadata_and_the_stamp() {
+        let e = env().await;
+        let f = e.l().join("f");
+        let with = e.l().join("with");
+        std::fs::write(&f, "first").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&with, "replacement-123456").unwrap();
+        std::fs::set_permissions(&with, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let vfs = Swap {
+            path: f.clone(),
+            with,
+            reads: Default::default(),
+        };
+        let s = Script {
+            retry_once: true,
+            error: Some(ErrorChoice::Skip),
+            grow: Some(f.clone()),
+            ..Script::default()
+        };
+        let src = Location::new(Arc::new(vfs), &f);
+        let (_, s) = up(vec![src], e.remote("/"), Mode::Move, s).await;
+        let target = e.r().join("f");
+        if target.exists() {
+            let mode = std::fs::metadata(&target).unwrap().mode() & 0o777;
+            let data = read(&target);
+            let expect = if data == "replacement-123456" {
+                0o600
+            } else {
+                0o644
+            };
+            assert_eq!(mode, expect, "{data:?} {:?}", s.errors);
+        }
+        if !f.exists() {
+            assert!(target.exists(), "{:?}", s.errors);
+        }
     }
 }

@@ -1,6 +1,6 @@
 //! The VFS trait. A VFS gives access to a tree of files.
 
-mod local;
+pub(crate) mod local;
 mod search;
 
 use std::fmt;
