@@ -4386,6 +4386,9 @@ impl App {
                 if !self.valid_name(text) {
                     return;
                 }
+                if unchanged_name(&from.path, text) {
+                    return;
+                }
                 let to = from.path.with_file_name(text);
                 if to == from.path {
                     return;
@@ -4424,6 +4427,11 @@ impl App {
             }
             (Purpose::Rename { from }, Some(0)) => {
                 if !self.valid_name(text) {
+                    return;
+                }
+                // The input shows a name that is not UTF-8 with
+                // replacement characters. The unchanged text keeps the name.
+                if unchanged_name(&from, text) {
                     return;
                 }
                 let to = from.with_file_name(text);
@@ -5528,6 +5536,12 @@ impl App {
         tokio::task::yield_now().await;
         Ok(())
     }
+}
+
+/// True when `text` is the name of `path` as the rename dialog shows it.
+fn unchanged_name(path: &Path, text: &str) -> bool {
+    path.file_name()
+        .is_some_and(|n| n.to_string_lossy() == text)
 }
 
 #[cfg(test)]
@@ -6941,6 +6955,38 @@ mod tests {
         .expect("join");
         assert!(matches!(line, Message::Show { focus: true, .. }));
         assert!(!is_image_name(OsStr::new("a.txt")));
+    }
+
+    // Issue 21: Enter without an edit keeps a name that is not UTF-8.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unchanged_rename_keeps_a_non_utf8_name() {
+        use crossterm::event::KeyCode;
+        use std::os::unix::ffi::OsStrExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let name = OsStr::from_bytes(b"bad\xff.txt");
+        std::fs::write(dir.path().join(name), b"x").expect("write");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        app.handle_action(Action::CursorDown);
+        for inline in [true, false] {
+            if inline {
+                app.open_rename();
+                assert!(app.inline_rename.is_some());
+                app.handle_action(Action::InlineRename(DialogAction::Confirm));
+            } else {
+                app.open_rename_dialog();
+                assert_eq!(app.dialogs.len(), 1);
+                app.handle_input(key(KeyCode::Enter));
+            }
+            assert!(app.jobs.is_idle(), "inline: {inline}");
+            run_jobs(&mut app, &mut rx).await;
+            let names: Vec<_> = std::fs::read_dir(dir.path())
+                .expect("read")
+                .map(|e| e.expect("entry").file_name())
+                .collect();
+            assert_eq!(names, vec![name.to_os_string()], "inline: {inline}");
+        }
     }
 
     // Issue 14: F5 and F6 keep a final space in the default destination.
