@@ -7,6 +7,7 @@
 //! the end, it makes the [`SyncJob`] for the job queue.
 
 use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use tuifile_core::compare::Method;
@@ -465,18 +466,50 @@ impl SyncPreview {
     /// Remove the actions that conflict with the new actions of the rows
     /// `set`. A delete of a directory and a copy into it conflict. The
     /// new action stays. The result is the number of rows that changed.
+    ///
+    /// The rows are in the order of the paths. Thus the rows below a
+    /// directory follow its row, and a binary search finds a parent.
     fn resolve(&mut self, set: &[usize]) -> usize {
         let mut cleared = 0;
         for &new in set {
-            for other in 0..self.plan.rows.len() {
-                let (n, o) = (&self.plan.rows[new], &self.plan.rows[other]);
-                if n.action == SyncAction::None || o.action == SyncAction::None {
-                    continue;
+            let n = &self.plan.rows[new];
+            match n.action {
+                SyncAction::DeleteLeft | SyncAction::DeleteRight => {
+                    let mut j = new + 1;
+                    while let Some(o) = self.plan.rows.get(j) {
+                        if !o.path.starts_with(&self.plan.rows[new].path) {
+                            break;
+                        }
+                        if delete_undoes_copy(&self.plan.rows[new], o) {
+                            self.plan.rows[j].action = SyncAction::None;
+                            cleared += 1;
+                        }
+                        j += 1;
+                    }
                 }
-                if delete_undoes_copy(n, o) || delete_undoes_copy(o, n) {
-                    self.plan.rows[other].action = SyncAction::None;
-                    cleared += 1;
+                SyncAction::CopyLeft | SyncAction::CopyRight => {
+                    let parents: Vec<PathBuf> = n
+                        .path
+                        .ancestors()
+                        .skip(1)
+                        .filter(|a| !a.as_os_str().is_empty())
+                        .map(Path::to_path_buf)
+                        .collect();
+                    for a in parents {
+                        let Ok(k) = self
+                            .plan
+                            .rows
+                            .binary_search_by(|r| r.path.as_path().cmp(a.as_path()))
+                        else {
+                            continue;
+                        };
+                        if delete_undoes_copy(&self.plan.rows[k], &self.plan.rows[new]) {
+                            self.plan.rows[k].action = SyncAction::None;
+                            cleared += 1;
+                        }
+                    }
                 }
+                SyncAction::None | SyncAction::Error => {}
             }
         }
         cleared
@@ -769,6 +802,34 @@ mod tests {
         assert_eq!(p.set_delete(Some(Side::Left)), 1);
         assert_eq!(p.plan.rows[0].action, SyncAction::DeleteLeft);
         assert_eq!(p.plan.rows[1].action, SyncAction::CopyRight);
+    }
+
+    // Issue 35: bulk edits in a large preview. The check of conflicts
+    // must not compare each changed row with each row.
+    #[test]
+    fn bulk_edits_of_a_large_preview_are_fast() {
+        let rows = (0..200_000)
+            .map(|i| {
+                row(
+                    &format!("f{i:06}"),
+                    true,
+                    true,
+                    S::Different,
+                    SyncAction::CopyRight,
+                )
+            })
+            .collect();
+        let mut p = preview(Direction::LeftToRight, rows);
+        for _ in 0..20_000 {
+            p.toggle_mark();
+        }
+        assert_eq!(p.mark_count(), 20_000);
+        let start = std::time::Instant::now();
+        assert_eq!(p.set_action(SyncAction::None), 20_000);
+        assert_eq!(p.set_action(SyncAction::CopyRight), 20_000);
+        assert_eq!(p.set_delete(None), 20_000);
+        let took = start.elapsed();
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     // Issue 18: a delete of a directory with marks on the directory and
