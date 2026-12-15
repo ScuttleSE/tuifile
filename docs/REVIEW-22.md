@@ -6,9 +6,9 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through J are complete. Next: group K, then group L.** Check Gitea for the next PR.
+**Groups A through K are complete. Next: group L.** Check Gitea for the next PR.
 The [implementation handoff](handoff/0105-implementation-agent.md) tells how to start.
-The [reviewer handoff](handoff/0104-reviewer.md) gives the status after group J.
+The [reviewer handoff](handoff/0106-reviewer.md) gives the status after group K.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -24,7 +24,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | H | Follow-ups from group F | #59, #62, #66 | [Merged PR #65](https://git.hemmalab.se/scuttle/tuifile/pulls/65) |
 | I | Remote transfers | #29, #26, #70, #69 | [Merged PR #68](https://git.hemmalab.se/scuttle/tuifile/pulls/68) |
 | J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39, #77, #78, #79 | [Merged PR #76](https://git.hemmalab.se/scuttle/tuifile/pulls/76) |
-| K | Follow-ups from group I | #71, #67 | `fix/review-22-upload` |
+| K | Follow-ups from group I | #71, #67, #83 | [Merged PR #82](https://git.hemmalab.se/scuttle/tuifile/pulls/82) |
 | L | Follow-ups from group J and a test | #74, #73, #72, #80, #75 | `fix/review-22-sync-2` |
 
 ## Instructions for the independent reviewer
@@ -297,18 +297,20 @@ disposable directories. Ask Opus to review each change to the sync job.
 
 ## K. Follow-ups from group I
 
-Do this group after group J. Use the test server of
-`crates/tuifile-core/src/ops/upload.rs`. Ask Opus to review the
-changes, because they change the move code.
+The [second review of PR 82](https://git.hemmalab.se/scuttle/tuifile/pulls/82#issuecomment-2572)
+confirmed the fix for issue 83 with the test server in `crates/tuifile-core/src/ops/upload.rs`.
+Two separate issues remain: [progress after a failed rename](https://git.hemmalab.se/scuttle/tuifile/issues/81)
+and [a test that can pass without an upload](https://git.hemmalab.se/scuttle/tuifile/issues/84).
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
 | Medium | [#71](https://git.hemmalab.se/scuttle/tuifile/issues/71) Skip a child that disappears during the scan. | Remove a child between `read_dir` and the read of its metadata. Check that the other entries move. Check that other read errors still stop the tree. |
 | Medium | [#67](https://git.hemmalab.se/scuttle/tuifile/issues/67) Let a Retry upload a changed source. | Change a source during the upload. Select Retry. Check that the server has the new content. Check that the removal uses the stamp of the uploaded content. |
+| High | [#83](https://git.hemmalab.se/scuttle/tuifile/issues/83) Keep the permissions of a replacement file. | Replace a file with another file of the same size during Retry and the initial scan. Check the bytes, mode, time and source removal. |
 
 ## L. Follow-ups from group J
 
-Do this group after Gitea merges group K. Ask Opus to review the
+Include issue 75 even if Gitea lists it without a milestone. Ask Opus to review the
 changes, because they change the sync job. Use `unshare -rm` for
 tests with mounts. The bind mount test in
 `crates/tuifile-core/src/ops/sync.rs` shows the procedure.
