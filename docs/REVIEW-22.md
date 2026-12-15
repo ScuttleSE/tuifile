@@ -6,7 +6,7 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Next review: group G, jobs and panel state.** Groups A through F are complete.
+**Next review: group H, saved connections and config errors.** Groups A through G are complete.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -18,7 +18,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | D | Viewer search and text display | #8, #7, #9, #51 | [Merged PR #50](https://git.hemmalab.se/scuttle/tuifile/pulls/50) |
 | E | Jobs and panel state | #12, #22, #19, #20, #55, #57, #58 | [Merged PR #54](https://git.hemmalab.se/scuttle/tuifile/pulls/54) |
 | F | Saved settings and startup | #23, #11, #24, #25, #61 | [Merged PR #60](https://git.hemmalab.se/scuttle/tuifile/pulls/60) |
-| G | Follow-ups from group E | #56, #53, #52 | `fix/review-22-followups` |
+| G | Follow-ups from group E | #56, #53, #52, #64 | [Merged PR #63](https://git.hemmalab.se/scuttle/tuifile/pulls/63) |
 | H | Follow-ups from group F | #59, #62 | `fix/review-22-config` |
 
 ## Instructions for the independent reviewer
@@ -213,7 +213,7 @@ changes after the preview for issue 17. Test the preview and the executor.
 | Medium | [#20](https://git.hemmalab.se/scuttle/tuifile/issues/20) Preserve marks across a filtered refresh. | Refresh with one mark hidden by a filter. Clear the filter and check both marks. |
 
 The [final review of PR 54](https://git.hemmalab.se/scuttle/tuifile/pulls/54#issuecomment-2078)
-also covers issues 55, 57 and 58. Issues 52, 53 and 56 remain open.
+also covers issues 55, 57 and 58. Group G fixed issues 52, 53 and 56.
 
 ## F. Saved settings and startup
 
@@ -230,17 +230,18 @@ Issues 59 and 62 remain open.
 
 ## G. Follow-ups from group E
 
-Check `fix/review-22-followups` for a PR against `main`. Read each issue and its comments before the review.
+The [second review of PR 63](https://git.hemmalab.se/scuttle/tuifile/pulls/63#issuecomment-2232) confirmed the fix for issue 64.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
 | Medium | [#56](https://git.hemmalab.se/scuttle/tuifile/issues/56) Keep a navigation in another tab at job completion. | Navigate a tab into a subdirectory. Send the job completion before the first batch. Check the new directory. |
 | Low | [#53](https://git.hemmalab.se/scuttle/tuifile/issues/53) Remove a selection request when the tab drops a sort. | Send a stale sort result after the end of the read. Move the cursor. Check that a later sort does not move it. |
 | Low | [#52](https://git.hemmalab.se/scuttle/tuifile/issues/52) Use the device of the parent for a file destination that is a link. | Split, Combine and Pack to a link. VfsDelete and VfsRename of a local link. |
+| Medium | [#64](https://git.hemmalab.se/scuttle/tuifile/issues/64) Keep a cursor move during a refresh. | After `DirDone`, deliver a stale sort. Move the cursor. Check the selection after the valid sort. |
 
 ## H. Follow-ups from group F
 
-Start group H only after the user merges group G.
+Check Gitea for a PR from `fix/review-22-config` to `main`. Read issues 59 and 62 and their comments.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
