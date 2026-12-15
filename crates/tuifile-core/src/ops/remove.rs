@@ -525,8 +525,49 @@ fn delete_all(paths: &[PathBuf], passes: u32, ctl: &Control, handler: &mut dyn H
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::copy_on_write_fs;
+    use super::{Stamp, Unlinked, copy_on_write_fs, remove_rel};
+    use std::fs;
+    use std::io::Write;
+    use std::path::Path;
+
+    /// Remove `a` of two hard links. Then run `edit` on `b` and remove
+    /// `b`. Return the result of the second removal.
+    fn remove_after_edit(edit: impl FnOnce(&Path)) -> (bool, tempfile::TempDir) {
+        let d = tempfile::tempdir().unwrap();
+        let (a, b) = (d.path().join("a"), d.path().join("b"));
+        fs::write(&a, b"same").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        let stamp = Stamp::of(&fs::metadata(&a).unwrap());
+        let mut unlinked = Unlinked::new();
+        let ok = |n: &str, u: &mut Unlinked| {
+            remove_rel(d.path(), Path::new(n), false, None, Some(stamp), Some(u)).is_ok()
+        };
+        assert!(ok("a", &mut unlinked));
+        edit(&b);
+        let r = ok("b", &mut unlinked);
+        (r, d)
+    }
+
+    // Issue 28: the second hard link moves when nothing changed.
+    #[test]
+    fn second_link_is_removed_without_an_edit() {
+        let (ok, d) = remove_after_edit(|_| {});
+        assert!(ok);
+        assert!(fs::read_dir(d.path()).unwrap().next().is_none());
+    }
+
+    // Issue 28: an edit after the first unlink keeps the second link.
+    #[test]
+    fn edit_after_the_first_unlink_keeps_the_second_link() {
+        let (ok, d) = remove_after_edit(|b| {
+            let mut f = fs::OpenOptions::new().append(true).open(b).unwrap();
+            f.write_all(b" edit").unwrap();
+        });
+        assert!(!ok);
+        assert_eq!(fs::read(d.path().join("b")).unwrap(), b"same edit");
+    }
 
     #[test]
     fn copy_on_write_magic_numbers() {
