@@ -1447,16 +1447,16 @@ mod tests {
     // effect.
     #[test]
     fn delete_of_a_copy_target_is_refused() {
-        for reverse in [false, true] {
+        for (reverse, direction) in [
+            (false, Direction::LeftToRight),
+            (true, Direction::LeftToRight),
+            (false, Direction::Both),
+        ] {
             let f = fx();
             put(f.l.path(), "sub/a.txt", "a");
             put(f.r.path(), "sub/keep", "k");
             put(f.l.path(), "sub/keep", "k");
-            let mut job = local_job(
-                &f,
-                opts(Direction::LeftToRight, false),
-                WalkOptions::default(),
-            );
+            let mut job = local_job(&f, opts(direction, false), WalkOptions::default());
             let sub = job
                 .rows
                 .iter_mut()

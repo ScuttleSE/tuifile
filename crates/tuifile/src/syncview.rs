@@ -752,6 +752,25 @@ mod tests {
         assert_eq!(p.plan.rows[1].action, SyncAction::CopyRight);
     }
 
+    // Issue 18: the direction Both. The user selects the side of the
+    // delete.
+    #[test]
+    fn delete_with_a_side_removes_the_copies_into_it() {
+        let mut p = sub_with_a_copy();
+        p.settings.opts.direction = Direction::Both;
+        assert!(p.delete_needs_side());
+        assert_eq!(p.set_delete(Some(Side::Right)), 2);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteRight);
+        assert_eq!(p.plan.rows[1].action, SyncAction::None);
+        // A delete on the left side does not remove a copy to the right.
+        p.move_cursor(1);
+        p.set_action(SyncAction::CopyRight);
+        p.home_end(false);
+        assert_eq!(p.set_delete(Some(Side::Left)), 1);
+        assert_eq!(p.plan.rows[0].action, SyncAction::DeleteLeft);
+        assert_eq!(p.plan.rows[1].action, SyncAction::CopyRight);
+    }
+
     // Issue 18: a delete of a directory with marks on the directory and
     // on the copy. The copy goes.
     #[test]
