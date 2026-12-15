@@ -727,7 +727,7 @@ fn edit_before_a_later_link_copy_keeps_the_older_source() {
                     f.write_all(b"new!").unwrap();
                     // Each call sets the change time. Repeat until the
                     // coarse clock gives a new change time.
-                    loop {
+                    for _ in 0..1_000_000 {
                         f.set_modified(m.modified().unwrap()).unwrap();
                         let n = fs::metadata(&b2).unwrap();
                         if (n.ctime(), n.ctime_nsec()) != (m.ctime(), m.ctime_nsec()) {
@@ -735,6 +735,7 @@ fn edit_before_a_later_link_copy_keeps_the_older_source() {
                         }
                     }
                     let n = fs::metadata(&b2).unwrap();
+                    assert_ne!((n.ctime(), n.ctime_nsec()), (m.ctime(), m.ctime_nsec()));
                     assert_eq!(n.modified().unwrap(), m.modified().unwrap());
                 }
             })),

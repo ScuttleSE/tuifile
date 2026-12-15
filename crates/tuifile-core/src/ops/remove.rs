@@ -439,10 +439,16 @@ pub(super) fn remove_rel(
     {
         let after = Stamp::of_stat(&st);
         let chain = u.entry((after.dev, after.ino)).or_default();
-        if chain.last() != Some(&before) {
-            *chain = vec![before];
+        if (after.size, after.mtime) != (before.size, before.mtime) {
+            // Another program changed the file after the check. No copy
+            // has this content.
+            *chain = vec![after];
+        } else {
+            if chain.last() != Some(&before) {
+                *chain = vec![before];
+            }
+            chain.push(after);
         }
-        chain.push(after);
     }
     Ok(())
 }
@@ -580,7 +586,7 @@ mod tests {
         let mut f = fs::OpenOptions::new().write(true).open(p("c")).unwrap();
         f.write_all(b"new!").unwrap();
         // Repeat until the coarse clock gives a new change time.
-        loop {
+        for _ in 0..1_000_000 {
             f.set_modified(before.modified().unwrap()).unwrap();
             let m = fs::metadata(p("c")).unwrap();
             if (m.ctime(), m.ctime_nsec()) != (before.ctime(), before.ctime_nsec()) {
@@ -588,6 +594,11 @@ mod tests {
             }
         }
         let new = Stamp::of(&fs::metadata(p("c")).unwrap());
+        assert_ne!(
+            new.ctime,
+            (before.ctime(), before.ctime_nsec()),
+            "the clock"
+        );
         assert!(rm("c", new, &mut u));
         assert!(!rm("b", old, &mut u));
         assert_eq!(fs::read(p("b")).unwrap(), b"new!");
