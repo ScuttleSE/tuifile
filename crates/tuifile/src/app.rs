@@ -4421,8 +4421,8 @@ impl App {
                 },
                 Some(0),
             ) => {
-                let text = text.trim();
-                if text.is_empty() {
+                // A space at the start or the end is part of a valid name.
+                if text.trim().is_empty() {
                     return;
                 }
                 // The path is a path on the server. It is relative to the
@@ -7468,6 +7468,43 @@ mod tests {
                 .collect();
             assert_eq!(names, vec![name.to_os_string()], "inline: {inline}");
         }
+    }
+
+    // Issue 29: the upload dialog keeps the spaces of the destination.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_keeps_the_spaces_of_the_destination() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let server = Location::local("/srv");
+        let cases = [
+            (Mode::Copy, "out "),
+            (Mode::Move, "out "),
+            (Mode::Copy, " out"),
+            (Mode::Move, " out "),
+        ];
+        for (i, (mode, text)) in cases.into_iter().enumerate() {
+            let purpose = Purpose::Upload {
+                mode,
+                sources: vec![Location::local(dir.path().join("a"))],
+                dest: server.clone(),
+            };
+            app.finish_command_dialog(purpose, Some(0), text, None);
+            let JobSpec::Upload { dest, mode: m, .. } = &app.jobs.jobs()[i].job.spec else {
+                panic!("not an upload: {text:?}");
+            };
+            assert_eq!(*m, mode);
+            assert_eq!(dest.path, Path::new("/srv").join(text), "{text:?}");
+        }
+        // A text with only spaces does not start a job.
+        let purpose = Purpose::Upload {
+            mode: Mode::Move,
+            sources: vec![Location::local(dir.path().join("a"))],
+            dest: server,
+        };
+        app.finish_command_dialog(purpose, Some(0), "  ", None);
+        assert_eq!(app.jobs.jobs().len(), cases.len());
     }
 
     // Issue 14: F5 and F6 keep a final space in the default destination.
