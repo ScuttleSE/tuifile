@@ -23,6 +23,18 @@ open issues in two groups:
 `docs/REVIEW-22.md` gives the order and the required evidence of each
 issue. The reviewer reads `docs/handoff/0104-reviewer.md`.
 
+## Group K work
+
+Branch `fix/review-22-upload` has these commits:
+
+- `1a0d2f9` upload: Skip a child that disappears during the scan (#71).
+- `fe2545f` upload: Let a Retry upload a changed source (#67).
+- A commit that logs the skipped child (Refs #71).
+
+Each fix has a regression test. Each test failed before its fix. The
+Opus review found no defects. Issue 81 records a problem in the
+progress data that the review found. The problem existed before group K.
+
 ## Open problems
 
 - The test `instance::tests::bind_replaces_old_socket` can fail under
