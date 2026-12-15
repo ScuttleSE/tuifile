@@ -60,7 +60,7 @@ use crate::{
     menubar::{self, DropLayout, MenuBar, MenuBarAction},
     mouse::{self, ClickTracker, MouseInput, MouseKind},
     multi_rename::{FOCUS_CANCEL, MultiRename, RenameAction},
-    ops::{Answer, Job, JobEvent, JobId, JobQueue, JobSpec, Placement, Question},
+    ops::{Answer, Job, JobEvent, JobId, JobQueue, JobSource, JobSpec, Placement, Question},
     panel::{LoadFail, Panel, PanelId, Row, Tab},
     preview::{self, Preview},
     state::{SavedState, Side, StartPlan},
@@ -2212,7 +2212,9 @@ impl App {
     fn refresh_tab(&mut self, id: PanelId) {
         let tab = self.panels[id].tab_mut();
         if !tab.is_loading() {
-            let name = tab.cursor_entry().map(|e| e.name().to_os_string());
+            let name = tab
+                .take_job_select()
+                .or_else(|| tab.cursor_entry().map(|e| e.name().to_os_string()));
             let generation = tab.reload(name);
             self.spawn_read(id, generation);
         }
@@ -2662,7 +2664,7 @@ impl App {
         self.compare = Some(run);
         self.push_job(Job {
             spec,
-            source_panel: None,
+            source: None,
             select: None,
         });
     }
@@ -2881,7 +2883,7 @@ impl App {
         self.status_message = Some(("Comparing the content…".into(), Severity::Info));
         self.push_job(Job {
             spec,
-            source_panel: None,
+            source: None,
             select: None,
         });
     }
@@ -3009,7 +3011,7 @@ impl App {
         let job = Box::new(v.job());
         self.push_job(Job {
             spec: JobSpec::Sync { job },
-            source_panel: None,
+            source: None,
             select: None,
         });
     }
@@ -3066,7 +3068,7 @@ impl App {
                 dir: m.dir.clone(),
                 pairs: m.pairs(),
             },
-            source_panel: Some(self.active),
+            source: self.job_source(),
             select,
         });
     }
@@ -3946,7 +3948,7 @@ impl App {
                 dest: active_dir.join(expand_home(dest)),
                 part_size,
             },
-            source_panel: Some(self.active),
+            source: self.job_source(),
             select: None,
         });
     }
@@ -4002,7 +4004,7 @@ impl App {
                 checksum,
                 dest: active_dir.join(expand_home(dest)),
             },
-            source_panel: Some(self.active),
+            source: self.job_source(),
             select: None,
         });
     }
@@ -4056,7 +4058,7 @@ impl App {
         };
         self.push_job(Job {
             spec: JobSpec::SecureDelete { paths, passes },
-            source_panel: Some(self.active),
+            source: self.job_source(),
             select: None,
         });
     }
@@ -4465,7 +4467,7 @@ impl App {
         };
         let job = Job {
             spec,
-            source_panel: Some(self.active),
+            source: self.job_source(),
             select,
         };
         self.push_job_at(job, placement);
@@ -4496,12 +4498,27 @@ impl App {
             ));
         }
         let clean = !report.stopped && report.skipped == 0;
+        let is_source = |tab: &Tab| {
+            job.source
+                .as_ref()
+                .is_some_and(|s| s.tab == tab.id() && s.location == *tab.location())
+        };
         for id in 0..2 {
-            let tab = self.panels[id].tab_mut();
-            if clean && job.source_panel == Some(id) {
-                tab.mark_all(false);
+            let active = self.panels[id].active_index();
+            for (index, tab) in self.panels[id].tabs_mut().iter_mut().enumerate() {
+                if !is_source(tab) {
+                    continue;
+                }
+                if clean {
+                    tab.mark_all(false);
+                }
+                if index != active {
+                    // The tab reads its directory when it becomes active.
+                    tab.set_job_select(job.select.clone());
+                }
             }
-            let select = if job.source_panel == Some(id) {
+            let tab = self.panels[id].tab_mut();
+            let select = if is_source(tab) {
                 job.select.clone()
             } else {
                 None
@@ -4510,6 +4527,15 @@ impl App {
             let generation = tab.reload(select);
             self.spawn_read(id, generation);
         }
+    }
+
+    /// The source of a job that the active tab starts.
+    fn job_source(&self) -> Option<JobSource> {
+        let tab = self.panels[self.active].tab();
+        Some(JobSource {
+            tab: tab.id(),
+            location: tab.location().clone(),
+        })
     }
 
     /// Go to the directory with `index` in the history of the active tab.
@@ -6041,7 +6067,7 @@ mod tests {
                 check_content: false,
                 copy: tuifile_core::ops::CopyOptions::default(),
             },
-            source_panel: Some(0),
+            source: app.job_source(),
             select: None,
         });
         while app.dialogs.is_empty() {
@@ -6096,7 +6122,7 @@ mod tests {
             spec: JobSpec::Sync {
                 job: Box::new(plan.job(left, right, false, wo)),
             },
-            source_panel: None,
+            source: None,
             select: None,
         });
         while app.dialogs.is_empty() {
@@ -6124,6 +6150,84 @@ mod tests {
         );
     }
 
+    fn cursor_text(tab: &Tab) -> Option<String> {
+        tab.cursor_entry()
+            .map(|e| e.name().to_string_lossy().into_owned())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn job_done_applies_to_the_source_tab_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for d in ["a", "b"] {
+            std::fs::create_dir(dir.path().join(d)).expect("mkdir");
+            for f in ["x", "y", "new"] {
+                std::fs::write(dir.path().join(d).join(f), b"1").expect("write");
+            }
+        }
+        let (mut app, mut rx) = App::new(dir.path().join("a"));
+        app.start();
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "x");
+        app.panels[0].tab_mut().toggle_mark_cursor();
+        let job = Job {
+            spec: JobSpec::MakeDir {
+                path: dir.path().join("a/new"),
+            },
+            source: app.job_source(),
+            select: Some("new".into()),
+        };
+        // The user opens a second tab in the same panel and marks a file.
+        app.handle_action(Action::NewTab);
+        settle(&mut app, &mut rx).await;
+        app.navigate(Some((Location::local(dir.path().join("b")), None)));
+        settle(&mut app, &mut rx).await;
+        put_cursor_on(&mut app, "y");
+        app.panels[0].tab_mut().toggle_mark_cursor();
+        app.job_done(job.clone(), Report::default());
+        settle(&mut app, &mut rx).await;
+        let tab = app.panels[0].tab();
+        assert_eq!(marked_names(&app, 0), ["y"]);
+        assert_eq!(cursor_text(tab).as_deref(), Some("y"));
+        // The source tab lost its marks. Its cursor goes to the new entry.
+        app.handle_action(Action::PrevTab);
+        settle(&mut app, &mut rx).await;
+        let tab = app.panels[0].tab();
+        assert!(marked_names(&app, 0).is_empty());
+        assert_eq!(cursor_text(tab).as_deref(), Some("new"));
+
+        // A swap of the panels moves the source tab to the right panel.
+        put_cursor_on(&mut app, "x");
+        app.panels[0].tab_mut().toggle_mark_cursor();
+        let job = Job {
+            source: app.job_source(),
+            ..job
+        };
+        app.handle_action(Action::SwapPanels);
+        put_cursor_on(&mut app, "x");
+        app.panels[0].tab_mut().toggle_mark_cursor();
+        let cursor = cursor_text(app.panels[0].tab());
+        app.job_done(job.clone(), Report::default());
+        settle(&mut app, &mut rx).await;
+        assert_eq!(marked_names(&app, 0), ["x"]);
+        assert_eq!(cursor_text(app.panels[0].tab()), cursor);
+        assert!(marked_names(&app, 1).is_empty());
+        assert_eq!(cursor_text(app.panels[1].tab()).as_deref(), Some("new"));
+
+        // The user closes the source tab. The job changes no other tab.
+        app.handle_action(Action::NewTab);
+        settle(&mut app, &mut rx).await;
+        let job = Job {
+            source: app.job_source(),
+            ..job
+        };
+        app.handle_action(Action::CloseTab);
+        settle(&mut app, &mut rx).await;
+        app.job_done(job, Report::default());
+        settle(&mut app, &mut rx).await;
+        assert_eq!(marked_names(&app, 0), ["x"]);
+        assert_eq!(cursor_text(app.panels[0].tab()), cursor);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn quit_with_running_job_asks_and_esc_keeps_running() {
         use crossterm::event::KeyCode;
@@ -6133,7 +6237,7 @@ mod tests {
             spec: JobSpec::MakeDir {
                 path: dir.path().join("x"),
             },
-            source_panel: Some(0),
+            source: app.job_source(),
             select: None,
         });
         // F12 opens the job list. Esc closes it.
@@ -6172,7 +6276,7 @@ mod tests {
                     check_content: false,
                     copy: CopyOptions::default(),
                 },
-                source_panel: None,
+                source: None,
                 select: None,
             };
             app.push_job_at(job, crate::ops::Placement::Now);
@@ -6218,11 +6322,12 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let dir = tempfile::tempdir().expect("tempdir");
         let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+        let source = app.job_source();
         let mk = |n: &str| Job {
             spec: JobSpec::MakeDir {
                 path: dir.path().join(n),
             },
-            source_panel: Some(0),
+            source: source.clone(),
             select: None,
         };
         // A paused job blocks queue 1. Thus the other jobs wait.

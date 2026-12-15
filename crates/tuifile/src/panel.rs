@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -16,6 +19,12 @@ use tuifile_core::{
 
 /// The number of a panel. The left panel is 0 and the right panel is 1.
 pub type PanelId = usize;
+
+/// The number of a tab. Each tab gets a different number. The number
+/// does not change when the tab moves to another panel or position.
+pub type TabId = u64;
+
+static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A tab with this number of entries or more sorts in a background task.
 pub const SYNC_SORT_LIMIT: usize = 5_000;
@@ -172,6 +181,7 @@ pub const HISTORY_MAX: usize = 100;
 /// then the tab shows the old rows.
 #[derive(Debug)]
 pub struct Tab {
+    id: TabId,
     location: Location,
     entries: Arc<Vec<Entry>>,
     cache: Arc<SortCache>,
@@ -209,6 +219,9 @@ pub struct Tab {
     git: Option<(PathBuf, DirStatusMap)>,
     history: Vec<Location>,
     history_pos: usize,
+    /// The name to select at the next refresh. A job that ends while the
+    /// tab is not active sets it.
+    job_select: Option<OsString>,
 }
 
 impl Tab {
@@ -216,6 +229,7 @@ impl Tab {
     pub fn new(location: Location) -> Self {
         let location_clone = location.clone();
         Self {
+            id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed),
             location,
             entries: Arc::default(),
             cache: Arc::default(),
@@ -252,7 +266,23 @@ impl Tab {
             git: None,
             history: vec![location_clone],
             history_pos: 0,
+            job_select: None,
         }
+    }
+
+    /// The number of the tab.
+    pub fn id(&self) -> TabId {
+        self.id
+    }
+
+    /// Keep a name to select at the next refresh of the tab.
+    pub fn set_job_select(&mut self, name: Option<OsString>) {
+        self.job_select = name;
+    }
+
+    /// Remove and return the name from [`Tab::set_job_select`].
+    pub fn take_job_select(&mut self) -> Option<OsString> {
+        self.job_select.take()
     }
 
     /// The Git status of the entry `name`. `None` when the status is not

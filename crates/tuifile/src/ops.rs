@@ -29,7 +29,7 @@ use tuifile_core::ops::{
 };
 use tuifile_core::vfs::VfsError;
 
-use crate::{app::AppEvent, panel::PanelId};
+use crate::{app::AppEvent, panel::TabId};
 
 /// The time between two progress messages.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
@@ -219,8 +219,8 @@ impl JobSpec {
 pub struct Job {
     /// The work.
     pub spec: JobSpec,
-    /// The panel that started the job. The job removes its marks after success.
-    pub source_panel: Option<PanelId>,
+    /// The tab that started the job. The job removes its marks after success.
+    pub source: Option<JobSource>,
     /// The name to put the cursor on after the job, for example a new directory.
     pub select: Option<OsString>,
 }
@@ -702,6 +702,15 @@ impl JobState {
             JobState::Stopping => "stops",
         }
     }
+}
+
+/// The tab that started a job, and the location of the tab at that time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobSource {
+    /// The number of the tab.
+    pub tab: TabId,
+    /// The location of the tab when the job started.
+    pub location: Location,
 }
 
 /// A job in the job queue.
@@ -1255,7 +1264,7 @@ mod tests {
     fn job(spec: JobSpec) -> Job {
         Job {
             spec,
-            source_panel: Some(0),
+            source: None,
             select: None,
         }
     }
