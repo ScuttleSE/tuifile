@@ -6,7 +6,7 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Next review: group E, jobs and panel state.** Groups A through D are complete.
+**Next review: group F, saved settings and startup.** Groups A through E are complete.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -16,7 +16,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | B | Synchronization | #16, #18, #17 | [Merged PR #33](https://git.hemmalab.se/scuttle/tuifile/pulls/33) |
 | C | Archive extraction | #6, #10, #46, #49, #47, #48 | [Merged PR #45](https://git.hemmalab.se/scuttle/tuifile/pulls/45) |
 | D | Viewer search and text display | #8, #7, #9, #51 | [Merged PR #50](https://git.hemmalab.se/scuttle/tuifile/pulls/50) |
-| E | Jobs and panel state | #12, #22, #19, #20 | `fix/review-22-jobs` |
+| E | Jobs and panel state | #12, #22, #19, #20, #55, #57, #58 | [Merged PR #54](https://git.hemmalab.se/scuttle/tuifile/pulls/54) |
 | F | Saved settings and startup | #23, #11, #24, #25 | `fix/review-22-startup` |
 
 ## Instructions for the independent reviewer
@@ -38,9 +38,9 @@ implementation branch clean. Do not start the fixes for the next group.
 12. Post a review comment on the PR. Include the reviewed hash, verdict, evidence, issue links and remaining risks.
 13. Give the user the comment URL. Stop for changes or explicit merge instructions. Approval alone does not authorize a merge.
 
-For group E, use controlled events to test the order of job completion,
-tab changes and sort results. Check the original tab and all other tabs.
-Ask Opus to review each change to the job queue.
+For group F, use temporary directories for the config and the state file.
+Compare path bytes before and after a restart. Test the first config
+change and a later change in the same process.
 
 ### Gitea access and merge procedure
 
@@ -116,7 +116,7 @@ each new defect. Do these steps for each round:
    commit, change and test. Add the Opus verdict and the open risks.
 9. Give the user the PR URL and stop for the next review.
 
-### Lessons from groups A to D
+### Lessons from groups A to E
 
 - The reviewer tests the edge cases with disposable directories. Test
   the same cases before you open the PR. Examples are a change by
@@ -146,6 +146,9 @@ each new defect. Do these steps for each round:
 - A subagent can fix one issue in its own worktree. Give each subagent
   a different file set. Copy its commits to the work branch with
   `git cherry-pick`. Remove the worktrees after the merge.
+
+- Group E: A read can end after a job but contain only entries from before the job.
+  Control the order of events. Check inactive tabs after they become active again.
 
 ## A. Local file operations
 
@@ -195,6 +198,9 @@ changes after the preview for issue 17. Test the preview and the executor.
 | Medium | [#22](https://git.hemmalab.se/scuttle/tuifile/issues/22) Apply job completion to the original tab. | Switch tabs, swap panels or close the source tab before completion. Check that unrelated marks and cursors stay intact. |
 | Medium | [#19](https://git.hemmalab.se/scuttle/tuifile/issues/19) Preserve selection across a pending sort. | Deliver `DirDone` before and after the last sort result. Select a file in the last batch. |
 | Medium | [#20](https://git.hemmalab.se/scuttle/tuifile/issues/20) Preserve marks across a filtered refresh. | Refresh with one mark hidden by a filter. Clear the filter and check both marks. |
+
+The [final review of PR 54](https://git.hemmalab.se/scuttle/tuifile/pulls/54#issuecomment-2078)
+also covers issues 55, 57 and 58. Issues 52, 53 and 56 remain open.
 
 ## F. Saved settings and startup
 
