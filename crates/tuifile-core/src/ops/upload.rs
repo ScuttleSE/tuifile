@@ -27,7 +27,7 @@ use super::run::{ConflictChoice, ErrorChoice, Handler, Mode, Progress, Report};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
 use crate::location::Location;
-use crate::vfs::{DEFAULT_BATCH, VfsError, VfsWriter};
+use crate::vfs::{DEFAULT_BATCH, VfsError, VfsWriter, make_entry};
 
 /// The size of the read buffer.
 const BUFFER: usize = 256 * 1024;
@@ -122,9 +122,12 @@ type LocalIds = (Option<(u64, u64)>, Option<Stamp>);
 /// The device and the inode of a local source, and its [`Stamp`] when
 /// it is not a directory. Both are `None` for other VFS. A directory has
 /// no stamp, because a removal of its content changes it. One read
-/// gives both values. A failed read is an error, thus a move never
-/// removes a local file without a stamp.
-fn local_ids(location: &Location, dir: bool) -> Result<LocalIds, OpError> {
+/// gives both values and replaces `entry`. Thus the metadata, the
+/// identity and the stamp come from one version of the source. The
+/// target of a link comes from a second read. A failed
+/// read is an error, thus a move never removes a local file without a
+/// stamp.
+fn local_ids(location: &Location, entry: &mut Entry) -> Result<LocalIds, OpError> {
     use std::os::unix::fs::MetadataExt;
     if !location.is_local() {
         return Ok((None, None));
@@ -134,7 +137,11 @@ fn local_ids(location: &Location, dir: bool) -> Result<LocalIds, OpError> {
         path: location.path.clone(),
         source: e,
     })?;
-    Ok((Some((m.dev(), m.ino())), (!dir).then(|| Stamp::of(&m))))
+    *entry = make_entry(entry.name().into(), &location.path, &m);
+    Ok((
+        Some((m.dev(), m.ino())),
+        (!m.is_dir()).then(|| Stamp::of(&m)),
+    ))
 }
 
 /// Read the tree of `src`. Directories come before their content. The
@@ -147,11 +154,11 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
             source: std::io::Error::other("the path has no name"),
         });
     };
-    let entry = rt
+    let mut entry = rt
         .block_on(src.vfs.metadata(&src.path))
         .map_err(vfs_error("read", &src.path))?;
     let mut items = Vec::new();
-    let (id, stamp) = local_ids(src, entry.kind() == EntryKind::Dir)?;
+    let (id, stamp) = local_ids(src, &mut entry)?;
     let mut stack = vec![Item {
         location: src.clone(),
         rel: PathBuf::from(name),
@@ -172,9 +179,19 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
             while let Some(batch) = rx.blocking_recv() {
                 children.extend(batch.map_err(vfs_error("read", &item.location.path))?);
             }
-            for child in children.into_iter().rev() {
+            for mut child in children.into_iter().rev() {
                 let location = item.location.join(child.name());
-                let (id, stamp) = local_ids(&location, child.kind() == EntryKind::Dir)?;
+                let (id, stamp) = match local_ids(&location, &mut child) {
+                    Ok(ids) => ids,
+                    // Another program removed the child after `read_dir`.
+                    Err(OpError::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        tracing::debug!("skip a child that disappeared: {:?}", location.path);
+                        continue;
+                    }
+                    Err(e) => return Err(e),
+                };
                 stack.push(Item {
                     id,
                     stamp,
@@ -539,13 +556,39 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Read the source of `item` again after a failed upload. A Retry
+    /// thus uploads the current content. The removal of a move then
+    /// checks the stamp of the uploaded content.
+    fn refresh(&mut self, item: &mut Item) -> Result<(), OpError> {
+        let path = &item.location.path;
+        let mut entry = self
+            .block(item.location.vfs.metadata(path))
+            .map_err(vfs_error("read", path))?
+            .with_name(item.entry.name());
+        let (id, stamp) = local_ids(&item.location, &mut entry)?;
+        if entry.kind() != EntryKind::File {
+            return Err(OpError::Io {
+                op: "read",
+                path: path.clone(),
+                source: std::io::Error::other("the source is not a file"),
+            });
+        }
+        self.progress.bytes_total =
+            self.progress.bytes_total.saturating_sub(item.entry.size()) + entry.size();
+        item.entry = entry;
+        item.id = id;
+        item.stamp = stamp;
+        Ok(())
+    }
+
     /// Copy the items of one source tree. Return true when all items are
-    /// complete.
-    fn copy_tree(&mut self, items: &[Item], dest: &Location) -> Result<bool, Stop> {
+    /// complete. A Retry of a file reads its source again, thus the
+    /// function can change the items.
+    fn copy_tree(&mut self, items: &mut [Item], dest: &Location) -> Result<bool, Stop> {
         let mut complete = true;
-        let mut skipped: Vec<&Path> = Vec::new();
-        let mut made_dirs: Vec<&Item> = Vec::new();
-        for item in items {
+        let mut skipped: Vec<PathBuf> = Vec::new();
+        let mut made_dirs: Vec<usize> = Vec::new();
+        for (i, item) in items.iter_mut().enumerate() {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
@@ -560,16 +603,22 @@ impl<'a> Runner<'a> {
                     let mut made = false;
                     let ok = self.attempt(|s| s.make_dir(&dst, &mut made))?;
                     if made {
-                        made_dirs.push(item);
+                        made_dirs.push(i);
                     }
                     if !ok {
-                        skipped.push(&item.rel);
+                        skipped.push(item.rel.clone());
                     }
                     ok
                 }
                 EntryKind::Symlink => self.attempt(|s| s.upload_link(item, &dst))?,
                 EntryKind::File => {
-                    let ok = self.attempt(|s| s.upload_file(item, &dst))?;
+                    let mut retry = false;
+                    let ok = self.attempt(|s| {
+                        if std::mem::replace(&mut retry, true) {
+                            s.refresh(item)?;
+                        }
+                        s.upload_file(item, &dst)
+                    })?;
                     self.progress.files_done += 1;
                     if !ok {
                         self.progress.bytes_done += item.entry.size();
@@ -585,7 +634,8 @@ impl<'a> Runner<'a> {
             }
         }
         // Set the time of a directory after its content is complete.
-        for item in made_dirs.iter().rev() {
+        for &i in made_dirs.iter().rev() {
+            let item = &items[i];
             let dst = dest.join(&item.rel);
             let mode = item.entry.mode() & 0o7777;
             let mode = (mode & 0o777 != 0).then_some(mode | 0o700);
@@ -748,7 +798,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.h.progress(&self.progress);
-        for items in &trees {
+        for items in &mut trees {
             let complete = self.copy_tree(items, dest)?;
             if mode == Mode::Move && complete {
                 self.remove_items(items, false)?;
@@ -981,6 +1031,8 @@ mod tests {
         error: Option<ErrorChoice>,
         errors: Vec<String>,
         conflicts: usize,
+        /// Select Retry for the first error, then the choice in `error`.
+        retry_once: bool,
         stop_after_bytes: Option<Control>,
         /// Two files. When the job reaches the second of them, replace
         /// the first with a new file. The order of a read is not known.
@@ -1043,6 +1095,9 @@ mod tests {
         }
         fn error(&mut self, e: &OpError) -> ErrorChoice {
             self.errors.push(e.to_string());
+            if self.retry_once && self.errors.len() == 1 {
+                return ErrorChoice::Retry;
+            }
             self.error.unwrap_or(ErrorChoice::Stop)
         }
         fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
@@ -1419,7 +1474,15 @@ mod tests {
         std::fs::write(d.join("x"), "original").unwrap();
         // A failed read of the metadata gives an error in the scan.
         let gone = Location::local(e.l().join("gone"));
-        assert!(local_ids(&gone, false).is_err());
+        let mut entry = Entry::new(
+            std::ffi::OsStr::new("gone"),
+            EntryKind::File,
+            0,
+            0,
+            0,
+            0o644,
+        );
+        assert!(local_ids(&gone, &mut entry).is_err());
         let rt = Handle::current();
         let dest = e.remote("/");
         let (srcs, errors) = tokio::task::spawn_blocking(move || {
@@ -1436,7 +1499,7 @@ mod tests {
                     i.stamp = None;
                 }
                 let mut r = Runner::new(&rt, &ctl, &mut s);
-                assert!(matches!(r.copy_tree(&items, &dest), Ok(true)));
+                assert!(matches!(r.copy_tree(&mut items, &dest), Ok(true)));
                 srcs.push(items);
             }
             for p in [f.clone(), d.join("x")] {
@@ -1682,5 +1745,210 @@ mod tests {
         assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
         assert_eq!(read(e.r().join("a")), "changed and longer");
         assert!(e.l().join("a").exists());
+    }
+
+    /// A local VFS that adds one entry to each directory list. The entry
+    /// has the name `ghost`. Thus a child disappears between `read_dir`
+    /// and the read of its metadata.
+    #[derive(Debug)]
+    struct Ghost(&'static str);
+
+    #[async_trait]
+    impl Vfs for Ghost {
+        fn id(&self) -> &str {
+            "ghost"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            path: &Path,
+            batch: usize,
+        ) -> tokio::sync::mpsc::Receiver<VfsResult<Vec<Entry>>> {
+            let mut inner = crate::vfs::LocalVfs.read_dir(path, batch);
+            let (tx, rx) = tokio::sync::mpsc::channel(4);
+            let ghost = self.0;
+            tokio::spawn(async move {
+                while let Some(b) = inner.recv().await {
+                    let _ = tx.send(b).await;
+                }
+                let e = Entry::new(std::ffi::OsStr::new(ghost), EntryKind::File, 1, 0, 0, 0o644);
+                let _ = tx.send(Ok(vec![e])).await;
+            });
+            rx
+        }
+        async fn metadata(&self, p: &Path) -> VfsResult<Entry> {
+            crate::vfs::LocalVfs.metadata(p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::LocalVfs.open_read(p).await
+        }
+    }
+
+    // Issue 71: a child that disappears during the scan.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_skips_a_child_that_disappears_during_the_scan() {
+        let e = env().await;
+        let d = e.l().join("d");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        std::fs::write(d.join("sub/b"), "beta").unwrap();
+        let src = Location::new(Arc::new(Ghost("ghost")), &d);
+        let (r, s) = up(vec![src], e.remote("/"), Mode::Move, Script::default()).await;
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert!(!r.stopped);
+        assert_eq!(read(e.r().join("d/a")), "alpha");
+        assert_eq!(read(e.r().join("d/sub/b")), "beta");
+        assert!(!e.r().join("d/ghost").exists());
+        assert!(!d.exists());
+
+        // Another read error still stops the scan of the tree. The path
+        // of the child goes through a file, thus the error is ENOTDIR.
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        let src = Location::new(Arc::new(Ghost("a/x")), &d);
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            ..Script::default()
+        };
+        let (_, s) = up(vec![src], e.remote("/new"), Mode::Move, s).await;
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert_eq!(read(d.join("a")), "alpha");
+    }
+
+    // Issue 67: a Retry uploads the changed source.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_uploads_a_changed_source() {
+        let e = env().await;
+        let f = e.l().join("f");
+        std::fs::write(&f, "first").unwrap();
+        let s = Script {
+            retry_once: true,
+            error: Some(ErrorChoice::Skip),
+            grow: Some(f.clone()),
+            ..Script::default()
+        };
+        let (r, s) = up(vec![Location::local(&f)], e.remote("/"), Mode::Move, s).await;
+        assert!(!r.stopped);
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert_eq!(read(e.r().join("f")), "changed and longer");
+        assert!(!f.exists());
+        assert!(temp_files(e.r()).is_empty());
+
+        // The removal uses the stamp of the uploaded content. A change
+        // after the upload keeps the source.
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("x"), "first").unwrap();
+        let rt = Handle::current();
+        let dest = e.remote("/");
+        let x = d.join("x");
+        let errors = tokio::task::spawn_blocking(move || {
+            let ctl = Control::new();
+            let mut s = Script {
+                retry_once: true,
+                error: Some(ErrorChoice::Skip),
+                grow: Some(x.clone()),
+                ..Script::default()
+            };
+            let src = Location::local(&d);
+            let mut items = scan_tree(&rt, &src, &ctl).unwrap();
+            let mut r = Runner::new(&rt, &ctl, &mut s);
+            assert!(matches!(r.copy_tree(&mut items, &dest), Ok(true)));
+            use std::io::Write;
+            let mut h = std::fs::File::options().append(true).open(&x).unwrap();
+            h.write_all(b" edit").unwrap();
+            let mut r = Runner::new(&rt, &ctl, &mut s);
+            assert!(matches!(r.remove_items(&items, false), Ok(false)));
+            s.errors
+        })
+        .await
+        .unwrap();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(read(e.r().join("d/x")), "changed and longer");
+        assert_eq!(read(e.l().join("d/x")), "changed and longer edit");
+    }
+
+    /// A local VFS that replaces the file `path` with the file `with`
+    /// after the second read of the metadata of `path`. The read gives
+    /// the metadata of the old file.
+    #[derive(Debug)]
+    struct Swap {
+        path: PathBuf,
+        with: PathBuf,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Vfs for Swap {
+        fn id(&self) -> &str {
+            "swap"
+        }
+        fn is_local(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            batch: usize,
+        ) -> tokio::sync::mpsc::Receiver<VfsResult<Vec<Entry>>> {
+            crate::vfs::LocalVfs.read_dir(p, batch)
+        }
+        async fn metadata(&self, p: &Path) -> VfsResult<Entry> {
+            let r = crate::vfs::LocalVfs.metadata(p).await;
+            if p == self.path && self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 1 {
+                std::fs::rename(&self.with, &self.path).unwrap();
+            }
+            r
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::LocalVfs.open_read(p).await
+        }
+    }
+
+    // Issue 83: a Retry uses one read for the metadata and the stamp.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_uses_one_read_for_the_metadata_and_the_stamp() {
+        let e = env().await;
+        let f = e.l().join("f");
+        let with = e.l().join("with");
+        std::fs::write(&f, "first").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        std::fs::write(&with, "replacement-123456").unwrap();
+        std::fs::set_permissions(&with, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let vfs = Swap {
+            path: f.clone(),
+            with,
+            reads: Default::default(),
+        };
+        let s = Script {
+            retry_once: true,
+            error: Some(ErrorChoice::Skip),
+            grow: Some(f.clone()),
+            ..Script::default()
+        };
+        let src = Location::new(Arc::new(vfs), &f);
+        let (_, s) = up(vec![src], e.remote("/"), Mode::Move, s).await;
+        let target = e.r().join("f");
+        if target.exists() {
+            let mode = std::fs::metadata(&target).unwrap().mode() & 0o777;
+            let data = read(&target);
+            let expect = if data == "replacement-123456" {
+                0o600
+            } else {
+                0o644
+            };
+            assert_eq!(mode, expect, "{data:?} {:?}", s.errors);
+        }
+        if !f.exists() {
+            assert!(target.exists(), "{:?}", s.errors);
+        }
     }
 }

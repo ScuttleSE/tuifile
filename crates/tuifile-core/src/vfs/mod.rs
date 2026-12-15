@@ -14,6 +14,7 @@ use crate::entry::Entry;
 use crate::location::Location;
 
 pub use local::LocalVfs;
+pub(crate) use local::make_entry;
 pub use search::{SearchState, SearchVfs, hit_entry, relative_name};
 
 /// The default number of entries in a batch.
