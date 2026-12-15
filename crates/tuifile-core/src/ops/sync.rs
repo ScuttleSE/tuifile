@@ -1647,6 +1647,33 @@ mod tests {
         no_temp_files(f.r.path());
     }
 
+    // Issue 74: an archive root that is gone after the preview stops the
+    // job before the first change.
+    #[test]
+    fn archive_root_that_is_gone_stops_before_the_copies() {
+        let f = fx();
+        let zip = f.l.path().join("x.zip");
+        let archive = zip_with(&zip, "in_zip", b"hello");
+        put(f.r.path(), "other", "x");
+        let job = job_for(
+            &f,
+            archive,
+            Location::local(f.r.path()),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        assert!(job.rows.iter().any(|r| r.action == SyncAction::CopyRight));
+        fs::remove_file(&zip).unwrap();
+        let before = snapshot(f.r.path());
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(rep.stopped);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!((rep.done, rep.skipped), (0, 0));
+        assert!(h.log.is_empty(), "{:?}", h.log);
+        assert_eq!(snapshot(f.r.path()), before);
+    }
+
     #[test]
     fn rows_with_no_action_do_nothing() {
         let f = fx();
