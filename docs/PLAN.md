@@ -1661,7 +1661,10 @@ shows only the directions that the panels allow. A panel with an
 archive can only be the source. When an archive is in the target
 panel, the dialog shows an error. With an archive in a panel, only one
 direction is available. The search tab, the trash and the panels of
-the same directory give an error.
+the same directory give an error. A panel directory that contains the
+other panel directory also gives an error. The sync job does the same
+check again with the paths after it resolves the links. When the check
+fails, the job does not write or delete.
 
 ### Tree walk
 

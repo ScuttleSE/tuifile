@@ -20,6 +20,7 @@
 //!   excluded stays.
 //! - A delete does not follow links.
 //! - The job never writes to an archive and never deletes in an archive.
+//! - The job refuses two roots where one root contains the other.
 //!
 //! Limits: the copy of a directory that exists only in the source
 //! copies all of its content, also the entries that the filter
@@ -44,7 +45,7 @@ use super::upload::{run_download, run_upload, run_vfs_delete};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
 use crate::location::Location;
-use crate::sync::{SyncAction, SyncRow, WalkOptions, walk};
+use crate::sync::{SyncAction, SyncRow, WalkOptions, roots_overlap, walk};
 use crate::vfs::{DEFAULT_BATCH, VfsError};
 
 /// The number of entries that the job checks and then deletes together.
@@ -272,6 +273,7 @@ impl Runner<'_> {
             .iter()
             .filter(|r| matches!(r.action, SyncAction::DeleteRight | SyncAction::DeleteLeft))
             .collect();
+        self.check_roots()?;
         self.check_targets(&copies, &deletes)?;
         self.copy_phase(&copies)?;
         self.delete_phase(&deletes)
@@ -300,6 +302,39 @@ impl Runner<'_> {
         self.report.done += r.done;
         self.report.skipped += r.skipped;
         if r.stopped { Err(Stop) } else { Ok(()) }
+    }
+
+    /// Refuse two roots where one contains the other. A copy or a
+    /// delete can then change the source. The check uses the paths of
+    /// the panels and, for local files, the paths with resolved links.
+    fn check_roots(&mut self) -> Flow {
+        let job = self.job;
+        let resolved = |l: &Location| {
+            let a = l.local_anchor();
+            if !a.is_local() {
+                return None;
+            }
+            std::fs::canonicalize(&a.path).ok().map(Location::local)
+        };
+        let overlap = roots_overlap(&job.left, &job.right)
+            || matches!(
+                (resolved(&job.left), resolved(&job.right)),
+                (Some(a), Some(b)) if roots_overlap(&a, &b)
+            );
+        if !overlap {
+            return Ok(());
+        }
+        let e = OpError::Io {
+            op: "synchronize",
+            path: job.left.path.clone(),
+            source: io::Error::other(format!(
+                "one directory contains the other: {} and {}",
+                job.left.display(),
+                job.right.display()
+            )),
+        };
+        self.w.error(&e);
+        Err(Stop)
     }
 
     /// Refuse a side that the job cannot write. An archive is such a side.
@@ -1277,5 +1312,90 @@ mod tests {
         // The size is equal, thus there is no row with an action.
         let rep = run(&f, &job, &mut H::default());
         assert_eq!(rep, Report::default());
+    }
+
+    /// List all paths below `root`, for a check that nothing changed.
+    fn snapshot(root: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+        let mut out = Vec::new();
+        let mut todo = vec![root.to_path_buf()];
+        while let Some(d) = todo.pop() {
+            for e in fs::read_dir(&d).unwrap() {
+                let p = e.unwrap().path();
+                let m = fs::symlink_metadata(&p).unwrap();
+                if m.is_dir() {
+                    todo.push(p.clone());
+                    out.push((p, Vec::new()));
+                } else if m.is_file() {
+                    let data = fs::read(&p).unwrap();
+                    out.push((p, data));
+                } else {
+                    out.push((p, Vec::new()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    // Issue 16: roots where one contains the other. The job refuses the
+    // plan before it writes or deletes. Both nesting directions and a
+    // nesting through a link.
+    #[test]
+    fn overlapping_roots_are_refused() {
+        let f = fx();
+        let t = f.l.path().join("test");
+        put(&t, "source/a.txt", "a");
+        symlink(&t, f.l.path().join("link")).unwrap();
+        let cases = [
+            (t.join("source"), t.clone(), Direction::LeftToRight),
+            (t.clone(), t.join("source"), Direction::LeftToRight),
+            (t.join("source"), t.clone(), Direction::RightToLeft),
+            (
+                t.join("source"),
+                f.l.path().join("link"),
+                Direction::LeftToRight,
+            ),
+        ];
+        for (l, r, dir) in cases {
+            let job = job_for(
+                &f,
+                Location::local(&l),
+                Location::local(&r),
+                opts(dir, true),
+                WalkOptions::default(),
+            );
+            assert!(
+                job.rows.iter().any(|r| r.action != SyncAction::None),
+                "{l:?} {r:?}"
+            );
+            let before = snapshot(f.l.path());
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{l:?} {r:?}");
+            assert_eq!(h.errors.len(), 1, "{l:?} {r:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("contains"), "{:?}", h.errors);
+            assert_eq!(snapshot(f.l.path()), before, "{l:?} {r:?}");
+        }
+    }
+
+    // Issue 16: separate roots below one parent still sync.
+    #[test]
+    fn separate_roots_below_one_parent_sync() {
+        let f = fx();
+        let t = f.l.path().join("test");
+        put(&t, "a/x", "x");
+        put(&t, "ab/y", "y");
+        let job = job_for(
+            &f,
+            Location::local(t.join("a")),
+            Location::local(t.join("ab")),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(read(&t, "ab/x").as_deref(), Some("x"));
+        assert!(!t.join("ab/y").exists());
     }
 }

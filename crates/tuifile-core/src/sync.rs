@@ -38,6 +38,7 @@ use globset::GlobSet;
 use crate::compare::{Method, Verdict, judge_pair};
 use crate::config::pattern_set;
 use crate::entry::{Entry, EntryKind};
+use crate::location::Location;
 use crate::ops::{Control, OpError};
 use crate::vfs::{DEFAULT_BATCH, Vfs, VfsError};
 
@@ -367,6 +368,18 @@ pub fn plan(left: &Tree, right: &Tree, opts: &SyncOptions) -> SyncPlan {
         });
     }
     SyncPlan { rows }
+}
+
+/// True when one root of a sync contains the other root.
+///
+/// A sync of such roots can copy into its source or delete its source.
+/// The function compares the paths of the local files that hold the
+/// roots, see [`Location::local_anchor`]. It compares the components of
+/// the paths. It does no file system operations, thus it does not
+/// resolve links. The sync job also compares the resolved paths.
+pub fn roots_overlap(a: &Location, b: &Location) -> bool {
+    let (a, b) = (a.local_anchor(), b.local_anchor());
+    a.vfs.id() == b.vfs.id() && (a.path.starts_with(&b.path) || b.path.starts_with(&a.path))
 }
 
 /// Apply the result of a content compare to the rows with the state
@@ -700,6 +713,17 @@ mod tests {
         let mut p = plan(&l, &r, &ob);
         apply_content(&mut p, &ob, &[0], &[0], &[]);
         assert_eq!((p.rows[0].state, p.rows[0].action), (S::Conflict, A::None));
+    }
+
+    // Issue 16: nested roots overlap in both directions.
+    #[test]
+    fn nested_roots_overlap() {
+        let loc = |p: &str| Location::local(p);
+        assert!(roots_overlap(&loc("/t/source"), &loc("/t")));
+        assert!(roots_overlap(&loc("/t"), &loc("/t/source")));
+        assert!(roots_overlap(&loc("/t"), &loc("/t")));
+        assert!(!roots_overlap(&loc("/t/a"), &loc("/t/b")));
+        assert!(!roots_overlap(&loc("/t/source"), &loc("/t/sourced")));
     }
 
     #[test]

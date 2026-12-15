@@ -2704,7 +2704,8 @@ impl App {
     }
 
     /// Open the sync dialog. A result tab, the same directory in both
-    /// panels or two panels that cannot be a target give an error.
+    /// panels, a directory in the other directory or two panels that
+    /// cannot be a target give an error.
     fn open_sync(&mut self) {
         if self.refuse_result_tab(0, "You cannot synchronize a result tab")
             || self.refuse_result_tab(1, "You cannot synchronize a result tab")
@@ -2723,8 +2724,14 @@ impl App {
             return;
         }
         let writable = [self.sync_writable(0), self.sync_writable(1)];
-        let error = if self.panels[0].tab().location() == self.panels[1].tab().location() {
+        let (left, right) = (
+            self.panels[0].tab().location(),
+            self.panels[1].tab().location(),
+        );
+        let error = if left == right {
             Some("The two panels show the same directory")
+        } else if tuifile_core::sync::roots_overlap(left, right) {
+            Some("One panel directory contains the other panel directory")
         } else if !writable[0] && !writable[1] {
             Some("An archive is read-only. One panel must be a directory or a server")
         } else {
@@ -7913,6 +7920,30 @@ mod tests {
         app.handle_action(Action::Synchronize);
         assert_eq!(app.dialogs[0].purpose, Purpose::Notice);
         assert!(app.sync_run.is_none());
+    }
+
+    // Issue 16: a panel with a directory that contains the other panel
+    // directory gives an error. Both nesting directions.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn sync_of_nested_directories_gives_an_error() {
+        for nested_left in [true, false] {
+            let (mut app, mut rx, l, _r) = compare_app(&[("a", "1")], &[]).await;
+            std::fs::create_dir(l.path().join("source")).unwrap();
+            let (outer, inner) = (l.path().to_path_buf(), l.path().join("source"));
+            let (a, b) = if nested_left {
+                (inner, outer)
+            } else {
+                (outer, inner)
+            };
+            app.panels[0] = Panel::new(Location::local(a));
+            app.panels[1] = Panel::new(Location::local(b));
+            app.start();
+            settle(&mut app, &mut rx).await;
+            app.handle_action(Action::Synchronize);
+            assert_eq!(app.dialogs.len(), 1, "{nested_left}");
+            assert_eq!(app.dialogs[0].purpose, Purpose::Notice, "{nested_left}");
+            assert!(app.sync_run.is_none());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
