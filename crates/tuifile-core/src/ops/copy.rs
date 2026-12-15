@@ -627,6 +627,37 @@ mod tests {
             .collect()
     }
 
+    // Issue 13: a change of the source during the copy gives an error.
+    // The function makes no target. The change keeps the size.
+    #[test]
+    fn source_change_during_the_copy_is_an_error() {
+        use std::io::{Seek, SeekFrom};
+        let d = tempfile::tempdir().unwrap();
+        let src = d.path().join("a");
+        fs::write(&src, vec![1u8; 300_000]).unwrap();
+        let dst = d.path().join("b");
+        let mut done = false;
+        let r = copy_file(
+            &src,
+            &dst,
+            false,
+            false,
+            Keep::default(),
+            &Control::new(),
+            &mut |_| {
+                if !done {
+                    done = true;
+                    let mut f = OpenOptions::new().write(true).open(&src).unwrap();
+                    f.seek(SeekFrom::Start(0)).unwrap();
+                    f.write_all(b"2").unwrap();
+                }
+            },
+        );
+        assert!(matches!(r, Err(OpError::CheckFailed(_))), "{r:?}");
+        assert!(!dst.exists());
+        assert_eq!(fs::metadata(&src).unwrap().len(), 300_000);
+    }
+
     #[test]
     fn copies_data_and_metadata() {
         let d = tempfile::tempdir().unwrap();

@@ -322,7 +322,9 @@ impl Deleter<'_> {
 ///
 /// An edit to the same inode changes the size, the modification time or
 /// the change time. Thus a move does not remove a source that differs
-/// from its copy.
+/// from its copy. The file system can store the times with a coarse
+/// clock. Thus an overwrite with the same size in the same clock tick
+/// can keep the stamp. An append always changes the size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Stamp {
     dev: u64,
@@ -380,6 +382,9 @@ pub(super) fn remove_rel(
     for part in rel.parent().into_iter().flat_map(Path::iter) {
         fd = open_dir(&fd, part).map_err(OpError::io("remove", &path))?;
     }
+    // A write between this check and the unlink is possible. No system
+    // call removes a file only when it did not change. The time between
+    // the check and the unlink is short.
     if id.is_some() || stamp.is_some() {
         let st = rfs::statat(&fd, name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(OpError::io("remove", &path))?;
