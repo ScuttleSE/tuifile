@@ -227,10 +227,114 @@ fn decompress<'a, R: Read + 'a>(codec: Codec, r: R) -> io::Result<Box<dyn Read +
         Codec::Bz2 => Box::new(bzip2::read::MultiBzDecoder::new(r)),
         Codec::Xz => Box::new(lzma_rust2::XzReader::new(r, true)),
         Codec::Lzma => Box::new(lzma_rust2::LzmaReader::new_mem_limit(r, u32::MAX, None)?),
-        Codec::Zst => {
-            Box::new(ruzstd::decoding::StreamingDecoder::new(r).map_err(io::Error::other)?)
-        }
+        Codec::Zst => Box::new(ZstFrames::new(r)?),
     })
+}
+
+/// A reader for all frames of a Zstandard stream.
+///
+/// One `StreamingDecoder` reads only one frame. This reader starts the
+/// next frame at the end of each frame until the input has no more bytes.
+/// It skips skippable frames. An incomplete frame causes an error.
+struct ZstFrames<R: Read> {
+    input: R,
+    frame: ruzstd::decoding::FrameDecoder,
+    /// True while the input has more frames.
+    more: bool,
+    /// True when the reader skipped at least one skippable frame.
+    skipped: bool,
+}
+
+impl<R: Read> ZstFrames<R> {
+    fn new(input: R) -> io::Result<Self> {
+        let mut z = Self {
+            input,
+            frame: ruzstd::decoding::FrameDecoder::new(),
+            more: true,
+            skipped: false,
+        };
+        // An input with no frame is not a Zstandard stream. An input
+        // with only skippable frames is a stream with no content.
+        if !z.next_frame()? && !z.skipped {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "empty Zstandard stream",
+            ));
+        }
+        Ok(z)
+    }
+
+    /// Compare the checksum in the frame with the checksum of the
+    /// decoded bytes. A frame without a checksum is always valid.
+    fn verify_checksum(&self) -> io::Result<()> {
+        match (
+            self.frame.get_checksum_from_data(),
+            self.frame.get_calculated_checksum(),
+        ) {
+            (Some(stored), Some(calculated)) if stored != calculated => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Zstandard checksum does not match",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    /// Read the header of the next frame. Return false at the end of the
+    /// input.
+    fn next_frame(&mut self) -> io::Result<bool> {
+        use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+        loop {
+            let mut first = [0u8; 1];
+            if read_up_to(&mut self.input, &mut first)? == 0 {
+                self.more = false;
+                return Ok(false);
+            }
+            let mut input = io::Read::chain(&first[..], &mut self.input);
+            match self.frame.reset(&mut input) {
+                Ok(()) => return Ok(true),
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                    length,
+                    ..
+                })) => {
+                    self.skipped = true;
+                    let want = u64::from(length);
+                    let skipped = io::copy(&mut (&mut self.input).take(want), &mut io::sink())?;
+                    if skipped != want {
+                        return Err(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "incomplete skippable Zstandard frame",
+                        ));
+                    }
+                }
+                Err(e) => return Err(io::Error::other(e)),
+            }
+        }
+    }
+}
+
+impl<R: Read> Read for ZstFrames<R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        use ruzstd::decoding::BlockDecodingStrategy;
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        while self.more {
+            while self.frame.can_collect() == 0 && !self.frame.is_finished() {
+                self.frame
+                    .decode_blocks(&mut self.input, BlockDecodingStrategy::UptoBlocks(1))
+                    .map_err(io::Error::other)?;
+            }
+            let n = self.frame.read(buf)?;
+            if self.frame.is_finished() && self.frame.can_collect() == 0 {
+                self.verify_checksum()?;
+            }
+            if n > 0 {
+                return Ok(n);
+            }
+            self.next_frame()?;
+        }
+        Ok(0)
+    }
 }
 
 fn read_up_to(r: &mut dyn Read, buf: &mut [u8]) -> io::Result<usize> {

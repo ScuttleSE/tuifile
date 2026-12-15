@@ -181,3 +181,261 @@ fn missing_target_directory_is_an_error() {
     assert!(!h.errors.is_empty());
     assert!(!dest.exists());
 }
+
+fn archive_vfs(path: PathBuf) -> Arc<dyn Vfs> {
+    Arc::new(ArchiveVfs::new(Location::local(path)))
+}
+
+fn hard_link_tar(dir: &Path, target: &str) -> PathBuf {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_size(8);
+    h.set_mode(0o644);
+    h.set_cksum();
+    b.append_data(&mut h, "original.txt", &b"original"[..])
+        .unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Link);
+    h.set_size(0);
+    h.set_mode(0o644);
+    b.append_link(&mut h, "alias.txt", target).unwrap();
+    let path = dir.join("links.tar");
+    fs::write(&path, b.into_inner().unwrap()).unwrap();
+    path
+}
+
+#[test]
+fn hard_link_alias_extracts_the_content_of_its_target() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let vfs = archive_vfs(hard_link_tar(root.path(), "original.txt"));
+    let (report, h) = run(
+        sources(&vfs, &["alias.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("alias.txt")).unwrap(), b"original");
+    assert!(!dest.join("original.txt").exists());
+    no_temp(&dest);
+}
+
+#[test]
+fn unresolved_hard_link_is_an_error() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let vfs = archive_vfs(hard_link_tar(root.path(), "missing.txt"));
+    let (report, h) = run(
+        sources(&vfs, &["alias.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert!(!dest.join("alias.txt").exists());
+    no_temp(&dest);
+}
+
+fn replaced_target_tar(dir: &Path, symlink: bool) -> PathBuf {
+    let mut b = tar::Builder::new(Vec::new());
+    let mut h = tar::Header::new_gnu();
+    h.set_size(3);
+    h.set_mode(0o644);
+    h.set_cksum();
+    b.append_data(&mut h, "x", &b"old"[..]).unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(if symlink {
+        tar::EntryType::Symlink
+    } else {
+        tar::EntryType::Link
+    });
+    h.set_size(0);
+    h.set_mode(0o644);
+    b.append_link(&mut h, "x", "missing").unwrap();
+    let mut h = tar::Header::new_gnu();
+    h.set_entry_type(tar::EntryType::Link);
+    h.set_size(0);
+    h.set_mode(0o644);
+    b.append_link(&mut h, "alias.txt", "x").unwrap();
+    let path = dir.join("replaced.tar");
+    fs::write(&path, b.into_inner().unwrap()).unwrap();
+    path
+}
+
+fn replaced_target_is_an_error(symlink: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("alias.txt"), b"mine").unwrap();
+    let vfs = archive_vfs(replaced_target_tar(root.path(), symlink));
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Script::default()
+    };
+    let (report, h) = run(
+        sources(&vfs, &["alias.txt"]),
+        dest.clone(),
+        Control::new(),
+        h,
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(dest.join("alias.txt")).unwrap(), b"mine");
+    no_temp(&dest);
+}
+
+#[test]
+fn hard_link_to_a_path_replaced_by_a_symlink_is_an_error() {
+    replaced_target_is_an_error(true);
+}
+
+#[test]
+fn hard_link_to_a_path_replaced_by_an_unresolved_link_is_an_error() {
+    replaced_target_is_an_error(false);
+}
+
+fn zst_frames(frames: &[&[u8]]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for f in frames {
+        out.extend(ruzstd::encoding::compress_to_vec(
+            *f,
+            ruzstd::encoding::CompressionLevel::Fastest,
+        ));
+    }
+    out
+}
+
+#[test]
+fn zstd_extracts_all_frames() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let file = root.path().join("f.txt.zst");
+    // A skippable frame between the two frames has no content.
+    let mut data = zst_frames(&[b"first"]);
+    data.extend_from_slice(b"\x50\x2a\x4d\x18\x03\x00\x00\x00xyz");
+    data.extend(zst_frames(&[b"second"]));
+    fs::write(&file, data).unwrap();
+    let vfs = archive_vfs(file);
+    let (report, h) = run(
+        sources(&vfs, &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"firstsecond");
+    no_temp(&dest);
+}
+
+#[test]
+fn incomplete_zstd_frame_keeps_the_target() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("f.txt"), b"mine").unwrap();
+    let mut data = zst_frames(&[b"first", b"second"]);
+    data.truncate(data.len() - 3);
+    let file = root.path().join("f.txt.zst");
+    fs::write(&file, data).unwrap();
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Script::default()
+    };
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        h,
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"mine");
+    no_temp(&dest);
+}
+
+/// Frame of `first` from `zstd -c`: a raw block and a content checksum.
+const ZST_FIRST: &[u8] = b"\x28\xb5\x2f\xfd\x04\x58\x29\x00\x00first\x5a\x8f\xbe\xe4";
+/// Frame of `Second` from `zstd -c`: a raw block and a content checksum.
+const ZST_SECOND: &[u8] = b"\x28\xb5\x2f\xfd\x04\x58\x31\x00\x00Second\x4a\xf7\xef\x42";
+
+fn bad_zstd_keeps_the_target(second: &[u8]) {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("f.txt"), b"mine").unwrap();
+    let mut data = ZST_FIRST.to_vec();
+    data.extend_from_slice(second);
+    let file = root.path().join("f.txt.zst");
+    fs::write(&file, data).unwrap();
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Script::default()
+    };
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        h,
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"mine");
+    no_temp(&dest);
+}
+
+#[test]
+fn zstd_rejects_changed_content() {
+    let mut second = ZST_SECOND.to_vec();
+    second[9] = b's';
+    bad_zstd_keeps_the_target(&second);
+}
+
+#[test]
+fn zstd_rejects_changed_checksum() {
+    let mut second = ZST_SECOND.to_vec();
+    let n = second.len();
+    second[n - 1] ^= 1;
+    bad_zstd_keeps_the_target(&second);
+}
+
+#[test]
+fn zstd_accepts_good_checksums() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let file = root.path().join("f.txt.zst");
+    let mut data = ZST_FIRST.to_vec();
+    data.extend_from_slice(ZST_SECOND);
+    fs::write(&file, data).unwrap();
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"firstSecond");
+}
+
+#[test]
+fn zstd_of_skippable_frames_is_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let file = root.path().join("f.txt.zst");
+    fs::write(&file, b"\x50\x2a\x4d\x18\x03\x00\x00\x00xyz").unwrap();
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"");
+    no_temp(&dest);
+}
