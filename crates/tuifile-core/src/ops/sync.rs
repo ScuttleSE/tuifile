@@ -310,21 +310,33 @@ impl Runner<'_> {
     }
 
     /// Refuse two roots where one contains the other. A copy or a
-    /// delete can then change the source. The check uses the paths of
+    /// delete can then change the source. Refuse a local root that is
+    /// gone. The check uses the paths of
     /// the panels and, for local files, the paths with resolved links.
     fn check_roots(&mut self) -> Flow {
         let job = self.job;
-        let resolved = |l: &Location| {
-            let a = l.local_anchor();
+        let mut resolved = Vec::new();
+        for root in [&job.left, &job.right] {
+            let a = root.local_anchor();
             if !a.is_local() {
-                return None;
+                resolved.push(None);
+                continue;
             }
-            std::fs::canonicalize(&a.path).ok().map(Location::local)
-        };
+            // A local root that is gone stops the job. Without the root,
+            // the plan is not correct, and the check below is not
+            // possible.
+            match std::fs::canonicalize(&a.path) {
+                Ok(p) => resolved.push(Some(Location::local(p))),
+                Err(e) => {
+                    self.w.error(&OpError::io("read", &a.path)(e));
+                    return Err(Stop);
+                }
+            }
+        }
         let overlap = roots_overlap(&job.left, &job.right)
             || matches!(
-                (resolved(&job.left), resolved(&job.right)),
-                (Some(a), Some(b)) if roots_overlap(&a, &b)
+                (&resolved[0], &resolved[1]),
+                (Some(a), Some(b)) if roots_overlap(a, b)
             );
         if !overlap {
             return Ok(());
@@ -1667,5 +1679,45 @@ mod tests {
 
     fn b_exists(r: &Path) -> bool {
         r.join("extra/b").exists()
+    }
+
+    // Issue 36: a local root that is gone or a link to nothing. The job
+    // stops before a delete. Both sides.
+    #[test]
+    fn missing_local_root_stops_the_job() {
+        for case in ["left", "right", "dangling"] {
+            let f = fx();
+            let base = f.l.path().to_path_buf();
+            let (l, r) = (base.join("l"), base.join("r"));
+            fs::create_dir(&l).unwrap();
+            put(&r, "extra/a", "a");
+            put(&r, "extra/b", "b");
+            let target = base.join("target");
+            let (left, right) = if case == "dangling" {
+                fs::create_dir(&target).unwrap();
+                symlink(&target, base.join("link")).unwrap();
+                (base.join("link"), r.clone())
+            } else {
+                (l.clone(), r.clone())
+            };
+            let job = job_for(
+                &f,
+                Location::local(&left),
+                Location::local(&right),
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            match case {
+                "left" => fs::remove_dir(&l).unwrap(),
+                "right" => fs::rename(&r, base.join("moved")).unwrap(),
+                _ => fs::remove_dir(&target).unwrap(),
+            }
+            let before = snapshot(&base);
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{case}");
+            assert_eq!(h.errors.len(), 1, "{case}: {:?}", h.errors);
+            assert_eq!(snapshot(&base), before, "{case}");
+        }
     }
 }
