@@ -6,8 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through H are complete.** Check Gitea for the next PR.
-The [reviewer handoff](handoff/0100-reviewer.md) lists the remaining issues.
+**Groups A through H are complete. Next: group I, then group J.** Check Gitea for the next PR.
+The [implementation handoff](handoff/0101-implementation-agent.md) tells how to start.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -21,6 +21,8 @@ Gitea PR numbers. Check Gitea for the current state.
 | F | Saved settings and startup | #23, #11, #24, #25, #61 | [Merged PR #60](https://git.hemmalab.se/scuttle/tuifile/pulls/60) |
 | G | Follow-ups from group E | #56, #53, #52, #64 | [Merged PR #63](https://git.hemmalab.se/scuttle/tuifile/pulls/63) |
 | H | Follow-ups from group F | #59, #62, #66 | [Merged PR #65](https://git.hemmalab.se/scuttle/tuifile/pulls/65) |
+| I | Remote transfers | #29, #26 | `fix/review-22-remote` |
+| J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39 | `fix/review-22-sync` |
 
 ## Instructions for the independent reviewer
 
@@ -249,6 +251,30 @@ The [second review of PR 65](https://git.hemmalab.se/scuttle/tuifile/pulls/65#is
 | Medium | [#59](https://git.hemmalab.se/scuttle/tuifile/issues/59) Open connections that old versions saved with raw paths. | Use old entries with `report final` and `100%`. Check that each opens the exact path. Save the same directory again. Check that the list has one entry. |
 | Low | [#62](https://git.hemmalab.se/scuttle/tuifile/issues/62) Show one dialog for an unchanged invalid config at the start. | Write `theme = [` before the start. Check one dialog after the first `ConfigLoaded`. Change the file to a different error. Check a new dialog. |
 | Medium | [#66](https://git.hemmalab.se/scuttle/tuifile/issues/66) Decode percent codes after `@` in a path. | Compare Quick connect and the saved connection for `sftp://u@h/team@work/report%20final`. Save the connection. Open it again. Check for `/team@work/report final`. |
+
+## I. Remote transfers
+
+Use a fake remote VFS or a disposable test server. Check the exact
+remote path in `JobSpec::Upload` and on the server.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| High | [#29](https://git.hemmalab.se/scuttle/tuifile/issues/29) Keep spaces in the upload destination. | Test copy and move to `out ` and ` out` next to `out`. Check the path in `JobSpec::Upload` and the directory that receives the file. |
+| High | [#26](https://git.hemmalab.se/scuttle/tuifile/issues/26) Keep source edits during a move to a remote VFS. | Append to the same inode after the upload and before the removal. Check that the source stays and the job reports an error. Check that an unchanged source still moves. Use the `Stamp` of the fix for #13. |
+
+## J. Synchronization follow-ups
+
+Check the plan before the job and the files after the job. Use
+disposable directories. Ask Opus to review each change to the sync job.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Medium | [#44](https://git.hemmalab.se/scuttle/tuifile/issues/44) Check the roots in the sync job. | Give `run_sync` a search root and a stash root. Give it a remote root that is gone and a remote root that is a file. Check that no change occurs. |
+| Low | [#32](https://git.hemmalab.se/scuttle/tuifile/issues/32) Normalize `.` and `..` in remote roots. | Test `/t/a/..` against `/t` with a remote VFS. Keep separate sibling roots valid. |
+| High | [#41](https://git.hemmalab.se/scuttle/tuifile/issues/41) Detect overlapping local roots through a bind mount. | Compare directory identities (device and inode). Test a source alias of a target descendant. If a bind mount needs root, use a symlink test and document the limit. |
+| Medium | [#31](https://git.hemmalab.se/scuttle/tuifile/issues/31) Do not delete entries that the preview did not show. | Preview without Subdirectories. Add a file below a directory with a delete. Run the job. The file must stay, or the job must ask. |
+| Medium | [#40](https://git.hemmalab.se/scuttle/tuifile/issues/40) Ask one time for each changed path. | Delete a parent and its child on the same side. Edit the child after the preview. Select Skip. Check one question and that the child stays. |
+| Medium | [#39](https://git.hemmalab.se/scuttle/tuifile/issues/39) Show a pending directory delete under the Delete filter. | Set Delete on an equal directory. Hide equal rows. Check that the Delete filter shows the row and the cleared child copy. |
 
 ## Checks and PR description
 
