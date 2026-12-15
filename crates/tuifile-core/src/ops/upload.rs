@@ -548,13 +548,39 @@ impl<'a> Runner<'a> {
         }
     }
 
+    /// Read the source of `item` again after a failed upload. A Retry
+    /// thus uploads the current content. The removal of a move then
+    /// checks the stamp of the uploaded content.
+    fn refresh(&mut self, item: &mut Item) -> Result<(), OpError> {
+        let path = &item.location.path;
+        let entry = self
+            .block(item.location.vfs.metadata(path))
+            .map_err(vfs_error("read", path))?;
+        if entry.kind() != EntryKind::File {
+            return Err(OpError::Io {
+                op: "read",
+                path: path.clone(),
+                source: std::io::Error::other("the source is not a file"),
+            });
+        }
+        let (id, stamp) = local_ids(&item.location, false)?;
+        self.progress.bytes_total =
+            self.progress.bytes_total.saturating_sub(item.entry.size()) + entry.size();
+        let name = item.entry.name().to_os_string();
+        item.entry = entry.with_name(name);
+        item.id = id;
+        item.stamp = stamp;
+        Ok(())
+    }
+
     /// Copy the items of one source tree. Return true when all items are
-    /// complete.
-    fn copy_tree(&mut self, items: &[Item], dest: &Location) -> Result<bool, Stop> {
+    /// complete. A Retry of a file reads its source again, thus the
+    /// function can change the items.
+    fn copy_tree(&mut self, items: &mut [Item], dest: &Location) -> Result<bool, Stop> {
         let mut complete = true;
-        let mut skipped: Vec<&Path> = Vec::new();
-        let mut made_dirs: Vec<&Item> = Vec::new();
-        for item in items {
+        let mut skipped: Vec<PathBuf> = Vec::new();
+        let mut made_dirs: Vec<usize> = Vec::new();
+        for (i, item) in items.iter_mut().enumerate() {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
@@ -569,16 +595,22 @@ impl<'a> Runner<'a> {
                     let mut made = false;
                     let ok = self.attempt(|s| s.make_dir(&dst, &mut made))?;
                     if made {
-                        made_dirs.push(item);
+                        made_dirs.push(i);
                     }
                     if !ok {
-                        skipped.push(&item.rel);
+                        skipped.push(item.rel.clone());
                     }
                     ok
                 }
                 EntryKind::Symlink => self.attempt(|s| s.upload_link(item, &dst))?,
                 EntryKind::File => {
-                    let ok = self.attempt(|s| s.upload_file(item, &dst))?;
+                    let mut retry = false;
+                    let ok = self.attempt(|s| {
+                        if std::mem::replace(&mut retry, true) {
+                            s.refresh(item)?;
+                        }
+                        s.upload_file(item, &dst)
+                    })?;
                     self.progress.files_done += 1;
                     if !ok {
                         self.progress.bytes_done += item.entry.size();
@@ -594,7 +626,8 @@ impl<'a> Runner<'a> {
             }
         }
         // Set the time of a directory after its content is complete.
-        for item in made_dirs.iter().rev() {
+        for &i in made_dirs.iter().rev() {
+            let item = &items[i];
             let dst = dest.join(&item.rel);
             let mode = item.entry.mode() & 0o7777;
             let mode = (mode & 0o777 != 0).then_some(mode | 0o700);
@@ -757,7 +790,7 @@ impl<'a> Runner<'a> {
             }
         }
         self.h.progress(&self.progress);
-        for items in &trees {
+        for items in &mut trees {
             let complete = self.copy_tree(items, dest)?;
             if mode == Mode::Move && complete {
                 self.remove_items(items, false)?;
@@ -990,6 +1023,8 @@ mod tests {
         error: Option<ErrorChoice>,
         errors: Vec<String>,
         conflicts: usize,
+        /// Select Retry for the first error, then the choice in `error`.
+        retry_once: bool,
         stop_after_bytes: Option<Control>,
         /// Two files. When the job reaches the second of them, replace
         /// the first with a new file. The order of a read is not known.
@@ -1052,6 +1087,9 @@ mod tests {
         }
         fn error(&mut self, e: &OpError) -> ErrorChoice {
             self.errors.push(e.to_string());
+            if self.retry_once && self.errors.len() == 1 {
+                return ErrorChoice::Retry;
+            }
             self.error.unwrap_or(ErrorChoice::Stop)
         }
         fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
@@ -1445,7 +1483,7 @@ mod tests {
                     i.stamp = None;
                 }
                 let mut r = Runner::new(&rt, &ctl, &mut s);
-                assert!(matches!(r.copy_tree(&items, &dest), Ok(true)));
+                assert!(matches!(r.copy_tree(&mut items, &dest), Ok(true)));
                 srcs.push(items);
             }
             for p in [f.clone(), d.join("x")] {
@@ -1764,5 +1802,58 @@ mod tests {
         let (_, s) = up(vec![src], e.remote("/new"), Mode::Move, s).await;
         assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
         assert_eq!(read(d.join("a")), "alpha");
+    }
+
+    // Issue 67: a Retry uploads the changed source.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_uploads_a_changed_source() {
+        let e = env().await;
+        let f = e.l().join("f");
+        std::fs::write(&f, "first").unwrap();
+        let s = Script {
+            retry_once: true,
+            error: Some(ErrorChoice::Skip),
+            grow: Some(f.clone()),
+            ..Script::default()
+        };
+        let (r, s) = up(vec![Location::local(&f)], e.remote("/"), Mode::Move, s).await;
+        assert!(!r.stopped);
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert_eq!(read(e.r().join("f")), "changed and longer");
+        assert!(!f.exists());
+        assert!(temp_files(e.r()).is_empty());
+
+        // The removal uses the stamp of the uploaded content. A change
+        // after the upload keeps the source.
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("x"), "first").unwrap();
+        let rt = Handle::current();
+        let dest = e.remote("/");
+        let x = d.join("x");
+        let errors = tokio::task::spawn_blocking(move || {
+            let ctl = Control::new();
+            let mut s = Script {
+                retry_once: true,
+                error: Some(ErrorChoice::Skip),
+                grow: Some(x.clone()),
+                ..Script::default()
+            };
+            let src = Location::local(&d);
+            let mut items = scan_tree(&rt, &src, &ctl).unwrap();
+            let mut r = Runner::new(&rt, &ctl, &mut s);
+            assert!(matches!(r.copy_tree(&mut items, &dest), Ok(true)));
+            use std::io::Write;
+            let mut h = std::fs::File::options().append(true).open(&x).unwrap();
+            h.write_all(b" edit").unwrap();
+            let mut r = Runner::new(&rt, &ctl, &mut s);
+            assert!(matches!(r.remove_items(&items, false), Ok(false)));
+            s.errors
+        })
+        .await
+        .unwrap();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(read(e.r().join("d/x")), "changed and longer");
+        assert_eq!(read(e.l().join("d/x")), "changed and longer edit");
     }
 }
