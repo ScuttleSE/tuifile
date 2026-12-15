@@ -19,7 +19,7 @@ Prepare a new implementation agent for review group H of milestone 22.
 Gitea merged groups A to G. Group G closed issues 56, 53, 52 and 64.
 Gitea has no open PR. `docs/REVIEW-22.md` has the procedures, the
 lessons and the tests for group H. The reviewer reads
-`docs/handoff/0098-reviewer.md`.
+`docs/handoff/archive/0098-reviewer.md`.
 
 ## Open problems
 

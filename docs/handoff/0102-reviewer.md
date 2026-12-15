@@ -26,7 +26,7 @@ Gitea had no open PR at this handoff. [Milestone 22](https://git.hemmalab.se/scu
 - 44: Checks of synchronization roots. 32: Remote paths with `..`. 41: Overlap through a bind mount.
 - 31: Deletes below a directory without a preview. 40: Repeated questions after Skip. 39: Hidden directory deletes.
 
-Issues 67 (Retry after a source change) and 71 (a child disappears during the scan) remain open outside milestone 22.
+Issues 67 (Retry after a source change) and 71 (a child disappears during the scan) are now group K of milestone 22.
 UAT 18 is pending.
 
 ## Next step

@@ -6,7 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through I are complete. Next: group J.** Check Gitea for the next PR.
+**Groups A through I are complete. Next: group J, then group K.** Check Gitea for the next PR.
+The [implementation handoff](handoff/0103-implementation-agent.md) tells how to start.
 The [reviewer handoff](handoff/0102-reviewer.md) gives the status after group I.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
@@ -23,6 +24,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | H | Follow-ups from group F | #59, #62, #66 | [Merged PR #65](https://git.hemmalab.se/scuttle/tuifile/pulls/65) |
 | I | Remote transfers | #29, #26, #70, #69 | [Merged PR #68](https://git.hemmalab.se/scuttle/tuifile/pulls/68) |
 | J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39 | `fix/review-22-sync` |
+| K | Follow-ups from group I | #71, #67 | `fix/review-22-upload` |
 
 ## Instructions for the independent reviewer
 
@@ -165,6 +167,13 @@ each new defect. Do these steps for each round:
   issue 61. Check the dialogs and messages after each fix.
 - Hold an event in a test: receive events until the event arrives, keep
   it, do the next step, then send the event to the app.
+- Group I failed its first review on two cases. A failed read of the
+  metadata gave no stamp, and the job accepted the source without it.
+  The second hard link of a file failed when the user selected the two
+  links as separate sources. Treat a failed read as an error. Test
+  hard links in one tree and in separate sources.
+- Start a test edit at a known event, for example when a file is gone.
+  Do not count progress reports.
 
 ## A. Local file operations
 
@@ -280,6 +289,17 @@ disposable directories. Ask Opus to review each change to the sync job.
 | Medium | [#31](https://git.hemmalab.se/scuttle/tuifile/issues/31) Do not delete entries that the preview did not show. | Preview without Subdirectories. Add a file below a directory with a delete. Run the job. The file must stay, or the job must ask. |
 | Medium | [#40](https://git.hemmalab.se/scuttle/tuifile/issues/40) Ask one time for each changed path. | Delete a parent and its child on the same side. Edit the child after the preview. Select Skip. Check one question and that the child stays. |
 | Medium | [#39](https://git.hemmalab.se/scuttle/tuifile/issues/39) Show a pending directory delete under the Delete filter. | Set Delete on an equal directory. Hide equal rows. Check that the Delete filter shows the row and the cleared child copy. |
+
+## K. Follow-ups from group I
+
+Do this group after group J. Use the test server of
+`crates/tuifile-core/src/ops/upload.rs`. Ask Opus to review the
+changes, because they change the move code.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Medium | [#71](https://git.hemmalab.se/scuttle/tuifile/issues/71) Skip a child that disappears during the scan. | Remove a child between `read_dir` and the read of its metadata. Check that the other entries move. Check that other read errors still stop the tree. |
+| Medium | [#67](https://git.hemmalab.se/scuttle/tuifile/issues/67) Let a Retry upload a changed source. | Change a source during the upload. Select Retry. Check that the server has the new content. Check that the removal uses the stamp of the uploaded content. |
 
 ## Checks and PR description
 

@@ -3,14 +3,16 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 20 is complete. Next step: UAT 18. Then select the next milestone with the user. |
-| Latest handoff | `docs/handoff/0102-reviewer.md` |
+| Latest handoff | `docs/handoff/0103-implementation-agent.md` |
 
 [Gitea milestone 22](https://git.hemmalab.se/scuttle/tuifile/issues?milestone=22)
 lists the findings of the code review after milestone 20.
 The [plan for pull requests](REVIEW-22.md) gives the order and tests.
 Groups A through I are complete. Gitea merged [PR 68](https://git.hemmalab.se/scuttle/tuifile/pulls/68).
-Group J (synchronization) contains the six remaining issues of milestone 22.
-An implementation agent uses `fix/review-22-sync` and the
+Eight issues remain in milestone 22: group J (synchronization) on
+`fix/review-22-sync`, then group K (follow-ups from group I) on
+`fix/review-22-upload`. An implementation agent reads the
+[implementation handoff](handoff/0103-implementation-agent.md) and the
 [implementation instructions](REVIEW-22.md#instructions-for-the-implementation-agent).
 A reviewer reads the [reviewer handoff](handoff/0102-reviewer.md) and the
 [reviewer instructions](REVIEW-22.md#instructions-for-the-independent-reviewer).
