@@ -15,13 +15,19 @@ milestone 22.
 - `537b650` panel: Keep marks that a quick filter hides on reload (fixes #20)
 - `86816bb` app: Keep the pending job selection of an inactive tab (refs #22, Opus review)
 - `6441769` ops: Skip the link device test without a second device (refs #12, Opus review)
+- `6d80394` docs: Update the handoff for the group E PR
+- `1feedc1` app: Keep a job selection in the directory of the job (fixes #55)
+- `a71cf84` app: Use a job selection in a refresh that runs (fixes #57)
+- `8aef163` panel: Place a late job selection at once (refs #57, Opus review)
 - This handoff.
 
 ## State
 
 Group E is on the branch `fix/review-22-jobs`. One Gitea PR contains
 it. Each issue has a regression test. Each test failed before its fix.
-Opus approved the job queue changes. The PR waits for the review.
+Opus approved the job queue changes. The first review asked for
+changes for issues 55 and 57. The second round fixes them. Opus
+approved the second round. The PR waits for the next review.
 
 Gitea merged groups A (PR 27), B (PR 33), C (PR 45) and D (PR 50).
 
@@ -29,6 +35,7 @@ Gitea merged groups A (PR 27), B (PR 33), C (PR 45) and D (PR 50).
 
 - Issue 52: the device of a file destination that is a link. Low priority.
 - Issue 53: a dropped sort can keep an old selection request. Low priority.
+- Issue 56: job completion stops a navigation in another tab. A later PR fixes it.
 - Group F is not started.
 - UAT 18 is pending.
 
