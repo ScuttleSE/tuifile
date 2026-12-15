@@ -3,14 +3,15 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 20 is complete. Next step: UAT 18. Then select the next milestone with the user. |
-| Latest handoff | `docs/handoff/0090-group-d.md` |
+| Latest handoff | `docs/handoff/0091-reviewer.md` |
 
 [Gitea milestone 22](https://git.hemmalab.se/scuttle/tuifile/issues?milestone=22)
 lists the findings of the code review after milestone 20.
 The [plan for pull requests](REVIEW-22.md) gives the order and tests.
-Groups A, B and C are complete. Group D covers viewer search and text
-display (issues 8, 7 and 9). The group D PR waits for review. A reviewer also reads
-`docs/handoff/0088-reviewer.md`. An implementation agent reads the
+Groups A through D are complete. Gitea merged [PR 50](https://git.hemmalab.se/scuttle/tuifile/pulls/50).
+Group E covers jobs and panel state (issues 12, 22, 19 and 20).
+Read the [reviewer handoff](handoff/0091-reviewer.md) for the next review.
+An implementation agent reads the
 [implementation instructions](REVIEW-22.md#instructions-for-the-implementation-agent).
 A reviewer reads the
 [reviewer instructions](REVIEW-22.md#instructions-for-the-independent-reviewer).

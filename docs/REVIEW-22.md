@@ -6,7 +6,7 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Next review: group D, viewer search and text display.** Groups A, B and C are complete.
+**Next review: group E, jobs and panel state.** Groups A through D are complete.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -15,7 +15,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | A | Local file operations | #13, #14, #21, #15 | [Merged PR #27](https://git.hemmalab.se/scuttle/tuifile/pulls/27) |
 | B | Synchronization | #16, #18, #17 | [Merged PR #33](https://git.hemmalab.se/scuttle/tuifile/pulls/33) |
 | C | Archive extraction | #6, #10, #46, #49, #47, #48 | [Merged PR #45](https://git.hemmalab.se/scuttle/tuifile/pulls/45) |
-| D | Viewer search and text display | #8, #7, #9 | `fix/review-22-viewer` |
+| D | Viewer search and text display | #8, #7, #9, #51 | [Merged PR #50](https://git.hemmalab.se/scuttle/tuifile/pulls/50) |
 | E | Jobs and panel state | #12, #22, #19, #20 | `fix/review-22-jobs` |
 | F | Saved settings and startup | #23, #11, #24, #25 | `fix/review-22-startup` |
 
@@ -38,10 +38,9 @@ implementation branch clean. Do not start the fixes for the next group.
 12. Post a review comment on the PR. Include the reviewed hash, verdict, evidence, issue links and remaining risks.
 13. Give the user the comment URL. Stop for changes or explicit merge instructions. Approval alone does not authorize a merge.
 
-For group D, test F3 search in the terminal viewer in both directions.
-In `tuifile-view`, change the encoding without a change to the window width.
-Check the row boundaries. Check that the viewer shows the highlighted
-match on a long line. A correct search offset alone is not sufficient.
+For group E, use controlled events to test the order of job completion,
+tab changes and sort results. Check the original tab and all other tabs.
+Ask Opus to review each change to the job queue.
 
 ### Gitea access and merge procedure
 
@@ -183,6 +182,7 @@ changes after the preview for issue 17. Test the preview and the executor.
 | High | [#8](https://git.hemmalab.se/scuttle/tuifile/issues/8) Prevent an invalid slice in F3 search. | Search in both directions. Test an empty file, a query longer than the file and an exact match. Check the result and cursor position. |
 | High | [#7](https://git.hemmalab.se/scuttle/tuifile/issues/7) Invalidate stale wrap offsets. | Change the encoding of `éa` to Windows-1252 at constant width. Check each row boundary. |
 | Medium | [#9](https://git.hemmalab.se/scuttle/tuifile/issues/9) Display matches after byte 20,000. | Search for `MARKER` after 25,000 ASCII characters. Check that the last row shows the highlighted match. |
+| Medium | [#51](https://git.hemmalab.se/scuttle/tuifile/issues/51) Clear stale matches after F8. | Find `ABCDEFGH` in `éééé12345678ABCDEFGH` at eight columns. Select Windows-1252. Check that `12345678` has no highlight. Check both search directions. |
 
 ## E. Jobs and panel state
 
