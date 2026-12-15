@@ -1862,8 +1862,9 @@ These rules keep the data safe:
    do this.
 8. A stop removes the temporary files. Entries that are complete
    stay. The preview shows the new state after the job.
-9. Before the first copy, check the plan. Refuse a local root that is
-   gone or that is not a directory. The root of an archive is in the
+9. Before the first copy, check the plan. Refuse a root in a result
+   tab or in the stash. Refuse a local or remote root that is gone or
+   that is not a directory. The root of an archive is in the
    archive file. Thus only this file must exist. Refuse two roots where one root contains the other. Refuse a
    delete of a directory with a copy into the same directory. Then the
    job does no write and no delete.

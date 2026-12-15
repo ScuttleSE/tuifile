@@ -22,6 +22,8 @@
 //! - A delete does not follow links.
 //! - The job never writes to an archive and never deletes in an archive.
 //! - The job refuses two roots where one root contains the other.
+//! - The job refuses a root in a result tab or in the stash. It refuses
+//!   a local or remote root that is gone or that is not a directory.
 //! - The job refuses a delete of a directory with a copy into it.
 //!
 //! Limits: the copy of a directory that exists only in the source
@@ -317,8 +319,22 @@ impl Runner<'_> {
         let job = self.job;
         let mut resolved = Vec::new();
         for root in [&job.left, &job.right] {
+            // A search tab or the stash shows a list, not a directory. A
+            // path in it is not the path of a file.
+            if root.vfs.search().is_some() {
+                let e = OpError::Io {
+                    op: "synchronize",
+                    path: root.path.clone(),
+                    source: io::Error::other("a result tab or the stash is not a directory"),
+                };
+                self.w.error(&e);
+                return Err(Stop);
+            }
             let a = root.local_anchor();
             if !a.is_local() {
+                if root.is_remote() {
+                    self.check_remote_root(root)?;
+                }
                 resolved.push(None);
                 continue;
             }
@@ -357,6 +373,22 @@ impl Runner<'_> {
                 job.left.display(),
                 job.right.display()
             )),
+        };
+        self.w.error(&e);
+        Err(Stop)
+    }
+
+    /// Refuse a remote root that is gone or that is not a directory.
+    /// Without the root, the plan is not correct.
+    fn check_remote_root(&mut self, root: &Location) -> Flow {
+        let e = match self.rt.block_on(root.vfs.metadata(&root.path)) {
+            Ok(e) if e.is_dir_like() => return Ok(()),
+            Ok(_) => OpError::Io {
+                op: "read",
+                path: root.path.clone(),
+                source: io::Error::other("it is not a directory"),
+            },
+            Err(e) => vfs_error("read", &root.path)(e),
         };
         self.w.error(&e);
         Err(Stop)
@@ -1978,5 +2010,152 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A remote VFS for the checks of the roots. The root has the type
+    /// `root`, or it is gone. Each other path is a file. The VFS records
+    /// each remove.
+    #[derive(Debug)]
+    struct FakeRemote {
+        root: Option<EntryKind>,
+        removed: std::sync::Mutex<Vec<PathBuf>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for FakeRemote {
+        fn id(&self) -> &str {
+            "fake-remote"
+        }
+        fn url(&self) -> Option<String> {
+            Some("sftp://u@h".into())
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            _: &Path,
+            _: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            tokio::sync::mpsc::channel(1).1
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            let kind = if p == Path::new("/srv") {
+                self.root
+                    .ok_or_else(|| VfsError::NotFound(p.to_path_buf()))?
+            } else {
+                EntryKind::File
+            };
+            let name = p.file_name().unwrap_or_default();
+            Ok(Entry::new(
+                Box::<std::ffi::OsStr>::from(name),
+                kind,
+                1,
+                1,
+                0,
+                0o644,
+            ))
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+        async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            self.removed.lock().unwrap().push(p.to_path_buf());
+            Ok(())
+        }
+    }
+
+    // Issue 44: the job refuses a root in a search tab or in the stash.
+    // It does not trust the check of the user interface.
+    #[test]
+    fn search_and_stash_roots_are_refused() {
+        use crate::vfs::SearchVfs;
+        for stash in [false, true] {
+            let f = fx();
+            put(f.r.path(), "extra", "x");
+            let search = if stash {
+                SearchVfs::new_stash(f.r.path())
+            } else {
+                SearchVfs::new(f.r.path(), "*", "")
+            };
+            let right = Location::new(Arc::new(search), f.r.path());
+            // The entry of the plan is the entry on the disk. Thus only
+            // the check of the root can stop the delete.
+            let entry =
+                f.rt.block_on(crate::vfs::Vfs::metadata(
+                    &crate::vfs::LocalVfs,
+                    &f.r.path().join("extra"),
+                ))
+                .unwrap();
+            let mut row = plan_row("extra", EntryKind::File, SyncAction::DeleteRight);
+            row.right = Some(entry);
+            let job = SyncJob {
+                left: Location::local(f.l.path()),
+                right,
+                rows: vec![row],
+                verify: false,
+                walk: WalkOptions::default(),
+                contents: BTreeMap::new(),
+            };
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "stash: {stash}");
+            assert_eq!(h.errors.len(), 1, "stash: {stash}: {:?}", h.errors);
+            assert_eq!(
+                read(f.r.path(), "extra").as_deref(),
+                Some("x"),
+                "stash: {stash}"
+            );
+        }
+    }
+
+    // Issue 44: a remote root that is gone or that is a file. The job
+    // stops before the first change.
+    #[test]
+    fn remote_root_that_is_not_a_directory_stops_the_job() {
+        for root in [None, Some(EntryKind::File)] {
+            let f = fx();
+            let vfs = Arc::new(FakeRemote {
+                root,
+                removed: std::sync::Mutex::default(),
+            });
+            let job = SyncJob {
+                left: Location::local(f.l.path()),
+                right: Location::new(vfs.clone(), "/srv"),
+                rows: vec![plan_row("extra", EntryKind::File, SyncAction::DeleteRight)],
+                verify: false,
+                walk: WalkOptions::default(),
+                contents: BTreeMap::new(),
+            };
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{root:?}");
+            assert_eq!(h.errors.len(), 1, "{root:?}: {:?}", h.errors);
+            assert!(vfs.removed.lock().unwrap().is_empty(), "{root:?}");
+        }
+        // A remote root that is a directory works.
+        let f = fx();
+        let vfs = Arc::new(FakeRemote {
+            root: Some(EntryKind::Dir),
+            removed: std::sync::Mutex::default(),
+        });
+        let job = SyncJob {
+            left: Location::local(f.l.path()),
+            right: Location::new(vfs.clone(), "/srv"),
+            rows: vec![plan_row("extra", EntryKind::File, SyncAction::DeleteRight)],
+            verify: false,
+            walk: WalkOptions::default(),
+            contents: BTreeMap::new(),
+        };
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(
+            *vfs.removed.lock().unwrap(),
+            vec![PathBuf::from("/srv/extra")]
+        );
     }
 }
