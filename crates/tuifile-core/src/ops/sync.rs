@@ -1967,6 +1967,8 @@ mod tests {
                 answer == ConflictChoice::Stop && edit,
                 "{case}"
             );
+            let skip = edit && answer == ConflictChoice::Skip;
+            assert_eq!(rep.skipped, usize::from(skip), "{case}");
             let kept = edit && answer != ConflictChoice::Overwrite;
             assert_eq!(extra.join("a").exists(), kept, "{case}");
             if kept {
