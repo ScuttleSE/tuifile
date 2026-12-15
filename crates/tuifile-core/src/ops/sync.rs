@@ -21,7 +21,10 @@
 //!   excluded stays. An entry that is not in the preview also stays.
 //! - A delete does not follow links.
 //! - The job never writes to an archive and never deletes in an archive.
-//! - The job refuses two roots where one root contains the other.
+//! - The job refuses two roots where one root contains the other. For
+//!   local roots, it also compares the device and inode of the
+//!   directories and the paths from the mount table. Thus a bind mount
+//!   does not hide an overlap.
 //! - The job refuses a root in a result tab or in the stash. It refuses
 //!   a local or remote root that is gone or that is not a directory.
 //! - The job refuses a delete of a directory with a copy into it.
@@ -94,6 +97,106 @@ fn at(root: &Location, rel: &Path) -> Location {
         root.clone()
     } else {
         root.join(rel)
+    }
+}
+
+/// Decode the octal escapes of a field of the mount table, for example
+/// `\040` for a space.
+fn unescape(field: &str) -> PathBuf {
+    use std::os::unix::ffi::OsStringExt;
+    let b = field.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let code = b.get(i + 1..i + 4).and_then(|d| {
+            let d = std::str::from_utf8(d).ok()?;
+            u8::from_str_radix(d, 8).ok()
+        });
+        match code {
+            Some(c) if b[i] == b'\\' => {
+                out.push(c);
+                i += 4;
+            }
+            _ => {
+                out.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    PathBuf::from(std::ffi::OsString::from_vec(out))
+}
+
+/// The device and the path in its file system of the resolved local
+/// path `path`. `table` is the text of `/proc/self/mountinfo`.
+///
+/// A bind mount shows a directory at a second path. The mount table
+/// gives the directory of the file system that each mount shows. Thus
+/// two aliases of one directory get the same key. A later mount at the
+/// same point hides an earlier one. `None` means that no mount contains
+/// the path.
+fn fs_key(table: &str, path: &Path) -> Option<(String, PathBuf)> {
+    let mut best: Option<(usize, &str, PathBuf, PathBuf)> = None;
+    for line in table.lines() {
+        let f: Vec<&str> = line.split(' ').collect();
+        let (Some(dev), Some(root), Some(point)) = (f.get(2), f.get(3), f.get(4)) else {
+            continue;
+        };
+        let point = unescape(point);
+        let Ok(rest) = path.strip_prefix(&point) else {
+            continue;
+        };
+        let depth = point.components().count();
+        if best.as_ref().is_none_or(|b| depth >= b.0) {
+            best = Some((depth, dev, unescape(root), rest.to_path_buf()));
+        }
+    }
+    best.map(|(_, dev, root, rest)| {
+        let p = if rest.as_os_str().is_empty() {
+            root
+        } else {
+            root.join(rest)
+        };
+        (dev.to_string(), p)
+    })
+}
+
+/// The device and the inode of `path` and of each of its parents. The
+/// list stops at the first path that the function cannot read.
+fn identities(path: &Path) -> Vec<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    path.ancestors()
+        .map_while(|p| std::fs::metadata(p).ok())
+        .map(|m| (m.dev(), m.ino()))
+        .collect()
+}
+
+/// True when one of two resolved local paths contains the other through
+/// a bind mount. A bind mount shows one directory at two paths, thus a
+/// compare of the paths cannot find it.
+///
+/// The function compares the identities (device and inode) of each
+/// path with the identities of the parents of the other path. It also
+/// compares the paths in the file systems from the mount table, because
+/// the parents of an alias are not the parents of its directory.
+fn same_tree(a: &Path, b: &Path) -> bool {
+    let (ia, ib) = (identities(a), identities(b));
+    let by_id =
+        ia.first().is_some_and(|i| ib.contains(i)) || ib.first().is_some_and(|i| ia.contains(i));
+    if by_id {
+        return true;
+    }
+    let table = match std::fs::read_to_string("/proc/self/mountinfo") {
+        Ok(t) => t,
+        Err(e) => {
+            tracing::warn!("sync: cannot read the mount table: {e}");
+            return false;
+        }
+    };
+    match (fs_key(&table, a), fs_key(&table, b)) {
+        (Some((da, pa)), Some((db, pb))) => {
+            da == db && (pa.starts_with(&pb) || pb.starts_with(&pa))
+        }
+        _ => false,
     }
 }
 
@@ -360,7 +463,7 @@ impl Runner<'_> {
         let overlap = roots_overlap(&job.left, &job.right)
             || matches!(
                 (&resolved[0], &resolved[1]),
-                (Some(a), Some(b)) if roots_overlap(a, b)
+                (Some(a), Some(b)) if roots_overlap(a, b) || same_tree(&a.path, &b.path)
             );
         if !overlap {
             return Ok(());
@@ -2157,5 +2260,137 @@ mod tests {
             *vfs.removed.lock().unwrap(),
             vec![PathBuf::from("/srv/extra")]
         );
+    }
+
+    // Issue 41: a bind mount shows one directory at two paths. The
+    // mount table gives the path in the file system of each root.
+    #[test]
+    fn mount_table_gives_the_path_in_the_file_system() {
+        let table = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+30 22 0:47 / /tmp rw - tmpfs tmpfs rw
+905 30 0:47 /t/a /tmp/b\\040m rw - tmpfs tmpfs rw
+906 22 8:1 /home/u /srv rw - ext4 /dev/sda1 rw
+";
+        let key = |p: &str| fs_key(table, Path::new(p));
+        assert_eq!(key("/tmp/t"), Some(("0:47".into(), PathBuf::from("/t"))));
+        assert_eq!(
+            key("/tmp/b m/x"),
+            Some(("0:47".into(), PathBuf::from("/t/a/x")))
+        );
+        assert_eq!(key("/srv"), Some(("8:1".into(), PathBuf::from("/home/u"))));
+        assert_eq!(key("/srvx"), Some(("8:1".into(), PathBuf::from("/srvx"))));
+        assert_eq!(fs_key("", Path::new("/x")), None);
+    }
+
+    /// The environment variable that gives the paths of the bind mount
+    /// test to the child process.
+    const BIND_ENV: &str = "TUIFILE_SYNC_BIND_TEST";
+
+    // Issue 41: a source alias of a target descendant through a bind
+    // mount, and a target alias of a source ancestor. A bind mount
+    // needs a mount namespace. The test starts itself in `unshare -rm`.
+    // Without `unshare`, the test does nothing.
+    #[test]
+    fn bind_mount_alias_of_a_root_is_refused() {
+        if std::env::var_os(BIND_ENV).is_some() {
+            return;
+        }
+        let base = tempfile::tempdir().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new("unshare")
+            .args(["-rm", "true"])
+            .output();
+        if !out.is_ok_and(|o| o.status.success()) {
+            eprintln!("unshare -rm is not available: no test");
+            return;
+        }
+        let out = std::process::Command::new("unshare")
+            .arg("-rm")
+            .arg(&exe)
+            .args([
+                "--exact",
+                "ops::sync::tests::bind_mount_child",
+                "--include-ignored",
+                "--nocapture",
+            ])
+            .env(BIND_ENV, base.path())
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    /// The part of `bind_mount_alias_of_a_root_is_refused` in the mount
+    /// namespace.
+    #[test]
+    #[ignore = "bind_mount_alias_of_a_root_is_refused starts it"]
+    fn bind_mount_child() {
+        // Only the parent test gives the variable.
+        let Some(base) = std::env::var_os(BIND_ENV).map(PathBuf::from) else {
+            return;
+        };
+        let t = base.join("t");
+        put(&t, "a/keep", "precious");
+        put(&t, "other/x", "x");
+        let (alias, whole) = (base.join("alias"), base.join("whole"));
+        fs::create_dir(&alias).unwrap();
+        fs::create_dir(&whole).unwrap();
+        let bind = |src: &Path, dst: &Path| {
+            let st = std::process::Command::new("mount")
+                .arg("--bind")
+                .arg(src)
+                .arg(dst)
+                .status()
+                .unwrap();
+            assert!(st.success());
+        };
+        bind(&t.join("a"), &alias);
+        bind(&t, &whole);
+        let f = fx();
+        let cases = [
+            // The source is an alias of a descendant of the target.
+            (alias.clone(), t.clone(), Direction::LeftToRight),
+            (t.clone(), alias.clone(), Direction::RightToLeft),
+            // The target is an alias of an ancestor of the source.
+            (t.join("a"), whole.clone(), Direction::LeftToRight),
+            (alias.clone(), whole.clone(), Direction::LeftToRight),
+        ];
+        for (l, r, dir) in cases {
+            let job = job_for(
+                &f,
+                Location::local(&l),
+                Location::local(&r),
+                opts(dir, true),
+                WalkOptions::default(),
+            );
+            assert!(
+                job.rows.iter().any(|r| r.action != SyncAction::None),
+                "{l:?} {r:?}"
+            );
+            let before = snapshot(&t);
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(rep.stopped, "{l:?} {r:?}");
+            assert_eq!(h.errors.len(), 1, "{l:?} {r:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("contains"), "{:?}", h.errors);
+            assert_eq!(snapshot(&t), before, "{l:?} {r:?}");
+        }
+        // Separate sibling roots below the bind mount stay valid.
+        let job = job_for(
+            &f,
+            Location::local(whole.join("a")),
+            Location::local(t.join("other")),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(read(&t, "other/keep").as_deref(), Some("precious"));
     }
 }

@@ -1868,7 +1868,10 @@ These rules keep the data safe:
    archive file. Thus only this file must exist. Refuse two roots where
    one root contains the other. The check removes `.` and `..` from the
    paths. Two remote roots with the same server are on one file
-   system. Refuse a
+   system. For local roots, the job also compares the device and
+   inode of each root with the parents of the other root. It compares
+   the paths in the file systems from `/proc/self/mountinfo`. Thus a
+   bind mount cannot hide an overlap. Refuse a
    delete of a directory with a copy into the same directory. Then the
    job does no write and no delete.
 10. With Verify, a local copy uses `check_content` of
