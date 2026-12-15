@@ -1778,7 +1778,7 @@ The theme gives a color to each arrow.
 | Space | Set `None`. |
 | Delete | Set the delete of the target side. The direction gives the side. With Both, ask for the side. |
 | Insert | Set or remove the mark of the cursor row. |
-| 1 to 5 | Show or hide the rows: equal, copy right, copy left, delete, conflict. Equal rows are hidden at the start. |
+| 1 to 5 | Show or hide the rows: equal, copy right, copy left, delete, conflict. Equal rows are hidden at the start. The action of a row gives its group first. Thus an equal row with a delete is in the group delete. |
 | F5, Enter | Start the sync job. A confirm dialog shows the number of copies, deletes and bytes. |
 | Esc, F10 | Close the preview. Do not change files. |
 
@@ -1786,7 +1786,8 @@ A sync action that is not possible is not available. For example, an
 archive side cannot get a copy or a delete. A delete of a directory
 and a copy into the same directory cannot be in one plan. The last
 action that the user sets stays. The preview sets the other action to
-`None`. The preview stays open
+`None`. The status bar shows the number of actions that the preview
+set to `None`. The preview stays open
 while the sync job runs. At the end, the preview reads the two trees
 again.
 
