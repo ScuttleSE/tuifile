@@ -986,13 +986,16 @@ impl Tab {
     /// Scroll a list of `rows` rows by `delta` rows. The cursor moves
     /// only when it goes out of the visible rows.
     pub fn scroll_by(&mut self, delta: isize, rows: usize) {
-        self.end_select();
         let rows = rows.max(1);
         let max = self.row_count().saturating_sub(rows);
         self.scroll = self.scroll.saturating_add_signed(delta).min(max);
         let last = self.scroll + rows - 1;
+        let old = self.cursor;
         self.cursor = self.cursor.clamp(self.scroll, last);
         self.cursor = self.cursor.min(self.row_count().saturating_sub(1));
+        if self.cursor != old {
+            self.end_select();
+        }
     }
 
     /// Move the cursor to the first row.
@@ -1873,6 +1876,21 @@ mod tests {
         t.run_sort_jobs(false);
         assert_eq!(t.cursor_entry().map(|e| e.name().to_os_string()), name);
         assert!(t.select_name.is_none() && t.select_row.is_none());
+    }
+
+    #[test]
+    fn scroll_without_a_cursor_move_keeps_the_selection_request() {
+        let mut t = tab_at(
+            "/x",
+            (0..50).map(|i| file(&format!("f{i:02}"), 1)).collect(),
+        );
+        t.set_cursor(10);
+        t.reload(Some("f40".into()));
+        t.scroll_by(1, 30);
+        assert_eq!(t.cursor(), 10);
+        assert_eq!(t.select_name.as_deref(), Some(OsStr::new("f40")));
+        t.scroll_by(10, 5);
+        assert!(t.select_name.is_none());
     }
 
     #[test]
