@@ -6,8 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through H are complete. Next: group I, then group J.** Check Gitea for the next PR.
-The [implementation handoff](handoff/0101-implementation-agent.md) tells how to start.
+**Groups A through I are complete. Next: group J.** Check Gitea for the next PR.
+The [reviewer handoff](handoff/0102-reviewer.md) gives the status after group I.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -21,7 +21,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | F | Saved settings and startup | #23, #11, #24, #25, #61 | [Merged PR #60](https://git.hemmalab.se/scuttle/tuifile/pulls/60) |
 | G | Follow-ups from group E | #56, #53, #52, #64 | [Merged PR #63](https://git.hemmalab.se/scuttle/tuifile/pulls/63) |
 | H | Follow-ups from group F | #59, #62, #66 | [Merged PR #65](https://git.hemmalab.se/scuttle/tuifile/pulls/65) |
-| I | Remote transfers | #29, #26 | `fix/review-22-remote` |
+| I | Remote transfers | #29, #26, #70, #69 | [Merged PR #68](https://git.hemmalab.se/scuttle/tuifile/pulls/68) |
 | J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39 | `fix/review-22-sync` |
 
 ## Instructions for the independent reviewer
@@ -254,6 +254,9 @@ The [second review of PR 65](https://git.hemmalab.se/scuttle/tuifile/pulls/65#is
 
 ## I. Remote transfers
 
+The [second review of PR 68](https://git.hemmalab.se/scuttle/tuifile/pulls/68#issuecomment-2396)
+confirmed the fixes for issues 70 and 69.
+
 Use a fake remote VFS or a disposable test server. Check the exact
 remote path in `JobSpec::Upload` and on the server.
 
@@ -261,6 +264,8 @@ remote path in `JobSpec::Upload` and on the server.
 |---|---|---|
 | High | [#29](https://git.hemmalab.se/scuttle/tuifile/issues/29) Keep spaces in the upload destination. | Test copy and move to `out ` and ` out` next to `out`. Check the path in `JobSpec::Upload` and the directory that receives the file. |
 | High | [#26](https://git.hemmalab.se/scuttle/tuifile/issues/26) Keep source edits during a move to a remote VFS. | Append to the same inode after the upload and before the removal. Check that the source stays and the job reports an error. Check that an unchanged source still moves. Use the `Stamp` of the fix for #13. |
+| High | [#70](https://git.hemmalab.se/scuttle/tuifile/issues/70) Refuse removal without a stamp. | Force a metadata error. Check that a selected file and a child keep edits after an upload without a stamp. |
+| Medium | [#69](https://git.hemmalab.se/scuttle/tuifile/issues/69) Move hard links across separate source trees. | Select two files, then two directories. Check both copies and removals. Repeat with an edit after the first removal. |
 
 ## J. Synchronization follow-ups
 
