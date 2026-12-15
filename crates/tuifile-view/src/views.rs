@@ -143,7 +143,25 @@ pub struct TextState {
     pub top_line: usize,
     /// A match that the view must scroll to.
     pub reveal: Option<Match>,
-    wrap_cache: Option<(usize, Arc<Vec<RowRef>>)>,
+    /// The rows of the last wrap, with the load generation and the
+    /// number of columns. A new document has a new generation.
+    wrap_cache: Option<(u64, usize, Arc<Vec<RowRef>>)>,
+}
+
+impl TextState {
+    /// The rows of `doc` at `cols` columns. The state keeps the rows of
+    /// the last call. It uses them again only for the same load
+    /// generation and the same width.
+    fn wrapped_rows(&mut self, doc: &TextDoc, cols: usize, generation: u64) -> Arc<Vec<RowRef>> {
+        if let Some((g, c, r)) = &self.wrap_cache
+            && (*g, *c) == (generation, cols)
+        {
+            return Arc::clone(r);
+        }
+        let r = Arc::new(wrap_rows(doc, cols));
+        self.wrap_cache = Some((generation, cols, Arc::clone(&r)));
+        r
+    }
 }
 
 /// Split the lines of a document in rows of `cols` characters.
@@ -240,22 +258,8 @@ fn text_view(
         .saturating_sub(gutter)
         .max(8);
     let wrap = view.wrap && !doc.large;
-    let rows: Option<Arc<Vec<RowRef>>> = if wrap {
-        let cached = view
-            .text
-            .wrap_cache
-            .as_ref()
-            .filter(|(c, _)| *c == cols)
-            .map(|(_, r)| Arc::clone(r));
-        let rows = cached.unwrap_or_else(|| {
-            let r = Arc::new(wrap_rows(doc, cols));
-            view.text.wrap_cache = Some((cols, Arc::clone(&r)));
-            r
-        });
-        Some(rows)
-    } else {
-        None
-    };
+    let rows: Option<Arc<Vec<RowRef>>> =
+        wrap.then(|| view.text.wrapped_rows(doc, cols, generation));
     let total = rows.as_ref().map_or(doc.len(), |r| r.len());
 
     if let Some(m) = view.text.reveal.take() {
@@ -665,6 +669,30 @@ mod tests {
         let rows = wrap_rows(&doc, 3);
         let got: Vec<_> = rows.iter().map(|r| (r.line, r.start, r.end)).collect();
         assert_eq!(got, [(0, 0, 3), (0, 3, 6), (0, 6, 7), (1, 0, 0), (2, 0, 2)]);
+    }
+
+    #[test]
+    fn wrap_rows_follow_a_new_document_at_the_same_width() {
+        // F8 loads "éa" again as Windows-1252. The width stays the same.
+        let utf8 = TextDoc::new("éa".to_string());
+        let (cp1252, _) =
+            crate::load::text::decode_text_with("éa".as_bytes(), Some(encoding_rs::WINDOWS_1252));
+        assert_eq!(cp1252, "Ã©a");
+        let cp1252 = TextDoc::new(cp1252);
+        let mut state = TextState::default();
+        let first = state.wrapped_rows(&utf8, 1, 1);
+        assert_eq!(*first, wrap_rows(&utf8, 1));
+        let rows = state.wrapped_rows(&cp1252, 1, 2);
+        let got: Vec<_> = rows.iter().map(|r| (r.line, r.start, r.end)).collect();
+        assert_eq!(got, [(0, 0, 2), (0, 2, 4), (0, 4, 5)]);
+        let line = cp1252.line(0);
+        let texts: Vec<_> = rows
+            .iter()
+            .map(|r| &line[r.start as usize..r.end as usize])
+            .collect();
+        assert_eq!(texts, ["Ã", "©", "a"]);
+        // The same document at the same width uses the cache.
+        assert!(Arc::ptr_eq(&rows, &state.wrapped_rows(&cp1252, 1, 2)));
     }
 
     #[test]
