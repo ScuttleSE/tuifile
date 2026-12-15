@@ -81,14 +81,55 @@ fn link_target<R: Read>(entry: &tar::Entry<R>) -> Option<PathBuf> {
 ///
 /// A hard link has no content of its own. The function writes the
 /// content of the earlier member that the link refers to. If the archive
-/// has no such member, the function returns an error.
+/// has no such member, the function returns an error. A regular member
+/// needs one scan of the archive. A hard link needs a second scan.
 pub(crate) fn extract(
     source: &Source,
     codec: Codec,
     seq: usize,
     w: &mut dyn Write,
 ) -> io::Result<()> {
-    let data_seq = resolve(source, codec, seq)?;
+    let mut ar = tar::Archive::new(stream(source, codec)?);
+    // The member with the content of each earlier file path.
+    let mut data: HashMap<PathBuf, usize> = HashMap::new();
+    let mut data_seq = None;
+    for (n, entry) in ar.entries()?.enumerate() {
+        let mut entry = entry?;
+        let is_link = entry.header().entry_type() == EntryType::Link;
+        if n == seq {
+            if !is_link {
+                io::copy(&mut entry, w)?;
+                return Ok(());
+            }
+            let found = link_target(&entry).and_then(|t| data.get(&t).copied());
+            let Some(found) = found else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "the target of the hard link is not in the archive",
+                ));
+            };
+            data_seq = Some(found);
+            break;
+        }
+        let target = if is_link {
+            link_target(&entry).and_then(|t| data.get(&t).copied())
+        } else {
+            Some(n)
+        };
+        let file = matches!(
+            entry.header().entry_type(),
+            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse | EntryType::Link
+        );
+        if let Some(path) = normalize(&entry.path_bytes()) {
+            match target {
+                Some(t) if file => data.insert(path, t),
+                _ => data.remove(&path),
+            };
+        }
+    }
+    let Some(data_seq) = data_seq else {
+        return Err(not_found());
+    };
     let mut ar = tar::Archive::new(stream(source, codec)?);
     for (n, entry) in ar.entries()?.enumerate() {
         let mut entry = entry?;
@@ -102,44 +143,4 @@ pub(crate) fn extract(
 
 fn not_found() -> io::Error {
     io::Error::new(io::ErrorKind::NotFound, "member not found in archive")
-}
-
-/// Find the number of the member that has the content of member `seq`.
-fn resolve(source: &Source, codec: Codec, seq: usize) -> io::Result<usize> {
-    let mut ar = tar::Archive::new(stream(source, codec)?);
-    // The member with the content of each earlier file path.
-    let mut data: HashMap<PathBuf, usize> = HashMap::new();
-    for (n, entry) in ar.entries()?.enumerate() {
-        let entry = entry?;
-        let is_link = entry.header().entry_type() == EntryType::Link;
-        let target = if is_link {
-            let found = link_target(&entry).and_then(|t| data.get(&t).copied());
-            match found {
-                Some(t) => Some(t),
-                None if n == seq => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "the target of the hard link is not in the archive",
-                    ));
-                }
-                None => None,
-            }
-        } else {
-            Some(n)
-        };
-        if n == seq {
-            return target.ok_or_else(not_found);
-        }
-        let file = matches!(
-            entry.header().entry_type(),
-            EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse | EntryType::Link
-        );
-        if let Some(path) = normalize(&entry.path_bytes()) {
-            match target {
-                Some(t) if file => data.insert(path, t),
-                _ => data.remove(&path),
-            };
-        }
-    }
-    Err(not_found())
 }
