@@ -11,7 +11,9 @@ regression test for each issue.
 - `5021510` viewer: Return no match for a needle longer than the file
 - `34f7f14` view: Wrap the text again after a new load
 - `7e32e61` view: Show wrapped rows after byte 20,000 of a line
-- This handoff.
+- `937f8db` docs: Write the handoff for review group D
+- `a59632b` view: Forget the current match after an encoding change
+- This update of the handoff.
 
 ## State
 
@@ -27,6 +29,11 @@ regression test for each issue.
   the row and a margin. The test
   `wrapped_row_after_the_clip_shows_the_match` examines the text and the
   highlight of the last row.
+- Issue 51 (first review): An encoding change clears the current match
+  and the reveal position. It keeps the query. The drawing gives the
+  accent color only to a real match. The tests
+  `encoding_change_forgets_the_match_and_keeps_the_query` and
+  `stale_current_match_gets_no_highlight` examine the state and each row.
 - Each test failed before its fix. The hook `pre-push` ran all checks.
 
 ## Open problems
@@ -37,7 +44,8 @@ regression test for each issue.
 
 ## Next step
 
-Act as the independent reviewer of the group D PR. Use "Instructions
+Act as the independent reviewer of PR 50 (group D). Compare the new
+head with the reviewed head `937f8db`. Use "Instructions
 for the independent reviewer" in `docs/REVIEW-22.md`. Do not start
 group E before the user merges group D.
 
