@@ -23,6 +23,18 @@ groups:
 
 The reviewer reads `docs/handoff/0100-reviewer.md`.
 
+## Group I on `fix/review-22-remote`
+
+| Issue | Commit | Change | Test |
+|---|---|---|---|
+| 29 | `3967622` | The upload dialog keeps the spaces of the destination. | `upload_keeps_the_spaces_of_the_destination` |
+| 26 | `9bd5fe2` | The upload takes a `Stamp` of each local source. It checks the stamp before the install and before the removal. | `upload_move_keeps_a_source_appended_after_its_copy` |
+| 26 | This commit's parent | The removal records the unlinked hard links, from the Opus review. | `upload_move_removes_two_hard_links_of_one_file` |
+
+The Opus review found one more problem. Issue 67 tells it: a Retry
+after a changed source always fails. The copy mode also refuses a
+source that changed during the upload. This is intentional.
+
 ## Open problems
 
 - Groups I and J are not started.
