@@ -35,6 +35,11 @@ Each fix has a regression test. Each test failed before its fix. The
 Opus review found no defects. Issue 81 records a problem in the
 progress data that the review found. The problem existed before group K.
 
+The independent review of PR 82 found issue 83: a Retry used two reads
+for the metadata and the stamp. Commit `58a582c` fixes it with one
+read. A second commit applies the Opus review of that fix (Refs #83).
+The Opus review found no defects.
+
 ## Open problems
 
 - The test `instance::tests::bind_replaces_old_socket` can fail under
