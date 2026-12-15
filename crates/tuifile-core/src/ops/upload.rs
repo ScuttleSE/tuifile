@@ -22,7 +22,7 @@ use tokio::runtime::Handle;
 
 use super::copy::temp_path;
 use super::extract::{run_extract, vfs_error};
-use super::remove::remove_rel;
+use super::remove::{Stamp, remove_rel};
 use super::run::{ConflictChoice, ErrorChoice, Handler, Mode, Progress, Report};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
@@ -110,6 +110,10 @@ struct Item {
     /// The device and the inode of a local source at the time of the
     /// scan. A move removes the source only when they did not change.
     id: Option<(u64, u64)>,
+    /// The [`Stamp`] of a local source that is not a directory, at the
+    /// time of the scan. A move removes the source only when it did
+    /// not change. An append does not change the device and the inode.
+    stamp: Option<Stamp>,
 }
 
 /// The device and the inode of a local source. `None` for other VFS.
@@ -121,6 +125,18 @@ fn local_id(location: &Location) -> Option<(u64, u64)> {
     std::fs::symlink_metadata(&location.path)
         .ok()
         .map(|m| (m.dev(), m.ino()))
+}
+
+/// The [`Stamp`] of a local source that is not a directory. `None` for
+/// other VFS and for directories, because a removal of their content
+/// changes them.
+fn local_stamp(location: &Location, entry: &Entry) -> Option<Stamp> {
+    if !location.is_local() || entry.kind() == EntryKind::Dir {
+        return None;
+    }
+    std::fs::symlink_metadata(&location.path)
+        .ok()
+        .map(|m| Stamp::of(&m))
 }
 
 /// Read the tree of `src`. Directories come before their content. The
@@ -140,8 +156,9 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
     let mut stack = vec![Item {
         location: src.clone(),
         rel: PathBuf::from(name),
-        entry,
         id: local_id(src),
+        stamp: local_stamp(src, &entry),
+        entry,
     }];
     while let Some(item) = stack.pop() {
         if ctl.is_stopped() {
@@ -160,6 +177,7 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
                 let location = item.location.join(child.name());
                 stack.push(Item {
                     id: local_id(&location),
+                    stamp: local_stamp(&location, &child),
                     location,
                     rel: item.rel.join(child.name()),
                     entry: child,
@@ -169,6 +187,28 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
         items.push(item);
     }
     Ok(items)
+}
+
+/// Give an error when a local source changed after the scan. Thus the
+/// job does not install a copy that differs from the source.
+fn check_stamp(item: &Item) -> Result<(), OpError> {
+    let Some(stamp) = item.stamp else {
+        return Ok(());
+    };
+    let path = &item.location.path;
+    let now = std::fs::symlink_metadata(path).map_err(|e| OpError::Io {
+        op: "read",
+        path: path.clone(),
+        source: e,
+    })?;
+    if Stamp::of(&now) != stamp {
+        return Err(OpError::Io {
+            op: "read",
+            path: path.clone(),
+            source: std::io::Error::other("the source changed during the upload"),
+        });
+    }
+    Ok(())
 }
 
 /// Compare the size that the job expects with the real size. A
@@ -337,7 +377,10 @@ impl<'a> Runner<'a> {
             .block(dst.vfs.create_new(&part))
             .map_err(vfs_error("write", &dst.path))?;
         let start = self.progress.bytes_done;
-        if let Err(e) = self.fill_part(item, reader, writer, dst, &part) {
+        let result = self
+            .fill_part(item, reader, writer, dst, &part)
+            .and_then(|()| check_stamp(item));
+        if let Err(e) = result {
             self.progress.bytes_done = start;
             self.remove_part(dst, &part);
             return Err(e);
@@ -557,7 +600,7 @@ impl<'a> Runner<'a> {
         let dir = item.entry.kind() == EntryKind::Dir;
         if location.is_local() {
             // The removal does not follow a link in the path.
-            remove_rel(base, &item.rel, dir, item.id, None, None)?;
+            remove_rel(base, &item.rel, dir, item.id, item.stamp, None)?;
         } else {
             if !dir {
                 // Another program can change a source after the scan.
@@ -922,9 +965,14 @@ mod tests {
         /// Two files. When the job reaches the second of them, replace
         /// the first with a new file. The order of a read is not known.
         replace_first: Vec<PathBuf>,
+        /// Append to the first file of `replace_first`. Do not replace it.
+        append: bool,
         seen: Option<PathBuf>,
         /// A file to make longer when the job has copied bytes.
         grow: Option<PathBuf>,
+        /// A file to give a new modification time when the job has
+        /// copied bytes.
+        touch: Option<PathBuf>,
     }
 
     impl Handler for Script {
@@ -933,6 +981,12 @@ mod tests {
                 match self.seen.take() {
                     None => self.seen = Some(p.current.clone()),
                     Some(first) if first == p.current => self.seen = Some(first),
+                    Some(first) if self.append => {
+                        use std::io::Write;
+                        let mut f = std::fs::File::options().append(true).open(&first).unwrap();
+                        f.write_all(b" edit").unwrap();
+                        self.replace_first.clear();
+                    }
                     Some(first) => {
                         std::fs::remove_file(&first).unwrap();
                         std::fs::write(&first, "new data").unwrap();
@@ -944,6 +998,11 @@ mod tests {
                 && let Some(f) = self.grow.take()
             {
                 std::fs::write(f, "changed and longer").unwrap();
+            }
+            if p.bytes_done > 0
+                && let Some(f) = self.touch.take()
+            {
+                set_time(&f, 1_000_000);
             }
             if p.bytes_done > 0
                 && let Some(c) = &self.stop_after_bytes
@@ -1248,6 +1307,53 @@ mod tests {
         );
         assert_eq!(read(e.r().join("d/a")), "alpha");
         assert_eq!(read(e.r().join("d/b")), "beta");
+    }
+
+    // Issue 26: an append keeps the device and the inode of the source.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_keeps_a_source_appended_after_its_copy() {
+        let e = env().await;
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        std::fs::write(d.join("b"), "beta").unwrap();
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            replace_first: vec![d.join("a"), d.join("b")],
+            append: true,
+            ..Script::default()
+        };
+        let (r, s) = up(vec![Location::local(&d)], e.remote("/"), Mode::Move, s).await;
+        assert!(!r.stopped, "{:?}", s.errors);
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert!(s.errors[0].contains("changed"), "{:?}", s.errors);
+        let (a, b) = (
+            std::fs::read_to_string(d.join("a")).ok(),
+            std::fs::read_to_string(d.join("b")).ok(),
+        );
+        assert!(
+            (a.as_deref(), b.as_deref()) == (Some("alpha edit"), None)
+                || (a.as_deref(), b.as_deref()) == (None, Some("beta edit")),
+            "{a:?} {b:?}"
+        );
+        assert_eq!(read(e.r().join("d/a")), "alpha");
+        assert_eq!(read(e.r().join("d/b")), "beta");
+
+        // A change during the upload of the file: the job does not
+        // install the copy and keeps the source.
+        let f = e.l().join("f");
+        std::fs::write(&f, "first").unwrap();
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            touch: Some(f.clone()),
+            ..Script::default()
+        };
+        let (_, s) = up(vec![Location::local(&f)], e.remote("/"), Mode::Move, s).await;
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert!(s.errors[0].contains("changed"), "{:?}", s.errors);
+        assert_eq!(read(&f), "first");
+        assert!(!e.r().join("f").exists());
+        assert!(temp_files(e.r()).is_empty());
     }
 
     #[test]
