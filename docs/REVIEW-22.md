@@ -6,20 +6,68 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Start with group A, issue 13.** A move can remove the only copy of a
-recent edit. Open six pull requests (PRs), one per group. Each group
-contains two to four issues. The letters identify groups, not Gitea PR numbers.
+**Next review: group C, archive extraction.** Groups A and B are complete.
+Each group has one pull request (PR). The letters identify groups, not
+Gitea PR numbers. Check Gitea for the current state.
 
-| Group | PR scope | Issues in commit order | Branch |
+| Group | PR scope | Issues in commit order | Branch or merged PR |
 |---|---|---|---|
-| A | Local file operations | #13, #14, #21, #15 | `fix/review-22-local` |
-| B | Synchronization | #16, #18, #17 | `fix/review-22-sync` |
+| A | Local file operations | #13, #14, #21, #15 | [Merged PR #27](https://git.hemmalab.se/scuttle/tuifile/pulls/27) |
+| B | Synchronization | #16, #18, #17 | [Merged PR #33](https://git.hemmalab.se/scuttle/tuifile/pulls/33) |
 | C | Archive extraction | #6, #10 | `fix/review-22-archives` |
 | D | Viewer search and text display | #8, #7, #9 | `fix/review-22-viewer` |
 | E | Jobs and panel state | #12, #22, #19, #20 | `fix/review-22-jobs` |
 | F | Saved settings and startup | #23, #11, #24, #25 | `fix/review-22-startup` |
 
-## Instructions for the agent
+## Instructions for the independent reviewer
+
+Another agent implements the fixes. Review one PR at a time. Keep the
+implementation branch clean. Do not start the fixes for the next group.
+
+1. Read `AGENTS.md`, `docs/STATUS.md` and the latest handoff.
+2. Check the open PRs and milestone 22 in Gitea. Use the PR number that the user gives.
+3. If no PR is ready, report the next group and stop. Do not assume a PR number.
+4. Read the PR description, issue reports and previous review comments. Record the base and head hashes.
+5. Fetch the PR head from `origin`. Verify that the checkout matches the head hash before testing.
+6. Review `git diff <base>...<head>` against `docs/PLAN.md` and the tests in the group table.
+7. For a second review, compare the last reviewed hash with the new head. Repeat each failed case.
+8. Run the checks below. Use `cargo fmt --all -- --check` during review to avoid edits.
+9. Test at least one independent failure case with disposable data. Check the actual bytes and paths after the operation.
+10. Remove only your temporary tests. Check `git status` for unexpected changes.
+11. Check existing issues before reporting a defect. Create one issue per new defect with area, priority and kind labels.
+12. Post a review comment on the PR. Include the reviewed hash, verdict, evidence, issue links and remaining risks.
+13. Give the user the comment URL. Stop for changes or explicit merge instructions. Approval alone does not authorize a merge.
+
+For group C, test extraction of a TAR alias without its target in the
+selection. Compare its bytes with the original file. Test a valid
+multi-frame Zstandard file and an incomplete second frame. For each
+failure, check that the original destination stays intact. Check for
+temporary files after the job stops.
+
+### Gitea access and merge procedure
+
+Use `curl` with the API base `https://git.hemmalab.se/api/v1/repos/scuttle/tuifile`.
+Use the header `Authorization: token <token>`. Never print a token.
+
+| Task | API path | Environment variable |
+|---|---|---|
+| List open PRs | `GET /pulls?state=open` | `GITEA_REPO_RW_TOKEN` |
+| Read a PR | `GET /pulls/{n}` | `GITEA_REPO_RW_TOKEN` |
+| Read or post a PR comment | `GET` or `POST /issues/{n}/comments` | `GITEA_ISSUES_TOKEN` |
+| Read or update an issue | `GET` or `PATCH /issues/{n}` | `GITEA_ISSUES_TOKEN` |
+| Merge an approved PR | `POST /pulls/{n}/merge` | `GITEA_REPO_RW_TOKEN` |
+
+Only after the user requests a merge:
+
+1. Check that the PR is open and targets `main`. Compare its head with the approved hash.
+2. If the head changed, review the new commits first.
+3. Merge through Gitea with `{"do":"merge","head_commit_id":"<approved full hash>","delete_branch_after_merge":false}`.
+4. Never push the PR branch directly to `main`. Do not change repository settings.
+5. Verify `merged`, `merge_commit_sha` and the state of each fixed issue. Close only verified fixes that remain open.
+6. Fetch `origin/main`. Update local `main` to the Gitea merge commit with `git merge --ff-only origin/main`.
+7. Update the handoff and status. Follow `AGENTS.md` and `docs/RELEASE.md` for checks, the GitHub copy and the release.
+
+## Instructions for the implementation agent
 
 1. Read `AGENTS.md`, `docs/STATUS.md` and the latest handoff.
 2. Select one group per session. Use the first available group unless the user selects another group.

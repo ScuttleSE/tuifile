@@ -3,11 +3,14 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 20 is complete. Next step: UAT 18. Then select the next milestone with the user. |
-| Latest handoff | `docs/handoff/0083-review-group-b.md` |
+| Latest handoff | `docs/handoff/0084-reviewer.md` |
 
 [Gitea milestone 22](https://git.hemmalab.se/scuttle/tuifile/issues?milestone=22)
 lists the findings of the code review after milestone 20.
 The [plan for pull requests](REVIEW-22.md) gives the order and tests.
+Groups A and B are complete. The next independent review is group C
+(archive extraction, issues 6 and 10). Read the
+[reviewer instructions](REVIEW-22.md#instructions-for-the-independent-reviewer).
 
 ## Milestones
 
