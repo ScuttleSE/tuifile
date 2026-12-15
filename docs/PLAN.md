@@ -1858,7 +1858,10 @@ These rules keep the data safe:
    after the preview stays. A changed entry gets the question of rule
    3. When the walk has no subdirectories, the preview has no entries
    below the directory. Then the job deletes no entry below it. It
-   removes the directory only when the directory is empty.
+   removes the directory only when the directory is empty. A delete
+   of a directory includes the deletes of the preview entries below it
+   on the same side. Thus a changed entry gets one question, and the
+   answer "Skip" keeps it.
 7. Write each copy to a temporary file, then rename it. The engines
    do this.
 8. A stop removes the temporary files. Entries that are complete

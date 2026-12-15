@@ -22,6 +22,8 @@
 //!   subdirectories, the preview has no entries below a directory. Thus
 //!   the delete removes only empty directories.
 //! - A delete does not follow links.
+//! - A delete of a directory includes the deletes of the entries below
+//!   it on the same side. Thus a changed entry gets one question.
 //! - The job never writes to an archive and never deletes in an archive.
 //! - The job refuses two roots where one root contains the other. For
 //!   local roots, it also compares the device and inode of the
@@ -385,11 +387,46 @@ impl Runner<'_> {
             .iter()
             .filter(|r| matches!(r.action, SyncAction::DeleteRight | SyncAction::DeleteLeft))
             .collect();
+        let deletes = self.without_covered(deletes);
         self.check_roots()?;
         self.check_conflicts(&copies, &deletes)?;
         self.check_targets(&copies, &deletes)?;
         self.copy_phase(&copies)?;
         self.delete_phase(&deletes)
+    }
+
+    /// Remove the deletes that the delete of a directory on the same
+    /// side does. The preview entries of the directory must contain the
+    /// entry. Thus each changed entry gets one question, and a skip
+    /// keeps it.
+    fn without_covered<'r>(&self, deletes: Vec<&'r SyncRow>) -> Vec<&'r SyncRow> {
+        let left = |r: &SyncRow| r.action == SyncAction::DeleteLeft;
+        let dirs: HashMap<(bool, &Path), &BTreeMap<PathBuf, Entry>> = deletes
+            .iter()
+            .filter(|d| {
+                let e = if left(d) { &d.left } else { &d.right };
+                e.as_ref().is_some_and(|e| e.kind() == EntryKind::Dir)
+            })
+            .filter_map(|d| {
+                let below = self.job.contents.get(&d.path)?;
+                Some(((left(d), d.path.as_path()), below))
+            })
+            .collect();
+        if dirs.is_empty() {
+            return deletes;
+        }
+        deletes
+            .into_iter()
+            .filter(|r| {
+                !r.path.ancestors().skip(1).any(|a| {
+                    dirs.get(&(left(r), a)).is_some_and(|below| {
+                        r.path
+                            .strip_prefix(a)
+                            .is_ok_and(|rel| below.contains_key(rel))
+                    })
+                })
+            })
+            .collect()
     }
 
     /// Ask the user for a decision after an error. Return true for a
@@ -1782,6 +1819,55 @@ mod tests {
         assert_eq!(read(r, "extra/new.txt").as_deref(), Some("new"));
         assert_eq!(read(r, "extra/old.txt").as_deref(), Some("old"));
         assert!(!r.join("empty").exists());
+    }
+
+    // Issue 40: a delete of a directory and a delete of its child on the
+    // same side. A changed child gets one question. A skip keeps it.
+    #[test]
+    fn parent_and_child_deletes_ask_one_time() {
+        for answer in [ConflictChoice::Skip, ConflictChoice::Overwrite] {
+            let f = fx();
+            fs::create_dir(f.l.path().join("D")).unwrap();
+            put(f.r.path(), "D/item", "x");
+            let mut job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            for r in &mut job.rows {
+                if r.path == Path::new("D") {
+                    r.action = SyncAction::DeleteRight;
+                }
+            }
+            // The preview entries of the deleted directory.
+            let tree =
+                f.rt.block_on(walk(
+                    Arc::new(crate::vfs::LocalVfs),
+                    &f.r.path().join("D"),
+                    &WalkOptions::default(),
+                    &Control::new(),
+                ))
+                .unwrap();
+            job.contents.insert(PathBuf::from("D"), tree.entries);
+            let deletes = job
+                .rows
+                .iter()
+                .filter(|r| r.action == SyncAction::DeleteRight)
+                .count();
+            assert_eq!(deletes, 2);
+            put(f.r.path(), "D/item", "edited after the preview");
+            let mut h = H {
+                conflict_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert!(!rep.stopped, "{:?}", h.errors);
+            assert_eq!(h.conflicts, 1, "{answer:?}");
+            let skip = answer == ConflictChoice::Skip;
+            assert_eq!(rep.skipped, usize::from(skip), "{answer:?}");
+            assert_eq!(f.r.path().join("D/item").exists(), skip, "{answer:?}");
+            assert_eq!(f.r.path().join("D").exists(), skip, "{answer:?}");
+        }
     }
 
     // Issue 17: a directory of the preview that is now a file. The job
