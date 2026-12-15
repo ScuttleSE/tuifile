@@ -1192,6 +1192,10 @@ impl Tab {
     fn end_select(&mut self) {
         self.select_name = None;
         self.select_row = None;
+        if let Some(s) = &mut self.staged_sort {
+            s.select = None;
+            s.select_row = None;
+        }
     }
 
     fn clamp_cursor(&mut self) {
@@ -1921,6 +1925,38 @@ mod tests {
             t.cursor_entry().map(|e| e.name().to_os_string()),
             Some("f".into())
         );
+    }
+
+    #[test]
+    fn user_move_ends_the_selection_of_a_staged_sort() {
+        for moved in [true, false] {
+            let all = many(6_000);
+            let mut t = Tab::new(Location::local("/x"));
+            let g = t.begin_load(false);
+            t.apply_batch(g, all.clone(), false);
+            t.finish_load(g);
+            t.run_sort_jobs(false);
+            t.set_cursor(10);
+            let name = |t: &Tab| t.cursor_entry().map(|e| e.name().to_os_string());
+            let first = name(&t);
+            let g = t.reload(first.clone());
+            t.apply_batch(g, all, false);
+            t.resort(false);
+            let old = t.take_sort_job().expect("old job");
+            assert!(t.finish_load(g));
+            let staged = t.take_sort_job().expect("staged job");
+            let (jg, seq) = (old.generation, old.sort_seq);
+            assert!(!t.apply_sort(jg, seq, old.run(), false));
+            let want = if moved {
+                t.move_cursor(1);
+                name(&t)
+            } else {
+                first.clone()
+            };
+            let (jg, seq) = (staged.generation, staged.sort_seq);
+            assert!(t.apply_sort(jg, seq, staged.run(), false));
+            assert_eq!(name(&t), want, "moved = {moved}");
+        }
     }
 
     #[test]
