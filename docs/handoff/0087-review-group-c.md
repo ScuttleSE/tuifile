@@ -10,6 +10,10 @@ Open one PR for the independent review.
 - `0e2397e` archive: Extract TAR hard links with their content
 - `3394c14` archive: Read all frames of a Zstandard stream
 - This handoff.
+- `5527d46` archive: Forget a TAR link target that a member replaces
+- `013cc16` archive: Scan a TAR archive one time for a regular member
+- `6b91f73` archive: Verify the checksum of each Zstandard frame
+- `b08063f` archive: Accept a Zstandard stream of skippable frames
 
 ## State
 
@@ -18,6 +22,11 @@ to. The listing shows the size of that member. A link without a target
 causes an error. The Zstandard reader decodes all frames and skips
 skippable frames. An incomplete frame causes an error. The tests are in
 `crates/tuifile-core/tests/extract.rs`. All checks pass.
+
+The first review found issues 46 to 49. The second set of commits fixes
+them. A replaced member removes the old link target. A regular member
+needs one scan. The reader checks the checksum of each frame. A stream
+of skippable frames is valid and has no content.
 
 ## Open problems
 
