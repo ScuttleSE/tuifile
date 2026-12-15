@@ -4,7 +4,10 @@ use std::{
     collections::{HashMap, HashSet},
     ffi::{OsStr, OsString},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Instant,
 };
 
@@ -16,6 +19,12 @@ use tuifile_core::{
 
 /// The number of a panel. The left panel is 0 and the right panel is 1.
 pub type PanelId = usize;
+
+/// The number of a tab. Each tab gets a different number. The number
+/// does not change when the tab moves to another panel or position.
+pub type TabId = u64;
+
+static NEXT_TAB_ID: AtomicU64 = AtomicU64::new(1);
 
 /// A tab with this number of entries or more sorts in a background task.
 pub const SYNC_SORT_LIMIT: usize = 5_000;
@@ -172,6 +181,7 @@ pub const HISTORY_MAX: usize = 100;
 /// then the tab shows the old rows.
 #[derive(Debug)]
 pub struct Tab {
+    id: TabId,
     location: Location,
     entries: Arc<Vec<Entry>>,
     cache: Arc<SortCache>,
@@ -209,6 +219,10 @@ pub struct Tab {
     git: Option<(PathBuf, DirStatusMap)>,
     history: Vec<Location>,
     history_pos: usize,
+    /// The directory and the name to select at the next refresh of that
+    /// directory. A job that ends while the tab is not active sets it. A
+    /// refresh starts a new read when the tab has the name.
+    job_select: Option<(Location, OsString)>,
 }
 
 impl Tab {
@@ -216,6 +230,7 @@ impl Tab {
     pub fn new(location: Location) -> Self {
         let location_clone = location.clone();
         Self {
+            id: NEXT_TAB_ID.fetch_add(1, Ordering::Relaxed),
             location,
             entries: Arc::default(),
             cache: Arc::default(),
@@ -252,7 +267,49 @@ impl Tab {
             git: None,
             history: vec![location_clone],
             history_pos: 0,
+            job_select: None,
         }
+    }
+
+    /// The number of the tab.
+    pub fn id(&self) -> TabId {
+        self.id
+    }
+
+    /// Keep a name to select at the next refresh of the tab, for a job
+    /// in `location`. A read of another location drops the name.
+    ///
+    /// A read of the same location that runs also gets the name. That
+    /// read can start before the job ends and not show the entry. Thus
+    /// the tab keeps the name for the next refresh too.
+    pub fn set_job_select(&mut self, location: &Location, name: OsString) {
+        if self.loading && self.load_location() != location {
+            self.job_select = None;
+            return;
+        }
+        self.job_select = Some((location.clone(), name.clone()));
+        if !self.loading {
+            return;
+        }
+        if let Some(incoming) = &mut self.incoming {
+            // A name that the user selected has priority.
+            incoming.select.get_or_insert(name);
+            return;
+        }
+        // The entry can be in the list already. A later batch can add it.
+        if self.place_cursor(Some(name.clone()), false) {
+            return;
+        }
+        if self.select_row.is_none() {
+            self.select_row = Some(self.cursor);
+        }
+        self.select_name = Some(name);
+    }
+
+    /// Remove and return the name from [`Tab::set_job_select`].
+    pub fn take_job_select(&mut self) -> Option<OsString> {
+        let (location, name) = self.job_select.take()?;
+        (location == self.location).then_some(name)
     }
 
     /// The Git status of the entry `name`. `None` when the status is not
@@ -583,6 +640,7 @@ impl Tab {
     /// When the read fails, the tab stays in the old directory. See
     /// [`Tab::fail_load`].
     pub fn begin_navigate(&mut self, location: Location, select: Option<OsString>) -> u64 {
+        self.job_select = None;
         let generation = self.begin_load(true);
         self.incoming = Some(Incoming {
             location,
@@ -768,8 +826,11 @@ impl Tab {
         if let Some(staged) = staged {
             self.finish_staged(staged);
         }
-        self.select_name = None;
-        self.select_row = None;
+        // A sort that runs adds the last entries. It places the cursor.
+        if !self.sort_in_flight {
+            self.select_name = None;
+            self.select_row = None;
+        }
         self.restore_marks = None;
         if let Some(t) = self.load_started.take() {
             tracing::info!(
@@ -863,6 +924,10 @@ impl Tab {
         if self.sort_dirty {
             self.sort_dirty = false;
             self.request_sort(show_hidden);
+        }
+        if !self.loading && !self.sort_in_flight {
+            self.select_name = None;
+            self.select_row = None;
         }
         true
     }
@@ -1157,10 +1222,13 @@ impl Tab {
     ) {
         let on_parent = select.is_none() && self.cursor == 0 && self.has_parent();
         let keep = select.or_else(|| self.cursor_entry().map(|e| e.name().to_os_string()));
+        // Use all entries: a quick filter can hide marked entries.
         let marked: HashSet<OsString> = self
-            .marked_entries()
+            .entries
             .iter()
-            .map(|e| e.name().to_os_string())
+            .zip(&self.marks)
+            .filter(|(_, on)| **on)
+            .map(|(e, _)| e.name().to_os_string())
             .collect();
         self.all_stats = Stats::default();
         self.hidden_stats = Stats::default();
@@ -1721,6 +1789,38 @@ mod tests {
     }
 
     #[test]
+    fn selection_waits_for_a_pending_sort() {
+        let all = many(6_000);
+        let target = all[5_999].name().to_os_string();
+        // `done_first`: the read ends before the result of the last sort.
+        for done_first in [true, false] {
+            let mut t = tab_at("/x", vec![file("f", 1)]);
+            let g = t.begin_navigate(Location::local("/y"), Some(target.clone()));
+            t.apply_batch(g, all[..5_000].to_vec(), false);
+            let first = t.take_sort_job().expect("first job");
+            // The last batch arrives while the first sort runs.
+            t.apply_batch(g, all[5_000..].to_vec(), false);
+            let (jg, seq) = (first.generation, first.sort_seq);
+            assert!(t.apply_sort(jg, seq, first.run(), false));
+            let last = t.take_sort_job().expect("last job");
+            if done_first {
+                assert!(t.finish_load(g));
+            }
+            let (jg, seq) = (last.generation, last.sort_seq);
+            assert!(t.apply_sort(jg, seq, last.run(), false));
+            if !done_first {
+                assert!(t.finish_load(g));
+            }
+            assert!(!t.is_sorting());
+            assert_eq!(
+                t.cursor_entry().map(|e| e.name().to_os_string()),
+                Some(target.clone()),
+                "done_first = {done_first}"
+            );
+        }
+    }
+
+    #[test]
     fn stale_sort_result_is_ignored() {
         let mut t = Tab::new(Location::local("/"));
         let g = t.begin_load(false);
@@ -1884,6 +1984,43 @@ mod tests {
         assert_eq!(t.filter(), "");
         assert!(!t.filter_open());
         assert_eq!(names(&t), ["..", "q.md", "r.txt"]);
+    }
+
+    #[test]
+    fn job_select_during_a_read_of_the_same_directory() {
+        let loc = Location::local("/x");
+        // The job ends after the last batch and before the end of the read.
+        let mut t = Tab::new(loc.clone());
+        let g = t.begin_load(false);
+        t.apply_batch(g, vec![file("a", 1), file("b", 1)], false);
+        t.set_job_select(&loc, "b".into());
+        t.finish_load(g);
+        assert_eq!(cursor_name(&t), "b");
+        // A name that the user selected has priority.
+        let mut t = tab_at("/y", vec![file("a", 1)]);
+        let g = t.begin_navigate(loc.clone(), Some("a".into()));
+        t.set_job_select(&loc, "b".into());
+        t.apply_batch(g, vec![file("a", 1), file("b", 1)], false);
+        t.finish_load(g);
+        assert_eq!(cursor_name(&t), "a");
+    }
+
+    #[test]
+    fn reload_keeps_marks_that_a_filter_hides() {
+        let entries = || vec![file("a.txt", 1), file("b.md", 2)];
+        let mut t = tab_at("/x", entries());
+        t.mark_all(true);
+        type_filter(&mut t, "md");
+        t.keep_filter();
+        assert_eq!(names(&t), ["..", "b.md"]);
+        let g = t.reload(None);
+        t.apply_batch(g, entries(), false);
+        t.finish_load(g);
+        assert_eq!(t.marked_stats().count(), 2);
+        t.clear_filter();
+        let marked: Vec<_> = t.marked_entries().iter().map(|e| e.name()).collect();
+        assert_eq!(marked, ["a.txt", "b.md"]);
+        assert_eq!(t.marked_stats().bytes, 3);
     }
 
     #[test]

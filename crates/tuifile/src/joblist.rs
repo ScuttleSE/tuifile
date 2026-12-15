@@ -117,7 +117,7 @@ mod tests {
                 spec: JobSpec::MakeDir {
                     path: PathBuf::from("/nonexistent").join(n),
                 },
-                source_panel: None,
+                source: None,
                 select: None,
             };
             q.push_waiting(job, Placement::Queue(1));
