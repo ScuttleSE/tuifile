@@ -357,12 +357,43 @@ impl Runner<'_> {
     /// Refuse a plan with a delete of a directory and a copy into the
     /// same directory. The delete runs after the copy and removes it.
     fn check_conflicts(&mut self, copies: &[&SyncRow], deletes: &[&SyncRow]) -> Flow {
-        let Some((d, c)) = deletes.iter().find_map(|d| {
-            copies
-                .iter()
-                .find(|c| delete_undoes_copy(d, c))
-                .map(|c| (d, c))
-        }) else {
+        // Only a delete of a directory can remove a copy. The index has
+        // the side and the path of each such delete.
+        let dirs: HashMap<(bool, &Path), &SyncRow> = deletes
+            .iter()
+            .filter(|d| {
+                let e = if d.action == SyncAction::DeleteLeft {
+                    &d.left
+                } else {
+                    &d.right
+                };
+                e.as_ref().is_none_or(|e| e.kind() == EntryKind::Dir)
+            })
+            .map(|d| ((d.action == SyncAction::DeleteLeft, d.path.as_path()), *d))
+            .collect();
+        let mut found = None;
+        if !dirs.is_empty() {
+            for (i, c) in copies.iter().enumerate() {
+                if i % 4096 == 0 && self.ctl.is_stopped() {
+                    return Err(Stop);
+                }
+                let left = c.action == SyncAction::CopyLeft;
+                if let Some(d) = c
+                    .path
+                    .ancestors()
+                    .skip(1)
+                    .find_map(|a| dirs.get(&(left, a)))
+                    .filter(|d| delete_undoes_copy(d, c))
+                {
+                    found = Some((*d, *c));
+                    break;
+                }
+            }
+        }
+        if self.ctl.is_stopped() {
+            return Err(Stop);
+        }
+        let Some((d, c)) = found else {
             return Ok(());
         };
         let e = OpError::Io {
@@ -1752,5 +1783,88 @@ mod tests {
         assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
         assert!(f.r.path().join("extra/a").is_dir());
         assert!(!f.r.path().join("extra/b").exists());
+    }
+
+    /// A row of a plan for the test of the check before the copies.
+    fn plan_row(path: &str, kind: EntryKind, action: SyncAction) -> SyncRow {
+        let e = Entry::new(
+            Box::<std::ffi::OsStr>::from(std::ffi::OsStr::new(path)),
+            kind,
+            1,
+            1,
+            0,
+            0o644,
+        );
+        let copy = action == SyncAction::CopyRight;
+        SyncRow {
+            path: PathBuf::from(path),
+            left: copy.then(|| e.clone()),
+            right: (!copy || kind == EntryKind::Dir).then_some(e),
+            state: crate::sync::SyncState::LeftOnly,
+            action,
+        }
+    }
+
+    // Issue 38: a large flat mirror. The check before the copies does
+    // not compare each copy with each delete, and it obeys a stop.
+    #[test]
+    fn check_of_a_large_plan_is_fast_and_obeys_a_stop() {
+        let f = fx();
+        let mut rows = Vec::new();
+        for i in 0..50_000 {
+            rows.push(plan_row(
+                &format!("n{i:05}"),
+                EntryKind::File,
+                SyncAction::CopyRight,
+            ));
+            rows.push(plan_row(
+                &format!("o{i:05}"),
+                EntryKind::File,
+                SyncAction::DeleteRight,
+            ));
+        }
+        let job = SyncJob {
+            left: Location::local(f.l.path()),
+            right: Location::local(f.r.path()),
+            rows,
+            verify: false,
+            walk: WalkOptions::default(),
+            contents: BTreeMap::new(),
+        };
+        let ctl = Control::new();
+        ctl.stop();
+        let start = std::time::Instant::now();
+        let rep = run_sync(f.rt.handle(), &job, &ctl, &mut H::default());
+        let took = start.elapsed();
+        assert!(rep.stopped);
+        assert_eq!(rep.done, 0);
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
+    // Issue 38: the index of the check finds a conflict below several
+    // directory levels, and only on the same side.
+    #[test]
+    fn check_finds_a_deep_conflict() {
+        let f = fx();
+        let rows = vec![
+            plan_row("a", EntryKind::Dir, SyncAction::DeleteRight),
+            plan_row("a/b/c/d", EntryKind::File, SyncAction::CopyRight),
+        ];
+        let job = SyncJob {
+            left: Location::local(f.l.path()),
+            right: Location::local(f.r.path()),
+            rows,
+            verify: false,
+            walk: WalkOptions::default(),
+            contents: BTreeMap::new(),
+        };
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(rep.stopped);
+        assert!(
+            h.errors[0].contains("after the copy into it"),
+            "{:?}",
+            h.errors
+        );
     }
 }
