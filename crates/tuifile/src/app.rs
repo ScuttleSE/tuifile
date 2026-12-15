@@ -6290,6 +6290,33 @@ mod tests {
         assert_eq!(cursor_text(app.panels[0].tab()), cursor);
     }
 
+    #[tokio::test(flavor = "multi_thread")]
+    async fn job_done_keeps_a_navigation_in_another_tab() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let a = dir.path().join("a");
+        std::fs::create_dir_all(a.join("b")).expect("mkdir");
+        std::fs::write(a.join("b/f"), b"1").expect("write");
+        let (mut app, mut rx) = App::new(a.clone());
+        app.start();
+        settle(&mut app, &mut rx).await;
+        let job = Job {
+            spec: JobSpec::MakeDir {
+                path: a.join("new"),
+            },
+            source: app.job_source(),
+            select: Some("new".into()),
+        };
+        app.handle_action(Action::NewTab);
+        settle_all(&mut app, &mut rx).await;
+        // The job ends before the first batch of the navigation.
+        app.navigate(Some((Location::local(a.join("b")), None)));
+        app.job_done(job, Report::default());
+        settle_all(&mut app, &mut rx).await;
+        let tab = app.panels[0].tab();
+        assert_eq!(tab.location().path, a.join("b"));
+        assert_eq!(tab.entry_count(), 1);
+    }
+
     /// Handle events until no tab in any panel reads or sorts.
     async fn settle_all(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
         while app

@@ -729,7 +729,15 @@ impl Tab {
     /// list does not change its order while the read runs.
     ///
     /// The tab puts the cursor on `select` when the entry exists.
+    ///
+    /// When a read of another directory runs and no batch arrived, the
+    /// tab reads that directory again. Then it ignores `select`.
     pub fn reload(&mut self, select: Option<OsString>) -> u64 {
+        if let Some(incoming) = self.incoming.take() {
+            let generation = self.begin_load(true);
+            self.incoming = Some(incoming);
+            return generation;
+        }
         let row = self.cursor;
         let generation = self.begin_load(true);
         self.clear_pending = false;
