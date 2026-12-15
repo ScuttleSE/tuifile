@@ -141,11 +141,12 @@ fn unescape(b: &[u8]) -> PathBuf {
 ///
 /// A bind mount shows a directory at a second path. The mount table
 /// gives the directory of the file system that each mount shows. Thus
-/// two aliases of one directory get the same key. A later mount at the
-/// same point hides an earlier one. `None` means that no mount contains
-/// the path.
+/// two aliases of one directory get the same key. The table lists the
+/// mounts in the sequence of the mount operations. A later mount at the
+/// same point or at a parent of the point hides an earlier one. `None`
+/// means that no mount contains the path.
 fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
-    let mut best: Option<(usize, &[u8], PathBuf, PathBuf)> = None;
+    let mut best: Option<(&[u8], PathBuf, PathBuf)> = None;
     for line in table.split(|&c| c == b'\n') {
         let mut f = line.split(|&c| c == b' ').skip(2);
         let (Some(dev), Some(root), Some(point)) = (f.next(), f.next(), f.next()) else {
@@ -155,12 +156,12 @@ fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
         let Ok(rest) = path.strip_prefix(&point) else {
             continue;
         };
-        let depth = point.components().count();
-        if best.as_ref().is_none_or(|b| depth >= b.0) {
-            best = Some((depth, dev, unescape(root), rest.to_path_buf()));
-        }
+        // Each point that contains the path is on the path. Thus a later
+        // mount at such a point hides the earlier mounts that contain
+        // the path, and the last mount is the visible one.
+        best = Some((dev, unescape(root), rest.to_path_buf()));
     }
-    best.map(|(_, dev, root, rest)| {
+    best.map(|(dev, root, rest)| {
         let p = if rest.as_os_str().is_empty() {
             root
         } else {
@@ -2543,6 +2544,28 @@ mod tests {
         assert_eq!(fs_key(b"", Path::new("/x")), None);
     }
 
+    // Issue 72: a later mount at a parent hides an earlier mount below
+    // it. The mount table still lists the hidden mount.
+    #[test]
+    fn mount_table_ignores_a_hidden_mount() {
+        let table = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+40 22 0:50 / /x/y rw - tmpfs a rw
+41 22 0:51 /b /x rw - tmpfs b rw
+";
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        assert_eq!(key("/x/y"), Some(("0:51".into(), PathBuf::from("/b/y"))));
+        assert_eq!(
+            key("/x/y/z"),
+            Some(("0:51".into(), PathBuf::from("/b/y/z")))
+        );
+        // A mount after the hiding mount is visible again.
+        let table = format!("{table}42 41 0:52 / /x/y rw - tmpfs c rw\n");
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        assert_eq!(key("/x/y/z"), Some(("0:52".into(), PathBuf::from("/z"))));
+        assert_eq!(key("/x/w"), Some(("0:51".into(), PathBuf::from("/b/w"))));
+    }
+
     // Issue 77: the mount table keeps the bytes of each path. A name that
     // is not UTF-8 does not disable the check.
     #[test]
@@ -2649,6 +2672,14 @@ mod tests {
         bind(&empty, &odd);
         let table = fs::read("/proc/self/mountinfo").unwrap();
         assert!(table.windows(4).any(|w| w == b"odd\xff"));
+        // Issue 72: mount A at `hx/y`, then B at `hx`. B hides A.
+        let hx = base.join("hx");
+        fs::create_dir_all(hx.join("y")).unwrap();
+        bind(&empty, &hx.join("y"));
+        bind(&t, &hx);
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        assert!(fs_key(&table, &hx.join("y")).is_some());
+        assert_eq!(fs_key(&table, &hx.join("y")), fs_key(&table, &t.join("y")));
         bind(&t.join("a"), &alias);
         bind(&t, &whole);
         // Issue 73: an archive in a bind mount alias of the other root.
