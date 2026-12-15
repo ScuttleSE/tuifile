@@ -16,6 +16,7 @@ milestone 22.
 - `14b95ef` config: Watch a config directory that starts later (fixes 25)
 - `bd530d4` connect: Refuse to save a connection to a non-UTF-8 path (refs 11)
 - `e731d5d` config: Keep the old watch when a new watch fails (refs 25)
+- `ee71979` config: Read a config that changes before the watch starts (fixes 61)
 
 ## State
 
@@ -31,7 +32,8 @@ findings of that review.
 
 ## Open problems
 
-- Group F waits for the independent review.
+- The first independent review asked for issue 61. Commit `ee71979`
+  fixes it. Group F waits for the second review.
 - Issue 59: connections that old versions saved keep raw paths. The
   Opus review found it. It is not in group F.
 - The manual tests of `-P` in a terminal and of the config reload in a
