@@ -19,6 +19,8 @@ milestone 22.
 - `1feedc1` app: Keep a job selection in the directory of the job (fixes #55)
 - `a71cf84` app: Use a job selection in a refresh that runs (fixes #57)
 - `8aef163` panel: Place a late job selection at once (refs #57, Opus review)
+- `b782368` docs: Update the handoff after the first review of PR 54
+- `5263c2d` app: Read again for a job selection after a refresh (fixes #58)
 - This handoff.
 
 ## State
@@ -27,7 +29,9 @@ Group E is on the branch `fix/review-22-jobs`. One Gitea PR contains
 it. Each issue has a regression test. Each test failed before its fix.
 Opus approved the job queue changes. The first review asked for
 changes for issues 55 and 57. The second round fixes them. Opus
-approved the second round. The PR waits for the next review.
+approved the second round. The second review asked for a fix of
+issue 58. The third round fixes it. Opus approved it. The PR waits
+for the next review.
 
 Gitea merged groups A (PR 27), B (PR 33), C (PR 45) and D (PR 50).
 
