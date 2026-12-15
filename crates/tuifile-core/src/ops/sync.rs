@@ -608,7 +608,6 @@ impl Runner<'_> {
         // that another program added after the preview stays. A changed
         // entry gets the question of `recheck`.
         let preview = self.job.contents.get(rel);
-        let approved = |p: &Path| preview.is_none_or(|m| m.contains_key(p));
         let mut files = Vec::new();
         for (p, now) in &tree.entries {
             if now.kind() == EntryKind::Dir {
@@ -628,18 +627,30 @@ impl Runner<'_> {
         self.delete_files(root, files)?;
         // A child path is greater than its parent path. Thus the reverse
         // order removes the content before its directory.
-        let dirs: Vec<PathBuf> = tree
+        // A directory must be a directory in the preview too. A file of
+        // the preview that is now a directory gives an error and stays.
+        let dirs: Vec<&PathBuf> = tree
             .entries
             .iter()
             .rev()
-            .filter(|(p, e)| e.kind() == EntryKind::Dir && approved(p))
-            .map(|(p, _)| rel.join(p))
-            .chain(std::iter::once(rel.to_path_buf()))
+            .filter(|(_, e)| e.kind() == EntryKind::Dir)
+            .map(|(p, _)| p)
             .collect();
-        for d in dirs {
-            self.remove_empty_dir(root, &d)?;
+        for p in dirs {
+            match preview.map(|m| m.get(p)) {
+                None => {}
+                // Not in the preview: another program made it.
+                Some(None) => continue,
+                Some(Some(e)) if e.kind() == EntryKind::Dir => {}
+                Some(Some(_)) => {
+                    let e = OpError::SourceChanged(top.join(p).path);
+                    while self.ask(&e)? {}
+                    continue;
+                }
+            }
+            self.remove_empty_dir(root, &rel.join(p))?;
         }
-        Ok(())
+        self.remove_empty_dir(root, rel)
     }
 
     /// Read the metadata of a target again, just before a delete.
@@ -1719,5 +1730,27 @@ mod tests {
             assert_eq!(h.errors.len(), 1, "{case}: {:?}", h.errors);
             assert_eq!(snapshot(&base), before, "{case}");
         }
+    }
+
+    // Issue 34: a file of the preview that is now an empty directory.
+    // The job gives an error and keeps the directory.
+    #[test]
+    fn file_that_became_an_empty_directory_stays() {
+        let f = fx();
+        put(f.r.path(), "extra/a", "a");
+        put(f.r.path(), "extra/b", "b");
+        let job = local_job(
+            &f,
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::remove_file(f.r.path().join("extra/a")).unwrap();
+        fs::create_dir(f.r.path().join("extra/a")).unwrap();
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert!(f.r.path().join("extra/a").is_dir());
+        assert!(!f.r.path().join("extra/b").exists());
     }
 }
