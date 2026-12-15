@@ -490,17 +490,21 @@ impl Viewer {
         };
         let data = c.data();
         let n = needle.len();
+        // `last` is the last start offset that has room for the needle.
+        let Some(last) = data.len().checked_sub(n) else {
+            return false;
+        };
         let hit = if forward {
             let from = self.found.map_or_else(|| self.top_offset(), |(s, _)| s + 1);
-            (from..=data.len().saturating_sub(n)).find(|&i| eq(&data[i..i + n]))
+            (from..=last).find(|&i| eq(&data[i..i + n]))
         } else {
             let before = self.found.map_or_else(|| self.top_offset(), |(s, _)| s);
-            (0..before.min(data.len().saturating_sub(n) + 1))
+            (0..before.min(last + 1))
                 .rev()
                 .find(|&i| eq(&data[i..i + n]))
         };
         match hit {
-            Some(i) if i + n <= data.len() => {
+            Some(i) => {
                 self.found = Some((i, i + n));
                 self.show_offset(i, width);
                 true
@@ -630,6 +634,30 @@ mod tests {
         v.handle(ViewerAction::ToggleHex, 80, 10);
         assert_eq!(v.mode, ViewMode::Hex);
         assert_eq!(v.top, v.found.unwrap().0 / HEX_WIDTH);
+    }
+
+    #[test]
+    fn search_needle_longer_than_or_equal_to_the_file() {
+        for forward in [true, false] {
+            for (data, needle, hit) in [
+                (&b""[..], "a", false),
+                (b"abc", "abcdef", false),
+                (b"abc", "abc", true),
+            ] {
+                let mut v = viewer(data);
+                v.needle = needle.into();
+                assert_eq!(v.find(forward, 80), hit && forward, "{forward} {needle}");
+                assert_eq!(v.found, (hit && forward).then_some((0, 3)));
+                assert_eq!((v.top, v.top_sub), (0, 0));
+            }
+        }
+        // Backward from the end finds an exact match at offset 0.
+        let mut v = viewer(b"abc");
+        v.needle = "abc".into();
+        v.found = Some((3, 3));
+        assert!(v.find(false, 80));
+        assert_eq!(v.found, Some((0, 3)));
+        assert_eq!((v.top, v.top_sub), (0, 0));
     }
 
     #[test]

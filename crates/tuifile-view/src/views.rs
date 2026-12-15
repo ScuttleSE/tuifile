@@ -1,5 +1,6 @@
 //! The drawing code of the viewer: text, hex, list and image views.
 
+use std::borrow::Cow;
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::Arc;
@@ -143,7 +144,25 @@ pub struct TextState {
     pub top_line: usize,
     /// A match that the view must scroll to.
     pub reveal: Option<Match>,
-    wrap_cache: Option<(usize, Arc<Vec<RowRef>>)>,
+    /// The rows of the last wrap, with the load generation and the
+    /// number of columns. A new document has a new generation.
+    wrap_cache: Option<(u64, usize, Arc<Vec<RowRef>>)>,
+}
+
+impl TextState {
+    /// The rows of `doc` at `cols` columns. The state keeps the rows of
+    /// the last call. It uses them again only for the same load
+    /// generation and the same width.
+    fn wrapped_rows(&mut self, doc: &TextDoc, cols: usize, generation: u64) -> Arc<Vec<RowRef>> {
+        if let Some((g, c, r)) = &self.wrap_cache
+            && (*g, *c) == (generation, cols)
+        {
+            return Arc::clone(r);
+        }
+        let r = Arc::new(wrap_rows(doc, cols));
+        self.wrap_cache = Some((generation, cols, Arc::clone(&r)));
+        r
+    }
 }
 
 /// Split the lines of a document in rows of `cols` characters.
@@ -240,22 +259,8 @@ fn text_view(
         .saturating_sub(gutter)
         .max(8);
     let wrap = view.wrap && !doc.large;
-    let rows: Option<Arc<Vec<RowRef>>> = if wrap {
-        let cached = view
-            .text
-            .wrap_cache
-            .as_ref()
-            .filter(|(c, _)| *c == cols)
-            .map(|(_, r)| Arc::clone(r));
-        let rows = cached.unwrap_or_else(|| {
-            let r = Arc::new(wrap_rows(doc, cols));
-            view.text.wrap_cache = Some((cols, Arc::clone(&r)));
-            r
-        });
-        Some(rows)
-    } else {
-        None
-    };
+    let rows: Option<Arc<Vec<RowRef>>> =
+        wrap.then(|| view.text.wrapped_rows(doc, cols, generation));
     let total = rows.as_ref().map_or(doc.len(), |r| r.len());
 
     if let Some(m) = view.text.reveal.take() {
@@ -309,11 +314,9 @@ fn text_view(
                     continue;
                 }
                 let line_no = row.line as usize;
+                let line = row_line(doc, row, wrap);
                 let matches = if show_matches {
-                    search::matches_in_line(
-                        &doc.source.line_clip(line_no, MAX_LINE_CHARS * 4),
-                        &needle,
-                    )
+                    row_matches(&line, row, &needle)
                 } else {
                     Vec::new()
                 };
@@ -321,7 +324,7 @@ fn text_view(
                     .filter(|m| m.line == line_no)
                     .map(|m| (m.start, m.end));
                 let number = (row.start == 0 && view.line_numbers).then_some(line_no + 1);
-                let job = build_job(doc, row, number, digits, &font, p, &matches, cur);
+                let job = build_job(doc, &line, row, number, digits, &font, p, &matches, cur);
                 let galley = ui.painter().layout_job(job);
                 ui.painter().galley(rect.min, galley, p.fg);
             }
@@ -334,9 +337,40 @@ fn text_view(
     };
 }
 
+/// The text of the line of `row`. The offsets of `row` are valid in it.
+/// A wrapped row can start after the clip of a long line. Thus the
+/// function returns the full line for a wrapped row.
+fn row_line(doc: &TextDoc, row: RowRef, wrap: bool) -> Cow<'_, str> {
+    if wrap {
+        doc.line(row.line as usize)
+    } else {
+        doc.source.line_clip(row.line as usize, MAX_LINE_CHARS * 4)
+    }
+}
+
+/// The matches of `needle` in `line` that can touch `row`. The function
+/// examines only the row and a margin of the needle length on each side.
+/// Thus the time does not increase with the length of the line.
+fn row_matches(line: &str, row: RowRef, needle: &search::Needle) -> Vec<(usize, usize)> {
+    let margin = needle.len() * 4;
+    let mut a = (row.start as usize).saturating_sub(margin).min(line.len());
+    while !line.is_char_boundary(a) {
+        a -= 1;
+    }
+    let mut b = (row.end as usize).saturating_add(margin).min(line.len());
+    while !line.is_char_boundary(b) {
+        b += 1;
+    }
+    search::matches_in_line(&line[a..b], needle)
+        .into_iter()
+        .map(|(x, y)| (x + a, y + a))
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_job(
     doc: &TextDoc,
+    line: &str,
     row: RowRef,
     number: Option<usize>,
     digits: usize,
@@ -354,7 +388,6 @@ fn build_job(
         };
         job.append(&gutter, 0.0, TextFormat::simple(font.clone(), p.muted));
     }
-    let line = doc.source.line_clip(row.line as usize, MAX_LINE_CHARS * 4);
     let (s, e) = (row.start as usize, (row.end as usize).min(line.len()));
     let spans = doc
         .spans
@@ -377,7 +410,8 @@ fn build_job(
             .find(|x| x.end as usize > a)
             .map_or(p.fg, |x| Color32::from_rgb(x.rgb[0], x.rgb[1], x.rgb[2]));
         let mut background = Color32::TRANSPARENT;
-        if current.is_some_and(|(x, y)| a >= x && b <= y) {
+        // The current match must also be a match in this text.
+        if current.is_some_and(|(x, y)| a >= x && b <= y && matches.contains(&(x, y))) {
             background = p.accent;
             color = p.bg;
         } else if matches.iter().any(|&(x, y)| a >= x && b <= y) {
@@ -665,6 +699,105 @@ mod tests {
         let rows = wrap_rows(&doc, 3);
         let got: Vec<_> = rows.iter().map(|r| (r.line, r.start, r.end)).collect();
         assert_eq!(got, [(0, 0, 3), (0, 3, 6), (0, 6, 7), (1, 0, 0), (2, 0, 2)]);
+    }
+
+    #[test]
+    fn wrap_rows_follow_a_new_document_at_the_same_width() {
+        // F8 loads "éa" again as Windows-1252. The width stays the same.
+        let utf8 = TextDoc::new("éa".to_string());
+        let (cp1252, _) =
+            crate::load::text::decode_text_with("éa".as_bytes(), Some(encoding_rs::WINDOWS_1252));
+        assert_eq!(cp1252, "Ã©a");
+        let cp1252 = TextDoc::new(cp1252);
+        let mut state = TextState::default();
+        let first = state.wrapped_rows(&utf8, 1, 1);
+        assert_eq!(*first, wrap_rows(&utf8, 1));
+        let rows = state.wrapped_rows(&cp1252, 1, 2);
+        let got: Vec<_> = rows.iter().map(|r| (r.line, r.start, r.end)).collect();
+        assert_eq!(got, [(0, 0, 2), (0, 2, 4), (0, 4, 5)]);
+        let line = cp1252.line(0);
+        let texts: Vec<_> = rows
+            .iter()
+            .map(|r| &line[r.start as usize..r.end as usize])
+            .collect();
+        assert_eq!(texts, ["Ã", "©", "a"]);
+        // The same document at the same width uses the cache.
+        assert!(Arc::ptr_eq(&rows, &state.wrapped_rows(&cp1252, 1, 2)));
+    }
+
+    #[test]
+    fn wrapped_row_after_the_clip_shows_the_match() {
+        let text = format!("{}MARKER", "a".repeat(25_000));
+        let doc = TextDoc::new(text.clone());
+        let rows = wrap_rows(&doc, 80);
+        let last = rows[rows.len() - 1];
+        assert!(last.start as usize > MAX_LINE_CHARS * 4);
+        let needle = search::Needle::new("MARKER");
+        let line = row_line(&doc, last, true);
+        let matches = row_matches(&line, last, &needle);
+        assert_eq!(matches, [(25_000, 25_006)]);
+        let p = Palette::default();
+        let font = FontId::monospace(12.0);
+        let job = build_job(
+            &doc,
+            &line,
+            last,
+            None,
+            0,
+            &font,
+            p,
+            &matches,
+            Some(matches[0]),
+        );
+        let expect = &text[last.start as usize..last.end as usize];
+        assert_eq!(job.text, expect);
+        assert!(job.text.ends_with("MARKER"));
+        let marked: String = job
+            .sections
+            .iter()
+            .filter(|s| s.format.background == p.accent)
+            .map(|s| &job.text[s.byte_range.start.0..s.byte_range.end.0])
+            .collect();
+        assert_eq!(marked, "MARKER");
+    }
+
+    #[test]
+    fn stale_current_match_gets_no_highlight() {
+        // F8 changed "éééé12345678ABCDEFGH" to Windows-1252. The old
+        // match [16, 24) now covers "12345678". The real match moved.
+        let (text, _) = crate::load::text::decode_text_with(
+            "éééé12345678ABCDEFGH".as_bytes(),
+            Some(encoding_rs::WINDOWS_1252),
+        );
+        let doc = TextDoc::new(text.clone());
+        let doc_rows = wrap_rows(&doc, 8);
+        let line = row_line(&doc, doc_rows[0], true);
+        let needle = search::Needle::new("ABCDEFGH");
+        let p = Palette::default();
+        let font = FontId::monospace(12.0);
+        let mut marked = Vec::new();
+        for &row in &doc_rows {
+            let matches = row_matches(&line, row, &needle);
+            let job = build_job(
+                &doc,
+                &line,
+                row,
+                None,
+                0,
+                &font,
+                p,
+                &matches,
+                Some((16, 24)),
+            );
+            let current = job
+                .sections
+                .iter()
+                .filter(|s| s.format.background == p.accent)
+                .map(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].to_string());
+            marked.extend(current);
+        }
+        assert_eq!(&line[16..24], "12345678");
+        assert!(marked.is_empty(), "{marked:?}");
     }
 
     #[test]
