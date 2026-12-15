@@ -61,11 +61,13 @@ Only after the user requests a merge:
 
 1. Check that the PR is open and targets `main`. Compare its head with the approved hash.
 2. If the head changed, review the new commits first.
-3. Merge through Gitea with `{"do":"merge","head_commit_id":"<approved full hash>","delete_branch_after_merge":false}`.
+3. Ask Gitea to delete the feature branch after a successful merge. Use `{"do":"merge","head_commit_id":"<approved full hash>","delete_branch_after_merge":true}`.
 4. Never push the PR branch directly to `main`. Do not change repository settings.
 5. Verify `merged`, `merge_commit_sha` and the state of each fixed issue. Close only verified fixes that remain open.
-6. Fetch `origin/main`. Update local `main` to the Gitea merge commit with `git merge --ff-only origin/main`.
-7. Update the handoff and status. Follow `AGENTS.md` and `docs/RELEASE.md` for checks, the GitHub copy and the release.
+6. Run `git fetch --prune origin`. Update local `main` with `git merge --ff-only origin/main`.
+7. Verify that Gitea removed the feature branch. If it remains, check its tip for new commits before deletion.
+8. Remove the local feature branch with `git branch -d <branch>` only when `main` contains all its commits.
+9. Update the handoff and status. Follow `AGENTS.md` and `docs/RELEASE.md` for checks, the GitHub copy and the release.
 
 ## Instructions for the implementation agent
 
