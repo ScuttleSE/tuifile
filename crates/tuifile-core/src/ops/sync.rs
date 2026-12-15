@@ -826,12 +826,22 @@ impl Runner<'_> {
         if preview.is_empty() {
             // The user saw no entry below the directory, but it has
             // entries, also entries that the filter excludes. The
-            // directory stays. Count it as a skip.
-            if !self.is_empty_dir(&top) {
-                self.report.skipped += 1;
-                return Ok(());
+            // directory stays. Count it as a skip. A read error gives
+            // the error question.
+            loop {
+                match self.is_empty_dir(&top) {
+                    Ok(true) => return self.remove_empty_dir(root, rel),
+                    Ok(false) => {
+                        self.report.skipped += 1;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        if !self.ask(&e)? {
+                            return Ok(());
+                        }
+                    }
+                }
             }
-            return self.remove_empty_dir(root, rel);
         }
         let opts = WalkOptions {
             subdirs: true,
@@ -1002,16 +1012,19 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// True when the directory has no entry.
-    fn is_empty_dir(&self, loc: &Location) -> bool {
+    /// True when the directory has no entry. A directory that is gone
+    /// gives false, because the job has nothing to remove. Another read
+    /// error gives an error.
+    fn is_empty_dir(&self, loc: &Location) -> Result<bool, OpError> {
         // `read_dir` starts a task. It needs the context of the runtime.
         let _guard = self.rt.enter();
         let mut rx = loc.vfs.read_dir(&loc.path, DEFAULT_BATCH);
         loop {
             match self.rt.block_on(rx.recv()) {
-                None => return true,
+                None => return Ok(true),
                 Some(Ok(b)) if b.is_empty() => {}
-                Some(_) => return false,
+                Some(Ok(_)) | Some(Err(VfsError::NotFound(_))) => return Ok(false),
+                Some(Err(e)) => return Err(vfs_error("read", &loc.path)(e)),
             }
         }
     }
@@ -1025,8 +1038,15 @@ impl Runner<'_> {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
-            if !self.is_empty_dir(&loc) {
-                return Ok(());
+            match self.is_empty_dir(&loc) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(e) => {
+                    if !self.ask(&e)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
             }
             self.w.note(&loc.path);
             let result = if loc.is_local() {
@@ -1966,6 +1986,69 @@ mod tests {
         let reads = vfs.reads.lock().unwrap();
         let below = f.r.path().join("D/sub");
         assert!(!reads.iter().any(|p| p.starts_with(&below)), "{reads:?}");
+    }
+
+    // Issue 80: a read error of a deleted directory without preview
+    // entries gives the error question. Retry, Skip and Stop.
+    #[test]
+    fn flat_directory_delete_shows_a_read_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        for answer in [ErrorChoice::Retry, ErrorChoice::Skip, ErrorChoice::Stop] {
+            let f = fx();
+            let d = f.r.path().join("D");
+            fs::create_dir(&d).unwrap();
+            let wo = WalkOptions {
+                subdirs: false,
+                ..WalkOptions::default()
+            };
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::local(f.r.path()),
+                opts(Direction::LeftToRight, true),
+                wo,
+            );
+            mode(&d, 0o000);
+            if fs::read_dir(&d).is_ok() {
+                mode(&d, 0o755);
+                eprintln!("the permissions have no effect: no test");
+                return;
+            }
+            let dir = d.clone();
+            let mut h = H {
+                on_error: Some(Box::new(move |_| {
+                    // The retry gives the read permission again.
+                    if answer == ErrorChoice::Retry {
+                        mode(&dir, 0o755);
+                    }
+                    answer
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let stays = d.exists();
+            if stays {
+                mode(&d, 0o755);
+            }
+            assert_eq!(h.errors.len(), 1, "{answer:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("D"), "{:?}", h.errors);
+            match answer {
+                ErrorChoice::Retry => {
+                    assert!(!stays);
+                    assert_eq!((rep.done, rep.skipped, rep.stopped), (1, 0, false));
+                }
+                ErrorChoice::Skip => {
+                    assert!(stays);
+                    assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+                }
+                _ => {
+                    assert!(stays);
+                    assert!(rep.stopped);
+                }
+            }
+        }
     }
 
     // Issue 40: a delete of a directory and a delete of its child on the
