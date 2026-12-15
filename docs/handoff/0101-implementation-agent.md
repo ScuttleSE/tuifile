@@ -23,6 +23,29 @@ groups:
 
 The reviewer reads `docs/handoff/0100-reviewer.md`.
 
+## Group I on `fix/review-22-remote`
+
+| Issue | Commit | Change | Test |
+|---|---|---|---|
+| 29 | `3967622` | The upload dialog keeps the spaces of the destination. | `upload_keeps_the_spaces_of_the_destination` |
+| 26 | `9bd5fe2` | The upload takes a `Stamp` of each local source. It checks the stamp before the install and before the removal. | `upload_move_keeps_a_source_appended_after_its_copy` |
+| 26 | `4fa34a4` | The removal records the unlinked hard links, from the Opus review. | `upload_move_removes_two_hard_links_of_one_file` |
+
+Review round 1 on PR 68 (head `f932bd9`) gave issues 70 and 69:
+
+| Issue | Commit | Change | Test |
+|---|---|---|---|
+| 70 | `e1819bd` | The scan reads the identity and the stamp with one call. A failed read is an error. The removal refuses a local file without a stamp. | `upload_move_keeps_a_local_file_without_a_stamp` |
+| 69 | `2f696c6` | The check before the install accepts a stamp that only the unlinks of the job changed. | `upload_move_of_two_selected_hard_links` |
+| 69 | `a311d58` | Opus review: the test edit starts when the first link is gone. | `upload_move_of_two_selected_hard_links` |
+
+Opus approved round 1. Issue 71 tells a follow-up: a child that
+disappears during the scan stops its source tree.
+
+The first Opus review found one more problem. Issue 67 tells it: a Retry
+after a changed source always fails. The copy mode also refuses a
+source that changed during the upload. This is intentional.
+
 ## Open problems
 
 - Groups I and J are not started.

@@ -22,7 +22,7 @@ use tokio::runtime::Handle;
 
 use super::copy::temp_path;
 use super::extract::{run_extract, vfs_error};
-use super::remove::remove_rel;
+use super::remove::{Stamp, Unlinked, remove_rel};
 use super::run::{ConflictChoice, ErrorChoice, Handler, Mode, Progress, Report};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
@@ -110,17 +110,31 @@ struct Item {
     /// The device and the inode of a local source at the time of the
     /// scan. A move removes the source only when they did not change.
     id: Option<(u64, u64)>,
+    /// The [`Stamp`] of a local source that is not a directory, at the
+    /// time of the scan. A move removes the source only when it did
+    /// not change. An append does not change the device and the inode.
+    stamp: Option<Stamp>,
 }
 
-/// The device and the inode of a local source. `None` for other VFS.
-fn local_id(location: &Location) -> Option<(u64, u64)> {
+/// The device, the inode and the stamp of a local source.
+type LocalIds = (Option<(u64, u64)>, Option<Stamp>);
+
+/// The device and the inode of a local source, and its [`Stamp`] when
+/// it is not a directory. Both are `None` for other VFS. A directory has
+/// no stamp, because a removal of its content changes it. One read
+/// gives both values. A failed read is an error, thus a move never
+/// removes a local file without a stamp.
+fn local_ids(location: &Location, dir: bool) -> Result<LocalIds, OpError> {
     use std::os::unix::fs::MetadataExt;
     if !location.is_local() {
-        return None;
+        return Ok((None, None));
     }
-    std::fs::symlink_metadata(&location.path)
-        .ok()
-        .map(|m| (m.dev(), m.ino()))
+    let m = std::fs::symlink_metadata(&location.path).map_err(|e| OpError::Io {
+        op: "read",
+        path: location.path.clone(),
+        source: e,
+    })?;
+    Ok((Some((m.dev(), m.ino())), (!dir).then(|| Stamp::of(&m))))
 }
 
 /// Read the tree of `src`. Directories come before their content. The
@@ -137,11 +151,13 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
         .block_on(src.vfs.metadata(&src.path))
         .map_err(vfs_error("read", &src.path))?;
     let mut items = Vec::new();
+    let (id, stamp) = local_ids(src, entry.kind() == EntryKind::Dir)?;
     let mut stack = vec![Item {
         location: src.clone(),
         rel: PathBuf::from(name),
+        id,
+        stamp,
         entry,
-        id: local_id(src),
     }];
     while let Some(item) = stack.pop() {
         if ctl.is_stopped() {
@@ -158,8 +174,10 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
             }
             for child in children.into_iter().rev() {
                 let location = item.location.join(child.name());
+                let (id, stamp) = local_ids(&location, child.kind() == EntryKind::Dir)?;
                 stack.push(Item {
-                    id: local_id(&location),
+                    id,
+                    stamp,
                     location,
                     rel: item.rel.join(child.name()),
                     entry: child,
@@ -169,6 +187,29 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
         items.push(item);
     }
     Ok(items)
+}
+
+/// Give an error when a local source changed after the scan. Thus the
+/// job does not install a copy that differs from the source. An unlink
+/// of another hard link by the job in `unlinked` is not a change.
+fn check_stamp(item: &Item, unlinked: &Unlinked) -> Result<(), OpError> {
+    let Some(stamp) = item.stamp else {
+        return Ok(());
+    };
+    let path = &item.location.path;
+    let now = std::fs::symlink_metadata(path).map_err(|e| OpError::Io {
+        op: "read",
+        path: path.clone(),
+        source: e,
+    })?;
+    if !stamp.accepts(&Stamp::of(&now), Some(unlinked)) {
+        return Err(OpError::Io {
+            op: "read",
+            path: path.clone(),
+            source: std::io::Error::other("the source changed during the upload"),
+        });
+    }
+    Ok(())
 }
 
 /// Compare the size that the job expects with the real size. A
@@ -197,6 +238,8 @@ struct Runner<'a> {
     h: Sticky<'a>,
     progress: Progress,
     report: Report,
+    /// The files with other hard links that the job unlinked.
+    unlinked: Unlinked,
 }
 
 impl<'a> Runner<'a> {
@@ -207,6 +250,7 @@ impl<'a> Runner<'a> {
             h: Sticky::new(h),
             progress: Progress::default(),
             report: Report::default(),
+            unlinked: Unlinked::new(),
         }
     }
 
@@ -337,7 +381,10 @@ impl<'a> Runner<'a> {
             .block(dst.vfs.create_new(&part))
             .map_err(vfs_error("write", &dst.path))?;
         let start = self.progress.bytes_done;
-        if let Err(e) = self.fill_part(item, reader, writer, dst, &part) {
+        let result = self
+            .fill_part(item, reader, writer, dst, &part)
+            .and_then(|()| check_stamp(item, &self.unlinked));
+        if let Err(e) = result {
             self.progress.bytes_done = start;
             self.remove_part(dst, &part);
             return Err(e);
@@ -556,8 +603,24 @@ impl<'a> Runner<'a> {
         let path = &location.path;
         let dir = item.entry.kind() == EntryKind::Dir;
         if location.is_local() {
+            if !dir && item.stamp.is_none() {
+                return Err(OpError::Io {
+                    op: "remove",
+                    path: path.clone(),
+                    source: std::io::Error::other(
+                        "the state of the source is not known. The program keeps it",
+                    ),
+                });
+            }
             // The removal does not follow a link in the path.
-            remove_rel(base, &item.rel, dir, item.id, None, None)?;
+            remove_rel(
+                base,
+                &item.rel,
+                dir,
+                item.id,
+                item.stamp,
+                Some(&mut self.unlinked),
+            )?;
         } else {
             if !dir {
                 // Another program can change a source after the scan.
@@ -922,9 +985,18 @@ mod tests {
         /// Two files. When the job reaches the second of them, replace
         /// the first with a new file. The order of a read is not known.
         replace_first: Vec<PathBuf>,
+        /// Append to the first file of `replace_first`. Do not replace it.
+        append: bool,
         seen: Option<PathBuf>,
         /// A file to make longer when the job has copied bytes.
         grow: Option<PathBuf>,
+        /// A file to give a new modification time when the job has
+        /// copied bytes.
+        touch: Option<PathBuf>,
+        /// Two files. When the progress shows the second file and the
+        /// first file is gone, give the second file a new modification
+        /// time. Thus the edit comes after the move of the first file.
+        touch_after: Option<(PathBuf, PathBuf)>,
     }
 
     impl Handler for Script {
@@ -933,6 +1005,12 @@ mod tests {
                 match self.seen.take() {
                     None => self.seen = Some(p.current.clone()),
                     Some(first) if first == p.current => self.seen = Some(first),
+                    Some(first) if self.append => {
+                        use std::io::Write;
+                        let mut f = std::fs::File::options().append(true).open(&first).unwrap();
+                        f.write_all(b" edit").unwrap();
+                        self.replace_first.clear();
+                    }
                     Some(first) => {
                         std::fs::remove_file(&first).unwrap();
                         std::fs::write(&first, "new data").unwrap();
@@ -944,6 +1022,18 @@ mod tests {
                 && let Some(f) = self.grow.take()
             {
                 std::fs::write(f, "changed and longer").unwrap();
+            }
+            if let Some((gone, f)) = &self.touch_after
+                && *f == p.current
+                && !gone.exists()
+            {
+                set_time(f, 1_000_000);
+                self.touch_after = None;
+            }
+            if p.bytes_done > 0
+                && let Some(f) = self.touch.take()
+            {
+                set_time(&f, 1_000_000);
             }
             if p.bytes_done > 0
                 && let Some(c) = &self.stop_after_bytes
@@ -1248,6 +1338,166 @@ mod tests {
         );
         assert_eq!(read(e.r().join("d/a")), "alpha");
         assert_eq!(read(e.r().join("d/b")), "beta");
+    }
+
+    // Issue 26: an append keeps the device and the inode of the source.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_keeps_a_source_appended_after_its_copy() {
+        let e = env().await;
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        std::fs::write(d.join("b"), "beta").unwrap();
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            replace_first: vec![d.join("a"), d.join("b")],
+            append: true,
+            ..Script::default()
+        };
+        let (r, s) = up(vec![Location::local(&d)], e.remote("/"), Mode::Move, s).await;
+        assert!(!r.stopped, "{:?}", s.errors);
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert!(s.errors[0].contains("changed"), "{:?}", s.errors);
+        let (a, b) = (
+            std::fs::read_to_string(d.join("a")).ok(),
+            std::fs::read_to_string(d.join("b")).ok(),
+        );
+        assert!(
+            (a.as_deref(), b.as_deref()) == (Some("alpha edit"), None)
+                || (a.as_deref(), b.as_deref()) == (None, Some("beta edit")),
+            "{a:?} {b:?}"
+        );
+        assert_eq!(read(e.r().join("d/a")), "alpha");
+        assert_eq!(read(e.r().join("d/b")), "beta");
+
+        // A change during the upload of the file: the job does not
+        // install the copy and keeps the source.
+        let f = e.l().join("f");
+        std::fs::write(&f, "first").unwrap();
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            touch: Some(f.clone()),
+            ..Script::default()
+        };
+        let (_, s) = up(vec![Location::local(&f)], e.remote("/"), Mode::Move, s).await;
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert!(s.errors[0].contains("changed"), "{:?}", s.errors);
+        assert_eq!(read(&f), "first");
+        assert!(!e.r().join("f").exists());
+        assert!(temp_files(e.r()).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_removes_two_hard_links_of_one_file() {
+        let e = env().await;
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        std::fs::hard_link(d.join("a"), d.join("b")).unwrap();
+        let (r, s) = up(
+            vec![Location::local(&d)],
+            e.remote("/"),
+            Mode::Move,
+            Script::default(),
+        )
+        .await;
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert!(!r.stopped);
+        assert!(!d.exists());
+        assert_eq!(read(e.r().join("d/a")), "alpha");
+        assert_eq!(read(e.r().join("d/b")), "alpha");
+    }
+
+    // Issue 70: a local file without a stamp stays after its upload.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_keeps_a_local_file_without_a_stamp() {
+        let e = env().await;
+        let f = e.l().join("f");
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(&f, "original").unwrap();
+        std::fs::write(d.join("x"), "original").unwrap();
+        // A failed read of the metadata gives an error in the scan.
+        let gone = Location::local(e.l().join("gone"));
+        assert!(local_ids(&gone, false).is_err());
+        let rt = Handle::current();
+        let dest = e.remote("/");
+        let (srcs, errors) = tokio::task::spawn_blocking(move || {
+            let ctl = Control::new();
+            let mut s = Script {
+                error: Some(ErrorChoice::Skip),
+                ..Script::default()
+            };
+            let mut srcs = Vec::new();
+            for src in [Location::local(&f), Location::local(&d)] {
+                let mut items = scan_tree(&rt, &src, &ctl).unwrap();
+                // Simulate a scan that did not get a stamp.
+                for i in &mut items {
+                    i.stamp = None;
+                }
+                let mut r = Runner::new(&rt, &ctl, &mut s);
+                assert!(matches!(r.copy_tree(&items, &dest), Ok(true)));
+                srcs.push(items);
+            }
+            for p in [f.clone(), d.join("x")] {
+                use std::io::Write;
+                let mut h = std::fs::File::options().append(true).open(p).unwrap();
+                h.write_all(b" edit").unwrap();
+            }
+            for items in &srcs {
+                let mut r = Runner::new(&rt, &ctl, &mut s);
+                assert!(matches!(r.remove_items(items, false), Ok(false)));
+            }
+            ((f, d), s.errors)
+        })
+        .await
+        .unwrap();
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert_eq!(read(&srcs.0), "original edit");
+        assert_eq!(read(srcs.1.join("x")), "original edit");
+    }
+
+    // Issue 69: two selected hard links of one file.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_of_two_selected_hard_links() {
+        let e = env().await;
+        let l = e.l();
+        std::fs::write(l.join("a"), "original").unwrap();
+        std::fs::hard_link(l.join("a"), l.join("b")).unwrap();
+        std::fs::create_dir_all(l.join("da")).unwrap();
+        std::fs::create_dir_all(l.join("db")).unwrap();
+        std::fs::write(l.join("da/x"), "dirs").unwrap();
+        std::fs::hard_link(l.join("da/x"), l.join("db/y")).unwrap();
+        for names in [["a", "b"], ["da", "db"]] {
+            let srcs = names.iter().map(|n| Location::local(l.join(n))).collect();
+            let (r, s) = up(srcs, e.remote("/"), Mode::Move, Script::default()).await;
+            assert!(s.errors.is_empty(), "{names:?} {:?}", s.errors);
+            assert!(!r.stopped);
+            for n in names {
+                assert!(!l.join(n).exists(), "{n}");
+            }
+        }
+        assert_eq!(read(e.r().join("a")), "original");
+        assert_eq!(read(e.r().join("b")), "original");
+        assert_eq!(read(e.r().join("da/x")), "dirs");
+        assert_eq!(read(e.r().join("db/y")), "dirs");
+
+        // An edit through the second name after the first move stays.
+        std::fs::write(l.join("c"), "same").unwrap();
+        std::fs::hard_link(l.join("c"), l.join("d")).unwrap();
+        let s = Script {
+            error: Some(ErrorChoice::Skip),
+            touch_after: Some((l.join("c"), l.join("d"))),
+            ..Script::default()
+        };
+        let srcs = vec![Location::local(l.join("c")), Location::local(l.join("d"))];
+        let (_, s) = up(srcs, e.remote("/"), Mode::Move, s).await;
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert!(s.errors[0].contains("changed"), "{:?}", s.errors);
+        assert!(!l.join("c").exists());
+        assert_eq!(read(l.join("d")), "same");
+        assert!(!e.r().join("d").exists());
+        assert!(temp_files(e.r()).is_empty());
     }
 
     #[test]
