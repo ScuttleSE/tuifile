@@ -698,6 +698,101 @@ fn move_of_hard_links_keeps_an_edit_through_a_link() {
     }
 }
 
+// Issue 30: an edit through a hard link in a directory after the copy
+// of the selected file. The edit keeps the modification time. The job
+// must keep `a`: its copy has the old content.
+#[test]
+fn edit_before_a_later_link_copy_keeps_the_older_source() {
+    use std::io::Write;
+    for check_content in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("src");
+        let dir = s.join("dir");
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (s.join("a"), dir.join("b"));
+        fs::write(&a, b"old!").unwrap();
+        fs::hard_link(&a, &b).unwrap();
+        let t = d.path().join("dst");
+        fs::create_dir(&t).unwrap();
+        let (b2, ta) = (b.clone(), t.join("a"));
+        let mut done = false;
+        let mut h = Script {
+            on_error: vec![ErrorChoice::Skip],
+            on_progress: Some(Box::new(move |p: &Progress| {
+                if !done && p.current == b2 {
+                    done = true;
+                    assert_eq!(fs::read(&ta).unwrap(), b"old!");
+                    let m = fs::metadata(&b2).unwrap();
+                    let mut f = fs::OpenOptions::new().write(true).open(&b2).unwrap();
+                    f.write_all(b"new!").unwrap();
+                    // Each call sets the change time. Repeat until the
+                    // coarse clock gives a new change time.
+                    loop {
+                        f.set_modified(m.modified().unwrap()).unwrap();
+                        let n = fs::metadata(&b2).unwrap();
+                        if (n.ctime(), n.ctime_nsec()) != (m.ctime(), m.ctime_nsec()) {
+                            break;
+                        }
+                    }
+                    let n = fs::metadata(&b2).unwrap();
+                    assert_eq!(n.modified().unwrap(), m.modified().unwrap());
+                }
+            })),
+            ..Default::default()
+        };
+        let opts = Options {
+            check_content,
+            ..Options::new(Mode::Move)
+        };
+        let r = run_by_copy(&[a.clone(), dir.clone()], &t, opts, &mut h);
+        let case = format!("check: {check_content}");
+        assert!(!r.stopped, "{case}: {:?}", h.errors);
+        assert_eq!(h.errors.len(), 1, "{case}: {:?}", h.errors);
+        assert!(h.errors[0].contains("changed"), "{case}: {:?}", h.errors);
+        assert_eq!(fs::read(&a).unwrap(), b"new!", "{case}");
+        assert_eq!(fs::read(t.join("a")).unwrap(), b"old!", "{case}");
+        assert_eq!(fs::read(t.join("dir/b")).unwrap(), b"new!", "{case}");
+        assert!(!b.exists(), "{case}");
+    }
+}
+
+// Issue 30: unchanged hard links in several directories and a link that
+// the user did not select. All selected names move.
+#[test]
+fn unchanged_links_in_several_directories_all_move() {
+    for check_content in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        let s = d.path().join("src");
+        let (x, y) = (s.join("x"), s.join("y"));
+        fs::create_dir_all(x.join("deep")).unwrap();
+        fs::create_dir_all(&y).unwrap();
+        let a = s.join("a");
+        fs::write(&a, b"data").unwrap();
+        let links = [x.join("b"), x.join("deep/c"), y.join("d")];
+        for l in &links {
+            fs::hard_link(&a, l).unwrap();
+        }
+        let keep = d.path().join("outside");
+        fs::hard_link(&a, &keep).unwrap();
+        let t = d.path().join("dst");
+        fs::create_dir(&t).unwrap();
+        let mut h = Script::default();
+        let opts = Options {
+            check_content,
+            ..Options::new(Mode::Move)
+        };
+        let r = run_by_copy(&[a.clone(), x, y], &t, opts, &mut h);
+        let case = format!("check: {check_content}");
+        assert!(!r.stopped, "{case}: {:?}", h.errors);
+        assert!(h.errors.is_empty(), "{case}: {:?}", h.errors);
+        assert!(fs::read_dir(&s).unwrap().next().is_none(), "{case}");
+        for n in ["a", "x/b", "x/deep/c", "y/d"] {
+            assert_eq!(fs::read(t.join(n)).unwrap(), b"data", "{case}: {n}");
+        }
+        assert_eq!(fs::read(&keep).unwrap(), b"data", "{case}");
+    }
+}
+
 // A10, A11: a source directory that another program replaced with a
 // link. The removal does not go through the link.
 #[test]

@@ -347,13 +347,6 @@ impl Stamp {
         }
     }
 
-    /// True when the device, the inode, the size and the modification
-    /// time are equal.
-    fn same_content(&self, other: &Self) -> bool {
-        (self.dev, self.ino, self.size, self.mtime)
-            == (other.dev, other.ino, other.size, other.mtime)
-    }
-
     #[allow(clippy::unnecessary_cast)]
     fn of_stat(st: &rfs::Stat) -> Self {
         Self {
@@ -368,7 +361,12 @@ impl Stamp {
 
 /// The stamps of the files that a job unlinked and that keep other hard
 /// links. The key is the device and the inode.
-pub(super) type Unlinked = std::collections::HashMap<(u64, u64), Stamp>;
+///
+/// The value is a chain of stamps. Each unlink of the job changes the
+/// stamp from one item to the next. The last item is the current stamp.
+/// A change by another program starts a new chain. Thus all copies with
+/// a stamp in the chain have the current content.
+pub(super) type Unlinked = std::collections::HashMap<(u64, u64), Vec<Stamp>>;
 
 /// Remove the one entry `base/rel`. A directory must be empty. The
 /// function opens each directory of `rel` with `O_NOFOLLOW`, thus it
@@ -378,10 +376,10 @@ pub(super) type Unlinked = std::collections::HashMap<(u64, u64), Stamp>;
 /// the function gives an error and does not remove the entry. When
 /// `stamp` has a value, the entry must also have the same [`Stamp`].
 ///
-/// `unlinked` records the stamp of each file that keeps other hard links
-/// after the unlink. The unlink changes the change time of these links.
-/// A later removal of such a link accepts the recorded stamp when the
-/// size and the modification time are equal to `stamp`.
+/// `unlinked` records the stamps of each file that keeps other hard
+/// links after the unlink. The unlink changes the change time of these
+/// links. A later removal of such a link accepts the current stamp when
+/// it is the end of a chain in [`Unlinked`] that contains `stamp`.
 pub(super) fn remove_rel(
     base: &Path,
     rel: &Path,
@@ -418,7 +416,7 @@ pub(super) fn remove_rel(
             unlinked
                 .as_deref()
                 .and_then(|u| u.get(&(s.dev, s.ino)))
-                .is_some_and(|after| *after == now && s.same_content(&now))
+                .is_some_and(|chain| chain.last() == Some(&now) && chain.contains(s))
         };
         if id.is_some_and(|id| (now.dev, now.ino) != id)
             || stamp.is_some_and(|s| s != now && !own(&s))
@@ -427,7 +425,7 @@ pub(super) fn remove_rel(
                 "the source changed after the copy",
             )));
         }
-        handle = Some(h);
+        handle = Some((h, now));
     }
     let flags = if dir {
         AtFlags::REMOVEDIR
@@ -435,12 +433,16 @@ pub(super) fn remove_rel(
         AtFlags::empty()
     };
     rfs::unlinkat(&fd, name, flags).map_err(OpError::io("remove", &path))?;
-    if let (Some(h), Some(u), false) = (handle, unlinked, dir)
+    if let (Some((h, before)), Some(u), false) = (handle, unlinked, dir)
         && let Ok(st) = rfs::fstat(&h)
         && st.st_nlink > 0
     {
         let after = Stamp::of_stat(&st);
-        u.insert((after.dev, after.ino), after);
+        let chain = u.entry((after.dev, after.ino)).or_default();
+        if chain.last() != Some(&before) {
+            *chain = vec![before];
+        }
+        chain.push(after);
     }
     Ok(())
 }
@@ -556,6 +558,39 @@ mod tests {
         let (ok, d) = remove_after_edit(|_| {});
         assert!(ok);
         assert!(fs::read_dir(d.path()).unwrap().next().is_none());
+    }
+
+    // Issue 30: an external change starts a new chain. A copy from
+    // before the change does not join the chain of later unlinks.
+    #[test]
+    fn copy_from_before_an_external_change_keeps_its_source() {
+        use std::os::unix::fs::MetadataExt;
+        let d = tempfile::tempdir().unwrap();
+        let p = |n: &str| d.path().join(n);
+        fs::write(p("a"), b"old!").unwrap();
+        fs::hard_link(p("a"), p("b")).unwrap();
+        fs::hard_link(p("a"), p("c")).unwrap();
+        let old = Stamp::of(&fs::metadata(p("a")).unwrap());
+        let mut u = Unlinked::new();
+        let rm = |n: &str, s: Stamp, u: &mut Unlinked| {
+            remove_rel(d.path(), Path::new(n), false, None, Some(s), Some(u)).is_ok()
+        };
+        assert!(rm("a", old, &mut u));
+        let before = fs::metadata(p("c")).unwrap();
+        let mut f = fs::OpenOptions::new().write(true).open(p("c")).unwrap();
+        f.write_all(b"new!").unwrap();
+        // Repeat until the coarse clock gives a new change time.
+        loop {
+            f.set_modified(before.modified().unwrap()).unwrap();
+            let m = fs::metadata(p("c")).unwrap();
+            if (m.ctime(), m.ctime_nsec()) != (before.ctime(), before.ctime_nsec()) {
+                break;
+            }
+        }
+        let new = Stamp::of(&fs::metadata(p("c")).unwrap());
+        assert!(rm("c", new, &mut u));
+        assert!(!rm("b", old, &mut u));
+        assert_eq!(fs::read(p("b")).unwrap(), b"new!");
     }
 
     // Issue 28: an edit after the first unlink keeps the second link.
