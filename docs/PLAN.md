@@ -1837,6 +1837,11 @@ These rules keep the data safe:
    deletes only the files and the links of this tree. Then it removes
    each directory of the tree, from the deepest to the first, only when
    the directory is empty. A directory with an excluded entry stays.
+   The job gets the entries of the preview below the directory. It
+   deletes only these entries. An entry that another program added
+   after the preview stays. A changed entry gets the question of rule
+   3. When the walk has no subdirectories, the preview has no entries
+   below the directory. Then the job uses the entries of its own walk.
 7. Write each copy to a temporary file, then rename it. The engines
    do this.
 8. A stop removes the temporary files. Entries that are complete

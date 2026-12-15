@@ -1410,17 +1410,11 @@ mod tests {
                 direction: Direction::LeftToRight,
                 delete: true,
             };
-            let rows = plan(&tl, &tr, &o).rows;
+            let plan = plan(&tl, &tr, &o);
             // The copy of `a` fails because its source is gone.
             fs::remove_file(l.path().join("a")).unwrap();
             let spec = JobSpec::Sync {
-                job: Box::new(SyncJob {
-                    left,
-                    right,
-                    rows,
-                    verify: false,
-                    walk: wo,
-                }),
+                job: Box::new(plan.job(left, right, false, wo)),
             };
             assert_eq!(spec.title(), "Sync");
             let (tx, mut rx) = mpsc::unbounded_channel();

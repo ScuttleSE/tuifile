@@ -553,19 +553,12 @@ impl SyncPreview {
 
     /// Make the sync job. It has only the rows with an action.
     pub fn job(&self) -> SyncJob {
-        SyncJob {
-            left: self.left.clone(),
-            right: self.right.clone(),
-            rows: self
-                .plan
-                .rows
-                .iter()
-                .filter(|r| !matches!(r.action, SyncAction::None | SyncAction::Error))
-                .cloned()
-                .collect(),
-            verify: self.settings.verify,
-            walk: self.settings.walk.clone(),
-        }
+        self.plan.job(
+            self.left.clone(),
+            self.right.clone(),
+            self.settings.verify,
+            self.settings.walk.clone(),
+        )
     }
 
     /// Do a movement or a filter action. The other actions need the
@@ -642,7 +635,10 @@ mod tests {
             Location::local("/l"),
             Location::local("/r"),
             [true, true],
-            SyncPlan { rows },
+            SyncPlan {
+                rows,
+                ..SyncPlan::default()
+            },
         )
     }
 

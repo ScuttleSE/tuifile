@@ -6068,7 +6068,7 @@ mod tests {
         use crossterm::event::KeyCode;
         use tuifile_core::Location;
         use tuifile_core::compare::Method;
-        use tuifile_core::ops::{Control, SyncJob};
+        use tuifile_core::ops::Control;
         use tuifile_core::sync::{Direction, SyncOptions, WalkOptions, plan, walk};
         let (l, r) = (
             tempfile::tempdir().expect("tempdir"),
@@ -6089,18 +6089,12 @@ mod tests {
             direction: Direction::LeftToRight,
             delete: true,
         };
-        let rows = plan(&tl, &tr, &o).rows;
+        let plan = plan(&tl, &tr, &o);
         std::fs::write(r.path().join("extra"), b"changed").expect("write");
         let (mut app, mut rx) = App::new(l.path().to_path_buf());
         app.push_job(Job {
             spec: JobSpec::Sync {
-                job: Box::new(SyncJob {
-                    left,
-                    right,
-                    rows,
-                    verify: false,
-                    walk: wo,
-                }),
+                job: Box::new(plan.job(left, right, false, wo)),
             },
             source_panel: None,
             select: None,

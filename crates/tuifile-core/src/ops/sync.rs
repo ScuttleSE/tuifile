@@ -17,7 +17,7 @@
 //! - A delete of a directory removes only the entries that the tree
 //!   walk found with the filter. Then it removes the directories that
 //!   are empty. Thus an entry that the filter or the hidden option
-//!   excluded stays.
+//!   excluded stays. An entry that is not in the preview also stays.
 //! - A delete does not follow links.
 //! - The job never writes to an archive and never deletes in an archive.
 //! - The job refuses two roots where one root contains the other.
@@ -71,6 +71,11 @@ pub struct SyncJob {
     /// The options of the tree walk. A delete of a directory uses them to
     /// find the entries that it can delete.
     pub walk: WalkOptions,
+    /// For each delete of a directory, the entries below the directory
+    /// in the preview. The keys of the inner map are relative to the
+    /// directory. The delete keeps the entries that are not in the map.
+    /// A directory without a value uses the entries of a new walk.
+    pub contents: BTreeMap<PathBuf, BTreeMap<PathBuf, Entry>>,
 }
 
 /// The marker of a stopped job.
@@ -589,12 +594,24 @@ impl Runner<'_> {
                 }
             }
         };
-        let files: Vec<(Location, Entry)> = tree
-            .entries
-            .iter()
-            .filter(|(_, e)| e.kind() != EntryKind::Dir)
-            .map(|(p, e)| (top.join(p), e.clone()))
-            .collect();
+        // The preview gives the entries that the user approved. An entry
+        // that another program added after the preview stays. A changed
+        // entry gets the question of `recheck`.
+        let preview = self.job.contents.get(rel);
+        let approved = |p: &Path| preview.is_none_or(|m| m.contains_key(p));
+        let mut files = Vec::new();
+        for (p, now) in &tree.entries {
+            if now.kind() == EntryKind::Dir {
+                continue;
+            }
+            match preview {
+                None => files.push((top.join(p), now.clone())),
+                Some(m) => match m.get(p) {
+                    Some(walked) => files.push((top.join(p), walked.clone())),
+                    None => self.report.skipped += 1,
+                },
+            }
+        }
         self.delete_files(files)?;
         // A child path is greater than its parent path. Thus the reverse
         // order removes the content before its directory.
@@ -602,7 +619,7 @@ impl Runner<'_> {
             .entries
             .iter()
             .rev()
-            .filter(|(_, e)| e.kind() == EntryKind::Dir)
+            .filter(|(p, e)| e.kind() == EntryKind::Dir && approved(p))
             .map(|(p, _)| rel.join(p))
             .chain(std::iter::once(rel.to_path_buf()))
             .collect();
@@ -806,13 +823,11 @@ mod tests {
         let tr =
             f.rt.block_on(walk(Arc::clone(&right.vfs), &right.path, &wo, &ctl))
                 .unwrap();
-        SyncJob {
-            left,
-            right,
-            rows: plan(&tl, &tr, &o).rows,
-            verify: false,
-            walk: wo,
-        }
+        let p = plan(&tl, &tr, &o);
+        let mut job = p.job(left, right, false, wo);
+        // Some tests change the action of a row without an action.
+        job.rows = p.rows;
+        job
     }
 
     fn local_job(f: &Fx, o: SyncOptions, wo: WalkOptions) -> SyncJob {
@@ -1455,6 +1470,49 @@ mod tests {
             assert!(rep.stopped, "{reverse}");
             assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
             assert_eq!(snapshot(f.r.path()), before, "{reverse}");
+        }
+    }
+
+    // Issue 17: a file that another program adds below a deleted
+    // directory after the preview stays. An edited file needs a new
+    // approval. Skip and Stop keep it. Delete removes only the edited
+    // file.
+    #[test]
+    fn directory_delete_keeps_entries_added_after_the_preview() {
+        for (answer, edit_kept) in [
+            (ConflictChoice::Skip, true),
+            (ConflictChoice::Stop, true),
+            (ConflictChoice::Overwrite, false),
+        ] {
+            let f = fx();
+            put(f.r.path(), "extra/old.txt", "old");
+            put(f.r.path(), "extra/edit.txt", "e");
+            put(f.r.path(), "extra/deep/old", "o");
+            let job = local_job(
+                &f,
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            put(f.r.path(), "extra/new.txt", "new");
+            put(f.r.path(), "extra/deep/new", "new");
+            put(f.r.path(), "extra/made/n", "new");
+            put(f.r.path(), "extra/edit.txt", "edited after the preview");
+            let mut h = H {
+                conflict_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let r = f.r.path();
+            assert_eq!(h.conflicts, 1, "{answer:?}");
+            assert_eq!(rep.stopped, answer == ConflictChoice::Stop);
+            for n in ["extra/new.txt", "extra/deep/new", "extra/made/n"] {
+                assert_eq!(read(r, n).as_deref(), Some("new"), "{answer:?}: {n}");
+            }
+            assert_eq!(r.join("extra/edit.txt").exists(), edit_kept, "{answer:?}");
+            if answer != ConflictChoice::Stop {
+                assert!(!r.join("extra/old.txt").exists(), "{answer:?}");
+                assert!(!r.join("extra/deep/old").exists(), "{answer:?}");
+            }
         }
     }
 }
