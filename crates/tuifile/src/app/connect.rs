@@ -326,6 +326,12 @@ impl super::App {
             self.status_message = Some((text.into(), Severity::Warn));
             return;
         }
+        // The URL parser accepts only UTF-8 paths.
+        if location.path.to_str().is_none() {
+            let text = "Cannot save a connection to a path that is not UTF-8";
+            self.status_message = Some((text.into(), Severity::Error));
+            return;
+        }
         // The URL has percent codes. The name is the text for the user.
         let Some(url) = location.url() else {
             return;
@@ -917,6 +923,20 @@ mod tests {
             let location = app.panels[0].tab().location();
             assert_eq!(location.path, Path::new("/srv").join(name));
         }
+    }
+
+    #[tokio::test]
+    async fn saved_connection_refuses_a_path_that_is_not_utf8() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (mut app, mut rx) = started(dir.path()).await;
+        app.remote.pool.insert(KEY.into(), fake_session());
+        let path = Path::new(OsStr::from_bytes(b"/srv/bad\xff"));
+        app.navigate(Some((Location::new(Arc::new(Fake), path), None)));
+        pump(&mut app, &mut rx).await;
+        app.save_current_connection();
+        assert!(app.connections.is_empty());
+        assert!(matches!(app.status_message, Some((_, Severity::Error))));
     }
 
     #[tokio::test]
