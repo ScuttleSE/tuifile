@@ -1826,7 +1826,8 @@ These rules keep the data safe:
    "Delete", "Skip", "Skip all" and "Stop". The choice "Overwrite all"
    counts as "Overwrite" for one entry. A delete of an entry that has a
    different type, for example a file that is now a directory or a
-   link, gives an error. It never deletes the new entry. The job reads
+   link, gives an error. It never deletes the new entry. A directory
+   is removed only when the preview has a directory at the same path. The job reads
    the metadata of each entry again just before its delete. After the
    answer "Delete", the job reads the metadata again. A change during
    the question gives a new question. The delete of a file or a link is
@@ -1849,11 +1850,12 @@ These rules keep the data safe:
 8. A stop removes the temporary files. Entries that are complete
    stay. The preview shows the new state after the job.
 9. Before the first copy, check the plan. Refuse a local root that is
-   gone. Refuse two roots where one root contains the other. Refuse a delete of a directory with a copy
-   into the same directory. Then the job does no write and no delete.
-9. With Verify, a local copy uses `check_content` of
-   `ops::run::Options`. A remote copy reads the target again and
-   compares the BLAKE3 hash with the hash of the source.
+   gone. Refuse two roots where one root contains the other. Refuse a
+   delete of a directory with a copy into the same directory. Then the
+   job does no write and no delete.
+10. With Verify, a local copy uses `check_content` of
+    `ops::run::Options`. A remote copy reads the target again and
+    compares the BLAKE3 hash with the hash of the source.
 
 An error gives the error dialog with retry, skip, skip all and stop.
 The handler of the job queue shows it. The job list shows the sync
