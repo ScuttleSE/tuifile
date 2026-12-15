@@ -311,7 +311,7 @@ impl Runner<'_> {
 
     /// Refuse two roots where one contains the other. A copy or a
     /// delete can then change the source. Refuse a local root that is
-    /// gone. The check uses the paths of
+    /// gone or that is not a directory. The check uses the paths of
     /// the panels and, for local files, the paths with resolved links.
     fn check_roots(&mut self) -> Flow {
         let job = self.job;
@@ -325,7 +325,15 @@ impl Runner<'_> {
             // A local root that is gone stops the job. Without the root,
             // the plan is not correct, and the check below is not
             // possible.
-            match std::fs::canonicalize(&a.path) {
+            // A local root must be a directory. The root of an archive is
+            // in the archive file, thus its local file is not a directory.
+            let resolve = std::fs::canonicalize(&a.path).and_then(|p| {
+                if root.is_local() && !std::fs::metadata(&p)?.is_dir() {
+                    return Err(io::Error::other("it is not a directory"));
+                }
+                Ok(p)
+            });
+            match resolve {
                 Ok(p) => resolved.push(Some(Location::local(p))),
                 Err(e) => {
                     self.w.error(&OpError::io("read", &a.path)(e));
@@ -1734,11 +1742,11 @@ mod tests {
         r.join("extra/b").exists()
     }
 
-    // Issue 36: a local root that is gone or a link to nothing. The job
-    // stops before a delete. Both sides.
+    // Issues 36 and 43: a local root that is gone, a link to nothing or
+    // a regular file. The job stops before a delete. Both sides.
     #[test]
     fn missing_local_root_stops_the_job() {
-        for case in ["left", "right", "dangling"] {
+        for case in ["left", "right", "dangling", "left file", "right file"] {
             let f = fx();
             let base = f.l.path().to_path_buf();
             let (l, r) = (base.join("l"), base.join("r"));
@@ -1763,6 +1771,15 @@ mod tests {
             match case {
                 "left" => fs::remove_dir(&l).unwrap(),
                 "right" => fs::rename(&r, base.join("moved")).unwrap(),
+                // Issue 43: a regular file at the place of a root.
+                "left file" => {
+                    fs::remove_dir(&l).unwrap();
+                    fs::write(&l, b"not a directory").unwrap();
+                }
+                "right file" => {
+                    fs::rename(&r, base.join("moved")).unwrap();
+                    fs::write(&r, b"not a directory").unwrap();
+                }
                 _ => fs::remove_dir(&target).unwrap(),
             }
             let before = snapshot(&base);
