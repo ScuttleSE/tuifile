@@ -674,8 +674,9 @@ impl Runner<'_> {
                 Some(None) => continue,
                 Some(Some(e)) if e.kind() == EntryKind::Dir => {}
                 Some(Some(_)) => {
-                    let e = OpError::SourceChanged(top.join(p).path);
-                    while self.ask(&e)? {}
+                    // A retry cannot change the type, thus the job asks
+                    // only one time. The entry stays.
+                    self.ask(&OpError::SourceChanged(top.join(p).path))?;
                     continue;
                 }
             }
