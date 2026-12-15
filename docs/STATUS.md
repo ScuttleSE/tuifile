@@ -3,7 +3,10 @@
 | Subject | Value |
 |---|---|
 | Current milestone | 20 is complete. Next step: UAT 18. Then select the next milestone with the user. |
-| Latest handoff | `docs/handoff/0078-single-instance-inline-rename.md` |
+| Latest handoff | `docs/handoff/0079-code-review.md` |
+
+[Gitea milestone 22](https://git.hemmalab.se/scuttle/tuifile/issues?milestone=22)
+lists the findings of the code review after milestone 20.
 
 ## Milestones
 
