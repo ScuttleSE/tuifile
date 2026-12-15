@@ -6,8 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through K are complete. Next: group L.** Check Gitea for the next PR.
-The [implementation handoff](handoff/0105-implementation-agent.md) tells how to start.
+**Groups A through K are complete. Next: group L, then group M.** Check Gitea for the next PR.
+The [implementation handoff](handoff/0107-implementation-agent.md) tells how to start.
 The [reviewer handoff](handoff/0106-reviewer.md) gives the status after group K.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
@@ -26,6 +26,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39, #77, #78, #79 | [Merged PR #76](https://git.hemmalab.se/scuttle/tuifile/pulls/76) |
 | K | Follow-ups from group I | #71, #67, #83 | [Merged PR #82](https://git.hemmalab.se/scuttle/tuifile/pulls/82) |
 | L | Follow-ups from group J and a test | #74, #73, #72, #80, #75 | `fix/review-22-sync-2` |
+| M | Follow-ups from group K | #84, #81 | `fix/review-22-upload-2` |
 
 ## Instructions for the independent reviewer
 
@@ -322,6 +323,21 @@ tests with mounts. The bind mount test in
 | Low | [#72](https://git.hemmalab.se/scuttle/tuifile/issues/72) Ignore a mount that a later mount hides. | Mount A at `/x/y`, then B at `/x`. Check that the key of `/x/y` uses B. Test with the parser and with `unshare -rm`. |
 | Low | [#80](https://git.hemmalab.se/scuttle/tuifile/issues/80) Show a read error of a directory without preview entries. | Remove the read permission. Check the error question with Retry, Skip and Stop, and that the directory stays. |
 | Low | [#75](https://git.hemmalab.se/scuttle/tuifile/issues/75) Make `bind_replaces_old_socket` reliable. | Find the cause. Run the full library tests ten times. Ask the user before a run that takes more than one minute. |
+
+## M. Follow-ups from group K
+
+Do this group after Gitea merges group L. Use the test server of
+`crates/tuifile-core/src/ops/upload.rs`. Ask Opus to review the
+changes, because they change the move code.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Low | [#84](https://git.hemmalab.se/scuttle/tuifile/issues/84) Make the test of issue 83 strict. | Require one error, a complete move, the replacement bytes, mode `0600` and no source. Check that a skipped Retry fails the test. |
+| Low | [#81](https://git.hemmalab.se/scuttle/tuifile/issues/81) Count the bytes of a file one time after a failed rename. | Make the rename fail. Select Retry, then Skip. Check that `bytes_done` is not more than `bytes_total`. |
+
+Issue 84 changes only a test. Thus its commit has no failing test
+before the fix. Instead, show that the new test fails when the job
+skips the Retry.
 
 ## Checks and PR description
 

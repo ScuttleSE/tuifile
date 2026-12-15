@@ -22,7 +22,7 @@ open issues in two groups:
   `fix/review-22-upload`. The Opus reviews of group I found them.
 
 `docs/REVIEW-22.md` gives the order and the required evidence of each
-issue. The reviewer reads `docs/handoff/0102-reviewer.md`.
+issue. The reviewer reads `docs/handoff/archive/0102-reviewer.md`.
 
 ## Open problems
 
