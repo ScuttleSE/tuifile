@@ -4316,8 +4316,8 @@ impl App {
         );
         let (spec, select) = match (purpose, button) {
             (Purpose::Transfer { mode, sources }, Some(b @ (0..=2))) => {
-                let text = text.trim();
-                if text.is_empty() {
+                // A space at the start or the end is part of a valid name.
+                if text.trim().is_empty() {
                     return;
                 }
                 let copy = match copy.unwrap_or_else(|| Ok(CopyOptions::default())) {
@@ -4338,8 +4338,7 @@ impl App {
                 (spec, None)
             }
             (Purpose::Extract { mode, sources }, Some(0)) => {
-                let text = text.trim();
-                if text.is_empty() {
+                if text.trim().is_empty() {
                     return;
                 }
                 let dest = active_dir.join(expand_home(text));
@@ -6942,6 +6941,36 @@ mod tests {
         .expect("join");
         assert!(matches!(line, Message::Show { focus: true, .. }));
         assert!(!is_image_name(OsStr::new("a.txt")));
+    }
+
+    // Issue 14: F5 and F6 keep a final space in the default destination.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn transfer_keeps_a_final_space_in_the_destination() {
+        use crossterm::event::KeyCode;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let d = std::fs::canonicalize(dir.path()).expect("canonicalize");
+        let (src, out, spaced) = (d.join("src"), d.join("out"), d.join("out "));
+        for p in [&src, &out, &spaced] {
+            std::fs::create_dir(p).expect("mkdir");
+        }
+        std::fs::write(src.join("a"), b"a").expect("write");
+        std::fs::write(src.join("b"), b"b").expect("write");
+        let (mut app, mut rx) = App::new(d.clone());
+        app.start_paths = Some(open_request(&[&src, &spaced], false));
+        app.start();
+        settle(&mut app, &mut rx).await;
+        assert_eq!(app.panels[1].tab().location().path, spaced);
+        for (action, name) in [(Action::Copy, "a"), (Action::Move, "b")] {
+            app.handle_action(Action::CursorDown);
+            app.handle_action(action);
+            app.handle_input(key(KeyCode::Enter));
+            run_jobs(&mut app, &mut rx).await;
+            settle(&mut app, &mut rx).await;
+            assert!(spaced.join(name).exists(), "{name}");
+            assert!(!out.join(name).exists(), "{name}");
+        }
+        assert!(src.join("a").exists());
+        assert!(!src.join("b").exists());
     }
 
     #[tokio::test(flavor = "multi_thread")]
