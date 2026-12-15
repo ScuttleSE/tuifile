@@ -19,6 +19,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | E | Jobs and panel state | #12, #22, #19, #20, #55, #57, #58 | [Merged PR #54](https://git.hemmalab.se/scuttle/tuifile/pulls/54) |
 | F | Saved settings and startup | #23, #11, #24, #25, #61 | [Merged PR #60](https://git.hemmalab.se/scuttle/tuifile/pulls/60) |
 | G | Follow-ups from group E | #56, #53, #52 | `fix/review-22-followups` |
+| H | Follow-ups from group F | #59, #62 | `fix/review-22-config` |
 
 ## Instructions for the independent reviewer
 
@@ -153,6 +154,12 @@ each new defect. Do these steps for each round:
   the tab change.
 - The test helper `settle` waits only for active tabs. Use `settle_all`
   in `app.rs` when a test checks an inactive tab.
+- Group F failed its first review on a startup order. A file can
+  change between the first read and the start of a watch. Test each
+  step of the start: the read of the settings, `App::configure` and
+  `App::start`.
+- Group F: A fix can cause a new defect. Issue 62 came from the fix of
+  issue 61. Check the dialogs and messages after each fix.
 - Hold an event in a test: receive events until the event arrives, keep
   it, do the next step, then send the event to the app.
 
@@ -230,6 +237,15 @@ Check `fix/review-22-followups` for a PR against `main`. Read each issue and its
 | Medium | [#56](https://git.hemmalab.se/scuttle/tuifile/issues/56) Keep a navigation in another tab at job completion. | Navigate a tab into a subdirectory. Send the job completion before the first batch. Check the new directory. |
 | Low | [#53](https://git.hemmalab.se/scuttle/tuifile/issues/53) Remove a selection request when the tab drops a sort. | Send a stale sort result after the end of the read. Move the cursor. Check that a later sort does not move it. |
 | Low | [#52](https://git.hemmalab.se/scuttle/tuifile/issues/52) Use the device of the parent for a file destination that is a link. | Split, Combine and Pack to a link. VfsDelete and VfsRename of a local link. |
+
+## H. Follow-ups from group F
+
+Start group H only after the user merges group G.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Medium | [#59](https://git.hemmalab.se/scuttle/tuifile/issues/59) Open connections that old versions saved with raw paths. | Use old entries with `report final` and `100%`. Check that each opens the exact path. Save the same directory again. Check that the list has one entry. |
+| Low | [#62](https://git.hemmalab.se/scuttle/tuifile/issues/62) Show one dialog for an unchanged invalid config at the start. | Write `theme = [` before the start. Check one dialog after the first `ConfigLoaded`. Change the file to a different error. Check a new dialog. |
 
 ## Checks and PR description
 
