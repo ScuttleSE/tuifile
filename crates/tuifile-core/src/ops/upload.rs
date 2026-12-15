@@ -22,7 +22,7 @@ use tokio::runtime::Handle;
 
 use super::copy::temp_path;
 use super::extract::{run_extract, vfs_error};
-use super::remove::{Stamp, remove_rel};
+use super::remove::{Stamp, Unlinked, remove_rel};
 use super::run::{ConflictChoice, ErrorChoice, Handler, Mode, Progress, Report};
 use super::{Control, OpError};
 use crate::entry::{Entry, EntryKind};
@@ -237,6 +237,8 @@ struct Runner<'a> {
     h: Sticky<'a>,
     progress: Progress,
     report: Report,
+    /// The files with other hard links that the job unlinked.
+    unlinked: Unlinked,
 }
 
 impl<'a> Runner<'a> {
@@ -247,6 +249,7 @@ impl<'a> Runner<'a> {
             h: Sticky::new(h),
             progress: Progress::default(),
             report: Report::default(),
+            unlinked: Unlinked::new(),
         }
     }
 
@@ -600,7 +603,14 @@ impl<'a> Runner<'a> {
         let dir = item.entry.kind() == EntryKind::Dir;
         if location.is_local() {
             // The removal does not follow a link in the path.
-            remove_rel(base, &item.rel, dir, item.id, item.stamp, None)?;
+            remove_rel(
+                base,
+                &item.rel,
+                dir,
+                item.id,
+                item.stamp,
+                Some(&mut self.unlinked),
+            )?;
         } else {
             if !dir {
                 // Another program can change a source after the scan.
@@ -1354,6 +1364,27 @@ mod tests {
         assert_eq!(read(&f), "first");
         assert!(!e.r().join("f").exists());
         assert!(temp_files(e.r()).is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn upload_move_removes_two_hard_links_of_one_file() {
+        let e = env().await;
+        let d = e.l().join("d");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("a"), "alpha").unwrap();
+        std::fs::hard_link(d.join("a"), d.join("b")).unwrap();
+        let (r, s) = up(
+            vec![Location::local(&d)],
+            e.remote("/"),
+            Mode::Move,
+            Script::default(),
+        )
+        .await;
+        assert!(s.errors.is_empty(), "{:?}", s.errors);
+        assert!(!r.stopped);
+        assert!(!d.exists());
+        assert_eq!(read(e.r().join("d/a")), "alpha");
+        assert_eq!(read(e.r().join("d/b")), "alpha");
     }
 
     #[test]
