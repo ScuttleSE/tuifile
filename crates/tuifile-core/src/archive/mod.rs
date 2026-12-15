@@ -260,6 +260,21 @@ impl<R: Read> ZstFrames<R> {
         Ok(z)
     }
 
+    /// Compare the checksum in the frame with the checksum of the
+    /// decoded bytes. A frame without a checksum is always valid.
+    fn verify_checksum(&self) -> io::Result<()> {
+        match (
+            self.frame.get_checksum_from_data(),
+            self.frame.get_calculated_checksum(),
+        ) {
+            (Some(stored), Some(calculated)) if stored != calculated => Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Zstandard checksum does not match",
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Read the header of the next frame. Return false at the end of the
     /// input.
     fn next_frame(&mut self) -> io::Result<bool> {
@@ -305,6 +320,9 @@ impl<R: Read> Read for ZstFrames<R> {
                     .map_err(io::Error::other)?;
             }
             let n = self.frame.read(buf)?;
+            if self.frame.is_finished() && self.frame.can_collect() == 0 {
+                self.verify_checksum()?;
+            }
             if n > 0 {
                 return Ok(n);
             }

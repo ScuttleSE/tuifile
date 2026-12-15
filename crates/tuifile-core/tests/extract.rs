@@ -357,3 +357,67 @@ fn incomplete_zstd_frame_keeps_the_target() {
     assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"mine");
     no_temp(&dest);
 }
+
+/// Frame of `first` from `zstd -c`: a raw block and a content checksum.
+const ZST_FIRST: &[u8] = b"\x28\xb5\x2f\xfd\x04\x58\x29\x00\x00first\x5a\x8f\xbe\xe4";
+/// Frame of `Second` from `zstd -c`: a raw block and a content checksum.
+const ZST_SECOND: &[u8] = b"\x28\xb5\x2f\xfd\x04\x58\x31\x00\x00Second\x4a\xf7\xef\x42";
+
+fn bad_zstd_keeps_the_target(second: &[u8]) {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    fs::write(dest.join("f.txt"), b"mine").unwrap();
+    let mut data = ZST_FIRST.to_vec();
+    data.extend_from_slice(second);
+    let file = root.path().join("f.txt.zst");
+    fs::write(&file, data).unwrap();
+    let h = Script {
+        on_conflict: vec![ConflictChoice::Overwrite],
+        ..Script::default()
+    };
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        h,
+    );
+    assert!(report.stopped);
+    assert!(!h.errors.is_empty());
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"mine");
+    no_temp(&dest);
+}
+
+#[test]
+fn zstd_rejects_changed_content() {
+    let mut second = ZST_SECOND.to_vec();
+    second[9] = b's';
+    bad_zstd_keeps_the_target(&second);
+}
+
+#[test]
+fn zstd_rejects_changed_checksum() {
+    let mut second = ZST_SECOND.to_vec();
+    let n = second.len();
+    second[n - 1] ^= 1;
+    bad_zstd_keeps_the_target(&second);
+}
+
+#[test]
+fn zstd_accepts_good_checksums() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let file = root.path().join("f.txt.zst");
+    let mut data = ZST_FIRST.to_vec();
+    data.extend_from_slice(ZST_SECOND);
+    fs::write(&file, data).unwrap();
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"firstSecond");
+}
