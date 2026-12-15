@@ -21,7 +21,7 @@ groups:
 - Group J, synchronization: issues 44, 32, 41, 31, 40 and 39 on
   `fix/review-22-sync`.
 
-The reviewer reads `docs/handoff/0100-reviewer.md`.
+The reviewer reads `docs/handoff/archive/0100-reviewer.md`.
 
 ## Group I on `fix/review-22-remote`
 

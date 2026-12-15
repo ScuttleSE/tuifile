@@ -6,9 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through J are complete. Next: group K.** Check Gitea for the next PR.
-Issues 72, 73, 74 and 80 remain open outside group K.
-The [implementation handoff](handoff/0103-implementation-agent.md) tells how to start.
+**Groups A through J are complete. Next: group K, then group L.** Check Gitea for the next PR.
+The [implementation handoff](handoff/0105-implementation-agent.md) tells how to start.
 The [reviewer handoff](handoff/0104-reviewer.md) gives the status after group J.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
@@ -26,6 +25,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | I | Remote transfers | #29, #26, #70, #69 | [Merged PR #68](https://git.hemmalab.se/scuttle/tuifile/pulls/68) |
 | J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39, #77, #78, #79 | [Merged PR #76](https://git.hemmalab.se/scuttle/tuifile/pulls/76) |
 | K | Follow-ups from group I | #71, #67 | `fix/review-22-upload` |
+| L | Follow-ups from group J and a test | #74, #73, #72, #80, #75 | `fix/review-22-sync-2` |
 
 ## Instructions for the independent reviewer
 
@@ -305,6 +305,21 @@ changes, because they change the move code.
 |---|---|---|
 | Medium | [#71](https://git.hemmalab.se/scuttle/tuifile/issues/71) Skip a child that disappears during the scan. | Remove a child between `read_dir` and the read of its metadata. Check that the other entries move. Check that other read errors still stop the tree. |
 | Medium | [#67](https://git.hemmalab.se/scuttle/tuifile/issues/67) Let a Retry upload a changed source. | Change a source during the upload. Select Retry. Check that the server has the new content. Check that the removal uses the stamp of the uploaded content. |
+
+## L. Follow-ups from group J
+
+Do this group after Gitea merges group K. Ask Opus to review the
+changes, because they change the sync job. Use `unshare -rm` for
+tests with mounts. The bind mount test in
+`crates/tuifile-core/src/ops/sync.rs` shows the procedure.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Low | [#74](https://git.hemmalab.se/scuttle/tuifile/issues/74) Check an archive root before the copies. | Remove the archive file after the preview. Check that the job stops before the first change. |
+| Low | [#73](https://git.hemmalab.se/scuttle/tuifile/issues/73) Apply the bind mount check to archive roots. | Put the archive in a bind mount alias of the other root. Check a stop and an unchanged tree. |
+| Low | [#72](https://git.hemmalab.se/scuttle/tuifile/issues/72) Ignore a mount that a later mount hides. | Mount A at `/x/y`, then B at `/x`. Check that the key of `/x/y` uses B. Test with the parser and with `unshare -rm`. |
+| Low | [#80](https://git.hemmalab.se/scuttle/tuifile/issues/80) Show a read error of a directory without preview entries. | Remove the read permission. Check the error question with Retry, Skip and Stop, and that the directory stays. |
+| Low | [#75](https://git.hemmalab.se/scuttle/tuifile/issues/75) Make `bind_replaces_old_socket` reliable. | Find the cause. Run the full library tests ten times. Ask the user before a run that takes more than one minute. |
 
 ## Checks and PR description
 
