@@ -19,12 +19,15 @@ for review.
 - `90161aa` sync: Index directory deletes in the check before the copies (issue 38)
 - `c394bc8` docs: Correct the numbers of the sync job rules
 - `ad86eef`, `5ac2692`, `0ea8430`, `01f8c59`: changes from the second Opus review
+- `1558438` sync: Check a changed entry again after a retry of its delete (issue 42)
+- `d190501` sync: Stop the job when a local root is not a directory (issue 43)
 
 ## State
 
 The branch `fix/review-22-sync` has the fixes for issues 16, 18 and
 17. It also has the fixes for issues 37, 36, 34, 35 and 38 from the
-first review of the pull request. Each fix has a
+first review of the pull request, and for issues 42 and 43 from the
+second review. Each fix has a
 regression test. Each test failed before its fix. All checks pass.
 
 The Opus model reviewed the group. The result was "approve with
