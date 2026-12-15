@@ -290,7 +290,8 @@ impl SyncPlan {
     /// For each delete of a directory, the job gets the entries below the
     /// directory from the tree of the preview. The job deletes only these
     /// entries. When `walk` has no subdirectories, the preview has no
-    /// entries below a directory. Then the job reads them at the delete.
+    /// entries below a directory. Then the delete removes only empty
+    /// directories.
     pub fn job(&self, left: Location, right: Location, verify: bool, walk: WalkOptions) -> SyncJob {
         let rows: Vec<SyncRow> = self
             .rows
@@ -299,25 +300,23 @@ impl SyncPlan {
             .cloned()
             .collect();
         let mut contents = BTreeMap::new();
-        if walk.subdirs {
-            for r in &rows {
-                let (side, entry) = match r.action {
-                    SyncAction::DeleteLeft => (0, &r.left),
-                    SyncAction::DeleteRight => (1, &r.right),
-                    _ => continue,
-                };
-                if entry.as_ref().is_some_and(|e| e.kind() == EntryKind::Dir) {
-                    let below = self.trees[side]
-                        .entries
-                        .range::<PathBuf, _>(r.path.clone()..)
-                        .take_while(|(p, _)| p.starts_with(&r.path))
-                        .filter_map(|(p, e)| {
-                            let rel = p.strip_prefix(&r.path).ok()?;
-                            (!rel.as_os_str().is_empty()).then(|| (rel.to_path_buf(), e.clone()))
-                        })
-                        .collect();
-                    contents.insert(r.path.clone(), below);
-                }
+        for r in &rows {
+            let (side, entry) = match r.action {
+                SyncAction::DeleteLeft => (0, &r.left),
+                SyncAction::DeleteRight => (1, &r.right),
+                _ => continue,
+            };
+            if entry.as_ref().is_some_and(|e| e.kind() == EntryKind::Dir) {
+                let below = self.trees[side]
+                    .entries
+                    .range::<PathBuf, _>(r.path.clone()..)
+                    .take_while(|(p, _)| p.starts_with(&r.path))
+                    .filter_map(|(p, e)| {
+                        let rel = p.strip_prefix(&r.path).ok()?;
+                        (!rel.as_os_str().is_empty()).then(|| (rel.to_path_buf(), e.clone()))
+                    })
+                    .collect();
+                contents.insert(r.path.clone(), below);
             }
         }
         SyncJob {
@@ -791,8 +790,11 @@ mod tests {
             subdirs: false,
             ..WalkOptions::default()
         };
+        // Issue 31: without subdirectories, the job also gets only the
+        // entries of the preview. It does not read new entries.
         let job = p.job(Location::local("/l"), Location::local("/r"), false, flat);
-        assert!(job.contents.is_empty());
+        assert!(job.contents[Path::new("d2")].is_empty());
+        assert_eq!(job.contents[Path::new("d")].len(), 3);
     }
 
     #[test]

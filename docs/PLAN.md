@@ -1662,7 +1662,7 @@ Commands. Ctrl+F2 has no function in Double Commander.
 | Compare by | Time | Time, Size or Content. The rules of "Directory compare" apply. |
 | Direction | Both | Left to right, Right to left or Both. |
 | Delete the entries that are not in the source | Off | Only for one direction. The sync job deletes the extra entries in the target. |
-| Include subdirectories | On | Compare the subdirectories too. When off, the sync uses only the entries of the two directories. |
+| Include subdirectories | On | Compare the subdirectories too. When off, the sync uses only the entries of the two directories. A delete of a directory then removes only an empty directory. |
 | Filter | `*` | Patterns with `;` between them. Only the files that agree with a pattern take part. A pattern with `!` at the start removes the files that agree with it. Directories always take part. |
 | Hidden entries | On | Include the entries with a name that starts with `.`. |
 | Verify after the copy | Off | Compare the BLAKE3 hash of the source and the target of each copy. |
@@ -1857,7 +1857,8 @@ These rules keep the data safe:
    deletes only these entries. An entry that another program added
    after the preview stays. A changed entry gets the question of rule
    3. When the walk has no subdirectories, the preview has no entries
-   below the directory. Then the job uses the entries of its own walk.
+   below the directory. Then the job deletes no entry below it. It
+   removes the directory only when the directory is empty.
 7. Write each copy to a temporary file, then rename it. The engines
    do this.
 8. A stop removes the temporary files. Entries that are complete

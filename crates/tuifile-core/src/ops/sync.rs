@@ -15,10 +15,12 @@
 //!   after the tree walk, it asks the user.
 //! - When a copy failed or the user skipped it, the job asks the user
 //!   before the deletes: "Delete anyway" or "Stop".
-//! - A delete of a directory removes only the entries that the tree
-//!   walk found with the filter. Then it removes the directories that
-//!   are empty. Thus an entry that the filter or the hidden option
-//!   excluded stays. An entry that is not in the preview also stays.
+//! - A delete of a directory removes only the entries that the preview
+//!   found with the filter. Then it removes the directories that are
+//!   empty. Thus an entry that the filter or the hidden option excluded
+//!   stays. An entry that is not in the preview also stays. Without
+//!   subdirectories, the preview has no entries below a directory. Thus
+//!   the delete removes only empty directories.
 //! - A delete does not follow links.
 //! - The job never writes to an archive and never deletes in an archive.
 //! - The job refuses two roots where one root contains the other. For
@@ -77,7 +79,8 @@ pub struct SyncJob {
     /// For each delete of a directory, the entries below the directory
     /// in the preview. The keys of the inner map are relative to the
     /// directory. The delete keeps the entries that are not in the map.
-    /// A directory without a value uses the entries of a new walk.
+    /// A directory without a value has no entries in the preview. Its
+    /// delete removes only empty directories.
     pub contents: BTreeMap<PathBuf, BTreeMap<PathBuf, Entry>>,
 }
 
@@ -781,21 +784,19 @@ impl Runner<'_> {
         // The preview gives the entries that the user approved. An entry
         // that another program added after the preview stays. A changed
         // entry gets the question of `recheck`.
-        let preview = self.job.contents.get(rel);
+        // A preview without subdirectories has no entries below the
+        // directory. Then no entry below it is approved.
+        let empty = BTreeMap::new();
+        let preview = self.job.contents.get(rel).unwrap_or(&empty);
         let mut files = Vec::new();
         for (p, now) in &tree.entries {
             if now.kind() == EntryKind::Dir {
                 continue;
             }
-            match preview {
-                None => files.push((rel.join(p), now.clone())),
-                // An entry that is not in the preview stays. It is not a
-                // skip: the user saw no question for it.
-                Some(m) => {
-                    if let Some(walked) = m.get(p) {
-                        files.push((rel.join(p), walked.clone()));
-                    }
-                }
+            // An entry that is not in the preview stays. It is not a
+            // skip: the user saw no question for it.
+            if let Some(walked) = preview.get(p) {
+                files.push((rel.join(p), walked.clone()));
             }
         }
         self.delete_files(root, files)?;
@@ -811,12 +812,11 @@ impl Runner<'_> {
             .map(|(p, _)| p)
             .collect();
         for p in dirs {
-            match preview.map(|m| m.get(p)) {
-                None => {}
+            match preview.get(p) {
                 // Not in the preview: another program made it.
-                Some(None) => continue,
-                Some(Some(e)) if e.kind() == EntryKind::Dir => {}
-                Some(Some(_)) => {
+                None => continue,
+                Some(e) if e.kind() == EntryKind::Dir => {}
+                Some(_) => {
                     // A retry cannot change the type, thus the job asks
                     // only one time. The entry stays.
                     self.ask(&OpError::SourceChanged(top.join(p).path))?;
@@ -1754,6 +1754,34 @@ mod tests {
                 assert!(!r.join("extra/deep/old").exists(), "{answer:?}");
             }
         }
+    }
+
+    // Issue 31: a preview without subdirectories shows no entry below a
+    // directory. The delete of the directory removes no entry that the
+    // preview did not show. An empty directory goes.
+    #[test]
+    fn directory_delete_without_subdirectories_keeps_unseen_entries() {
+        let f = fx();
+        put(f.r.path(), "extra/old.txt", "old");
+        fs::create_dir(f.r.path().join("empty")).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let job = local_job(&f, opts(Direction::LeftToRight, true), wo);
+        assert!(
+            job.rows
+                .iter()
+                .any(|r| r.path == Path::new("extra") && r.action == SyncAction::DeleteRight)
+        );
+        put(f.r.path(), "extra/new.txt", "new");
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        let r = f.r.path();
+        assert!(!rep.stopped, "{:?}", h.errors);
+        assert_eq!(read(r, "extra/new.txt").as_deref(), Some("new"));
+        assert_eq!(read(r, "extra/old.txt").as_deref(), Some("old"));
+        assert!(!r.join("empty").exists());
     }
 
     // Issue 17: a directory of the preview that is now a file. The job
