@@ -468,6 +468,10 @@ colors.
 The program reads the directory of a tab again when the tab becomes
 the active tab. The state file keeps the tabs of each panel.
 
+The state file keeps each path exactly. A UTF-8 path is a TOML string.
+A path that is not UTF-8 is a table with the bytes of the path, for
+example `{ bytes = [47, 255] }`.
+
 ### History and hotlist
 
 Each tab keeps a history of a maximum of 100 directories. Alt+Left and
