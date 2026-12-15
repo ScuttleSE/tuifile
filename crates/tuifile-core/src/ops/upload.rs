@@ -180,6 +180,7 @@ fn scan_tree(rt: &Handle, src: &Location, ctl: &Control) -> Result<Vec<Item>, Op
                     Err(OpError::Io { source, .. })
                         if source.kind() == std::io::ErrorKind::NotFound =>
                     {
+                        tracing::debug!("skip a child that disappeared: {:?}", location.path);
                         continue;
                     }
                     Err(e) => return Err(e),
