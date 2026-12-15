@@ -141,34 +141,65 @@ fn unescape(b: &[u8]) -> PathBuf {
 ///
 /// A bind mount shows a directory at a second path. The mount table
 /// gives the directory of the file system that each mount shows. Thus
-/// two aliases of one directory get the same key. The table lists the
-/// mounts in the sequence of the mount operations. A later mount at the
-/// same point or at a parent of the point hides an earlier one. `None`
-/// means that no mount contains the path.
+/// two aliases of one directory get the same key.
+///
+/// A later mount at the same point or at a parent of the point hides an
+/// earlier mount, but the table still lists it. The sequence of the
+/// lines is not always the sequence of the mounts, for example after a
+/// move. Thus the function starts at the root mount and goes from each
+/// mount to a child mount that contains the path. A move changes the
+/// parent of the mount. When two children contain the path, the later
+/// line is the mount on top. `None` means that no mount contains the
+/// path.
 fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
-    let mut best: Option<(&[u8], PathBuf, PathBuf)> = None;
-    for line in table.split(|&c| c == b'\n') {
-        let mut f = line.split(|&c| c == b' ').skip(2);
-        let (Some(dev), Some(root), Some(point)) = (f.next(), f.next(), f.next()) else {
-            continue;
-        };
-        let point = unescape(point);
-        let Ok(rest) = path.strip_prefix(&point) else {
-            continue;
-        };
-        // Each point that contains the path is on the path. Thus a later
-        // mount at such a point hides the earlier mounts that contain
-        // the path, and the last mount is the visible one.
-        best = Some((dev, unescape(root), rest.to_path_buf()));
+    struct Mount<'a> {
+        id: &'a [u8],
+        parent: &'a [u8],
+        dev: &'a [u8],
+        root: PathBuf,
+        point: PathBuf,
     }
-    best.map(|(dev, root, rest)| {
-        let p = if rest.as_os_str().is_empty() {
-            root
-        } else {
-            root.join(rest)
-        };
-        (String::from_utf8_lossy(dev).into_owned(), p)
-    })
+    let mounts: Vec<Mount> = table
+        .split(|&c| c == b'\n')
+        .filter_map(|line| {
+            let mut f = line.split(|&c| c == b' ');
+            Some(Mount {
+                id: f.next()?,
+                parent: f.next()?,
+                dev: f.next()?,
+                root: unescape(f.next()?),
+                point: unescape(f.next()?),
+            })
+        })
+        .filter(|m| path.starts_with(&m.point))
+        .collect();
+    let all_ids: Vec<&[u8]> = table
+        .split(|&c| c == b'\n')
+        .filter_map(|l| l.split(|&c| c == b' ').next())
+        .collect();
+    // A root mount has a parent that the table does not list.
+    let mut best = mounts
+        .iter()
+        .rev()
+        .find(|m| m.parent == m.id || !all_ids.contains(&m.parent))?;
+    // The limit stops a loop in a damaged table.
+    for _ in 0..mounts.len() {
+        match mounts
+            .iter()
+            .rev()
+            .find(|m| m.parent == best.id && m.id != best.id)
+        {
+            Some(child) => best = child,
+            None => break,
+        }
+    }
+    let rest = path.strip_prefix(&best.point).ok()?;
+    let p = if rest.as_os_str().is_empty() {
+        best.root.clone()
+    } else {
+        best.root.join(rest)
+    };
+    Some((String::from_utf8_lossy(best.dev).into_owned(), p))
 }
 
 /// The device and the inode of `path` and of each of its parents. The
@@ -2647,6 +2678,15 @@ mod tests {
         let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
         assert_eq!(key("/x/y/z"), Some(("0:52".into(), PathBuf::from("/z"))));
         assert_eq!(key("/x/w"), Some(("0:51".into(), PathBuf::from("/b/w"))));
+        // A moved mount keeps its line before the line of its new parent.
+        let table = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+40 41 0:50 / /p/a rw - tmpfs a rw
+41 22 0:51 / /p rw - tmpfs b rw
+";
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        assert_eq!(key("/p/a/f"), Some(("0:50".into(), PathBuf::from("/f"))));
+        assert_eq!(key("/p/b"), Some(("0:51".into(), PathBuf::from("/b"))));
     }
 
     // Issue 77: the mount table keeps the bytes of each path. A name that
@@ -2763,6 +2803,26 @@ mod tests {
         let table = fs::read("/proc/self/mountinfo").unwrap();
         assert!(fs_key(&table, &hx.join("y")).is_some());
         assert_eq!(fs_key(&table, &hx.join("y")), fs_key(&table, &t.join("y")));
+        // Review of issue 72: a moved mount keeps its earlier line.
+        let (m, p, e2) = (base.join("m"), base.join("p"), base.join("e2"));
+        for d in [&m, &p, &e2] {
+            fs::create_dir(d).unwrap();
+        }
+        bind(&e2, &m);
+        bind(&t, &p);
+        let st = std::process::Command::new("mount")
+            .arg("--move")
+            .arg(&m)
+            .arg(p.join("other"))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        assert!(fs_key(&table, &e2.join("x")).is_some());
+        assert_eq!(
+            fs_key(&table, &p.join("other/x")),
+            fs_key(&table, &e2.join("x"))
+        );
         bind(&t.join("a"), &alias);
         bind(&t, &whole);
         // Issue 73: an archive in a bind mount alias of the other root.
