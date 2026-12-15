@@ -1865,7 +1865,10 @@ These rules keep the data safe:
 9. Before the first copy, check the plan. Refuse a root in a result
    tab or in the stash. Refuse a local or remote root that is gone or
    that is not a directory. The root of an archive is in the
-   archive file. Thus only this file must exist. Refuse two roots where one root contains the other. Refuse a
+   archive file. Thus only this file must exist. Refuse two roots where
+   one root contains the other. The check removes `.` and `..` from the
+   paths. Two remote roots with the same server are on one file
+   system. Refuse a
    delete of a directory with a copy into the same directory. Then the
    job does no write and no delete.
 10. With Verify, a local copy uses `check_content` of

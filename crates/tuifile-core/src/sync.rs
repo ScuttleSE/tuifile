@@ -29,7 +29,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -448,12 +448,33 @@ pub fn delete_undoes_copy(delete: &SyncRow, copy: &SyncRow) -> bool {
 ///
 /// A sync of such roots can copy into its source or delete its source.
 /// The function compares the paths of the local files that hold the
-/// roots, see [`Location::local_anchor`]. It compares the components of
-/// the paths. It does no file system operations, thus it does not
-/// resolve links. The sync job also compares the resolved paths.
+/// roots, see [`Location::local_anchor`]. Two remote VFS with the same
+/// server are one file system. The function removes `.` and `..` from
+/// the paths, then it compares their components. It does no file system
+/// operations, thus it does not resolve links. The sync job also
+/// compares the resolved paths of local roots.
 pub fn roots_overlap(a: &Location, b: &Location) -> bool {
     let (a, b) = (a.local_anchor(), b.local_anchor());
-    a.vfs.id() == b.vfs.id() && (a.path.starts_with(&b.path) || b.path.starts_with(&a.path))
+    let same_fs = a.vfs.id() == b.vfs.id()
+        || matches!((a.vfs.server(), b.vfs.server()), (Some(x), Some(y)) if x == y);
+    let (a, b) = (normalize(&a.path), normalize(&b.path));
+    same_fs && (a.starts_with(&b) || b.starts_with(&a))
+}
+
+/// Remove `.` and `..` from a path without a file system operation. A
+/// `..` at the root stays at the root.
+fn normalize(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Apply the result of a content compare to the rows with the state
@@ -832,6 +853,57 @@ mod tests {
         assert!(roots_overlap(&loc("/t"), &loc("/t")));
         assert!(!roots_overlap(&loc("/t/a"), &loc("/t/b")));
         assert!(!roots_overlap(&loc("/t/source"), &loc("/t/sourced")));
+    }
+
+    /// A remote VFS with only an identity and a server.
+    #[derive(Debug)]
+    struct Remote(&'static str, &'static str);
+
+    #[async_trait::async_trait]
+    impl Vfs for Remote {
+        fn id(&self) -> &str {
+            self.0
+        }
+        fn server(&self) -> Option<String> {
+            Some(self.1.to_string())
+        }
+        fn read_dir(
+            &self,
+            _: &Path,
+            _: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            tokio::sync::mpsc::channel(1).1
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            Err(VfsError::NotFound(p.to_path_buf()))
+        }
+    }
+
+    // Issue 32: remote roots with `.` and `..`, and two connections to
+    // one server.
+    #[test]
+    fn remote_roots_overlap_after_normalization() {
+        let a: Arc<dyn Vfs> = Arc::new(Remote("sftp:a", "h:22"));
+        let b: Arc<dyn Vfs> = Arc::new(Remote("sftp:b", "h:22"));
+        let other: Arc<dyn Vfs> = Arc::new(Remote("sftp:c", "h2:22"));
+        let loc = |v: &Arc<dyn Vfs>, p: &str| Location::new(Arc::clone(v), p);
+        assert!(roots_overlap(&loc(&a, "/t/a/.."), &loc(&a, "/t")));
+        assert!(roots_overlap(&loc(&a, "/t"), &loc(&a, "/t/./a/../b")));
+        assert!(roots_overlap(&loc(&a, "/x/../t/a"), &loc(&a, "/t")));
+        assert!(roots_overlap(&loc(&a, "/../t"), &loc(&a, "/t/a")));
+        // Two connections to one server.
+        assert!(roots_overlap(&loc(&a, "/t/a"), &loc(&b, "/t")));
+        // Separate siblings and another server stay valid.
+        assert!(!roots_overlap(&loc(&a, "/t/a"), &loc(&a, "/t/b")));
+        assert!(!roots_overlap(&loc(&a, "/t/a/../b"), &loc(&a, "/t/a")));
+        assert!(!roots_overlap(&loc(&a, "/t/a"), &loc(&b, "/t/b")));
+        assert!(!roots_overlap(&loc(&a, "/t/a"), &loc(&other, "/t")));
     }
 
     #[test]
