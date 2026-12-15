@@ -421,3 +421,21 @@ fn zstd_accepts_good_checksums() {
     assert!(!report.stopped, "{:?}", h.errors);
     assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"firstSecond");
 }
+
+#[test]
+fn zstd_of_skippable_frames_is_empty() {
+    let root = tempfile::tempdir().unwrap();
+    let dest = root.path().join("dest");
+    fs::create_dir(&dest).unwrap();
+    let file = root.path().join("f.txt.zst");
+    fs::write(&file, b"\x50\x2a\x4d\x18\x03\x00\x00\x00xyz").unwrap();
+    let (report, h) = run(
+        sources(&archive_vfs(file), &["f.txt"]),
+        dest.clone(),
+        Control::new(),
+        Script::default(),
+    );
+    assert!(!report.stopped, "{:?}", h.errors);
+    assert_eq!(fs::read(dest.join("f.txt")).unwrap(), b"");
+    no_temp(&dest);
+}

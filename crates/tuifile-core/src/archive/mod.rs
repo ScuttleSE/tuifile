@@ -241,6 +241,8 @@ struct ZstFrames<R: Read> {
     frame: ruzstd::decoding::FrameDecoder,
     /// True while the input has more frames.
     more: bool,
+    /// True when the reader skipped at least one skippable frame.
+    skipped: bool,
 }
 
 impl<R: Read> ZstFrames<R> {
@@ -249,9 +251,11 @@ impl<R: Read> ZstFrames<R> {
             input,
             frame: ruzstd::decoding::FrameDecoder::new(),
             more: true,
+            skipped: false,
         };
-        // An empty input is not a Zstandard stream.
-        if !z.next_frame()? {
+        // An input with no frame is not a Zstandard stream. An input
+        // with only skippable frames is a stream with no content.
+        if !z.next_frame()? && !z.skipped {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "empty Zstandard stream",
@@ -292,6 +296,7 @@ impl<R: Read> ZstFrames<R> {
                     length,
                     ..
                 })) => {
+                    self.skipped = true;
                     let want = u64::from(length);
                     let skipped = io::copy(&mut (&mut self.input).take(want), &mut io::sink())?;
                     if skipped != want {
