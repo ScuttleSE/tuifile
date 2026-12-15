@@ -2211,9 +2211,9 @@ impl App {
     /// read runs. A tab that was not active can have old data.
     fn refresh_tab(&mut self, id: PanelId) {
         let tab = self.panels[id].tab_mut();
-        // A read that runs keeps its own name to select.
+        // A read that runs can predate the job. Then the tab reads again.
         let job_select = tab.take_job_select();
-        if !tab.is_loading() {
+        if job_select.is_some() || !tab.is_loading() {
             let name = job_select.or_else(|| tab.cursor_entry().map(|e| e.name().to_os_string()));
             let generation = tab.reload(name);
             self.spawn_read(id, generation);
@@ -6305,6 +6305,57 @@ mod tests {
         app.handle_action(Action::PrevTab);
         settle_all(&mut app, &mut rx).await;
         assert_eq!(cursor_text(app.panels[0].tab()).as_deref(), Some("new"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn job_select_after_the_snapshot_of_a_refresh() {
+        // `back_first`: the user returns before the end of the read.
+        for back_first in [false, true] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            std::fs::write(dir.path().join("old"), b"1").expect("write");
+            let (mut app, mut rx) = App::new(dir.path().to_path_buf());
+            app.start();
+            settle(&mut app, &mut rx).await;
+            put_cursor_on(&mut app, "old");
+            let job = Job {
+                spec: JobSpec::MakeDir {
+                    path: dir.path().join("new"),
+                },
+                source: app.job_source(),
+                select: Some("new".into()),
+            };
+            app.refresh_tab(0);
+            let g = app.panels[0].tab().generation();
+            // Hold the end of the read. Its batches do not contain `new`.
+            let done = loop {
+                let ev = rx.recv().await.expect("channel open");
+                match ev {
+                    AppEvent::DirDone { generation } if generation == g => break ev,
+                    ev => app.handle_app_event(ev),
+                }
+            };
+            app.handle_action(Action::NewTab);
+            std::fs::create_dir(dir.path().join("new")).expect("mkdir");
+            app.job_done(job, Report::default());
+            if back_first {
+                app.handle_action(Action::PrevTab);
+            }
+            app.handle_app_event(done);
+            settle_all(&mut app, &mut rx).await;
+            if !back_first {
+                app.handle_action(Action::PrevTab);
+                settle_all(&mut app, &mut rx).await;
+            }
+            let tab = app.panels[0].tab();
+            assert_eq!(tab.entry_count(), 2, "back_first = {back_first}");
+            assert_eq!(
+                cursor_text(tab).as_deref(),
+                Some("new"),
+                "back_first = {back_first}"
+            );
+            // The request does not stay after it is used.
+            assert!(app.panels[0].tab_mut().take_job_select().is_none());
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

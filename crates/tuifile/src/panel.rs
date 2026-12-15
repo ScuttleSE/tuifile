@@ -220,7 +220,8 @@ pub struct Tab {
     history: Vec<Location>,
     history_pos: usize,
     /// The directory and the name to select at the next refresh of that
-    /// directory. A job that ends while the tab is not active sets it.
+    /// directory. A job that ends while the tab is not active sets it. A
+    /// refresh starts a new read when the tab has the name.
     job_select: Option<(Location, OsString)>,
 }
 
@@ -276,18 +277,20 @@ impl Tab {
     }
 
     /// Keep a name to select at the next refresh of the tab, for a job
-    /// in `location`. A read of the same location that runs uses the
-    /// name. A read of another location drops the name.
+    /// in `location`. A read of another location drops the name.
+    ///
+    /// A read of the same location that runs also gets the name. That
+    /// read can start before the job ends and not show the entry. Thus
+    /// the tab keeps the name for the next refresh too.
     pub fn set_job_select(&mut self, location: &Location, name: OsString) {
+        if self.loading && self.load_location() != location {
+            self.job_select = None;
+            return;
+        }
+        self.job_select = Some((location.clone(), name.clone()));
         if !self.loading {
-            self.job_select = Some((location.clone(), name));
             return;
         }
-        self.job_select = None;
-        if self.load_location() != location {
-            return;
-        }
-        // The read that runs reads the same directory. It places the cursor.
         if let Some(incoming) = &mut self.incoming {
             // A name that the user selected has priority.
             incoming.select.get_or_insert(name);
