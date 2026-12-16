@@ -935,8 +935,11 @@ impl Runner<'_> {
                 match self.dir_state(&top) {
                     Ok(DirState::Empty) => return self.remove_empty_dir(root, rel, true),
                     // Another program removed the directory. The job
-                    // skipped nothing.
-                    Ok(DirState::Gone) => return Ok(()),
+                    // skipped nothing. A remote listing that gives
+                    // `NotFound` does not prove it: `remove_empty_dir`
+                    // tries the remove.
+                    Ok(DirState::Gone) if top.is_local() => return Ok(()),
+                    Ok(DirState::Gone) => return self.remove_empty_dir(root, rel, true),
                     Ok(DirState::Full) => {
                         self.report.skipped += 1;
                         return Ok(());
@@ -1148,7 +1151,12 @@ impl Runner<'_> {
             }
             match self.dir_state(&loc) {
                 Ok(DirState::Empty) => {}
-                Ok(DirState::Gone) => return Ok(()),
+                Ok(DirState::Gone) if loc.is_local() => return Ok(()),
+                // A remote listing that gives `NotFound` does not prove
+                // that the directory is gone, for example after a denied
+                // FTP listing. Try the remove. Only its `NotFound` is
+                // proof.
+                Ok(DirState::Gone) => {}
                 Ok(DirState::Full) => {
                     self.report.skipped += usize::from(skip);
                     return Ok(());
@@ -1164,9 +1172,15 @@ impl Runner<'_> {
             let result = if loc.is_local() {
                 remove_rel(&root.path, rel, true, None, None, None)
             } else {
-                self.rt
-                    .block_on(loc.vfs.remove_dir(&loc.path))
-                    .map_err(vfs_error("remove", &loc.path))
+                match self.rt.block_on(loc.vfs.remove_dir(&loc.path)) {
+                    Err(VfsError::NotFound(_)) => return Ok(()),
+                    Err(VfsError::Io { source, .. })
+                        if source.kind() == std::io::ErrorKind::NotFound =>
+                    {
+                        return Ok(());
+                    }
+                    r => r.map_err(vfs_error("remove", &loc.path)),
+                }
             };
             match result {
                 Ok(()) => {
@@ -2143,6 +2157,12 @@ mod tests {
         ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
             crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
         }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
     }
 
     // Issue 85: a deleted directory without preview entries that another
@@ -2300,12 +2320,14 @@ mod tests {
     /// A VFS on the local disk. The first `remove_dir` of `dir` fails
     /// with a permission error and keeps the directory. The next
     /// `read_dir` of `dir` then gives `NotFound`, as an FTP server can
-    /// do for a denied listing.
+    /// do for a denied listing. When `always` is set, each `read_dir` of
+    /// `dir` gives `NotFound`, as a real FTP server does.
     #[derive(Debug)]
     struct Denied {
         dir: PathBuf,
         denied: std::sync::atomic::AtomicBool,
         hide: std::sync::atomic::AtomicBool,
+        always: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
@@ -2322,7 +2344,9 @@ mod tests {
             n: usize,
         ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
             use std::sync::atomic::Ordering;
-            if p == self.dir && self.hide.swap(false, Ordering::SeqCst) {
+            if p == self.dir
+                && (self.always.load(Ordering::SeqCst) || self.hide.swap(false, Ordering::SeqCst))
+            {
                 let (tx, rx) = tokio::sync::mpsc::channel(1);
                 tx.try_send(Err(VfsError::NotFound(p.to_path_buf())))
                     .unwrap();
@@ -2358,10 +2382,14 @@ mod tests {
     // Issue 98: a failed remote remove followed by a listing that gives
     // `NotFound` does not prove that the directory is gone. The job
     // asks about the remove error. Skip keeps the directory and counts
-    // a skip. Retry removes it.
+    // a skip. Retry removes it. The listing gives `NotFound` one time
+    // after the remove, or each time.
     #[test]
     fn failed_remote_remove_with_a_hidden_listing_asks() {
-        for answer in [ErrorChoice::Skip, ErrorChoice::Retry] {
+        let cases = [false, true]
+            .into_iter()
+            .flat_map(|always| [(always, ErrorChoice::Skip), (always, ErrorChoice::Retry)]);
+        for (always, answer) in cases {
             let f = fx();
             let d = f.r.path().join("D");
             fs::create_dir(&d).unwrap();
@@ -2373,28 +2401,36 @@ mod tests {
                 dir: d.clone(),
                 denied: Default::default(),
                 hide: Default::default(),
+                always: Default::default(),
             });
             let job = job_for(
                 &f,
                 Location::local(f.l.path()),
-                Location::new(vfs, f.r.path()),
+                Location::new(vfs.clone(), f.r.path()),
                 opts(Direction::LeftToRight, true),
                 wo,
             );
+            vfs.always
+                .store(always, std::sync::atomic::Ordering::SeqCst);
             let mut h = H {
                 error_answer: Some(answer),
                 ..H::default()
             };
             let rep = run(&f, &job, &mut h);
-            assert_eq!(h.errors.len(), 1, "{answer:?}: {:?}", h.errors);
+            let case = format!("always {always}, {answer:?}");
+            assert_eq!(h.errors.len(), 1, "{case}: {:?}", h.errors);
+            assert!(
+                vfs.denied.load(std::sync::atomic::Ordering::SeqCst),
+                "{case}"
+            );
             assert!(h.errors[0].contains("Permission denied"), "{:?}", h.errors);
             assert!(!rep.stopped);
             if answer == ErrorChoice::Skip {
-                assert!(d.exists());
-                assert_eq!((rep.done, rep.skipped), (0, 1));
+                assert!(d.exists(), "{case}");
+                assert_eq!((rep.done, rep.skipped), (0, 1), "{case}");
             } else {
-                assert!(!d.exists());
-                assert_eq!((rep.done, rep.skipped), (1, 0));
+                assert!(!d.exists(), "{case}");
+                assert_eq!((rep.done, rep.skipped), (1, 0), "{case}");
             }
         }
     }
