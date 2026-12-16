@@ -224,6 +224,9 @@ fn only<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
 /// The ID of the mount that contains `path`, from `statx`. The ID is the
 /// first field of the mount table. `None` means that the kernel does
 /// not give the ID.
+///
+/// Use `STATX_MNT_ID`, not `STATX_MNT_ID_UNIQUE`. Only the old ID is the
+/// ID in the mount table.
 fn mount_id(path: &Path) -> Option<u64> {
     use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
     let st = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID).ok()?;
