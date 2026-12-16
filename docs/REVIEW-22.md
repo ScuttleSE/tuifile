@@ -6,9 +6,9 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through M are complete. Next: group N, then group O.** Check Gitea for the next PR.
+**Groups A through N are complete. Next: group O.** Check Gitea for the next PR.
 The [implementation handoff](handoff/0113-implementation-agent.md) tells how to start.
-The [reviewer handoff](handoff/0112-reviewer.md) gives the status after group M.
+The [reviewer handoff](handoff/0115-reviewer.md) gives the status after group N.
 Use the [implementation instructions](#instructions-for-the-implementation-agent) for the fixes.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
@@ -28,7 +28,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | K | Follow-ups from group I | #71, #67, #83 | [Merged PR #82](https://git.hemmalab.se/scuttle/tuifile/pulls/82) |
 | L | Follow-ups from group J and a test | #74, #73, #72, #80, #75, #88, #89, #90 | [Merged PR #87](https://git.hemmalab.se/scuttle/tuifile/pulls/87) |
 | M | Follow-ups from group K | #84, #81 | [Merged PR #91](https://git.hemmalab.se/scuttle/tuifile/pulls/91) |
-| N | Follow-ups from group L | #85, #86 | `fix/review-22-sync-3` |
+| N | Follow-ups from group L | #85, #86, #95 | [Merged PR #94](https://git.hemmalab.se/scuttle/tuifile/pulls/94) |
 | O | Follow-up from group M | #92 | `fix/review-22-upload-3` |
 
 ## Instructions for the independent reviewer
@@ -359,15 +359,15 @@ Ask Opus to review the changes to the sync job.
 |---|---|---|
 | Low | [#85](https://git.hemmalab.se/scuttle/tuifile/issues/85) Do not count a gone directory as a skip. | Remove a deleted directory without preview entries after the preview. Check that the report has no skip. |
 | Low | [#86](https://git.hemmalab.se/scuttle/tuifile/issues/86) Let `Server::bind` get a socket that a short process holds. | Give a copy of the old socket to a short process. Check that `Server::bind` gets the socket after the process stops. Do not replace an active instance. |
+| Medium | [#95](https://git.hemmalab.se/scuttle/tuifile/issues/95) Limit the wait for a full socket queue. | Check that `Server::bind` returns `Ok(None)` after about three seconds. Check that the socket stays. |
 
 ## O. Follow-up from group M
 
-Do this group after Gitea merges group N. Ask Opus to review the
-changes, because they change the move code.
+Ask Opus to review the changes to the move code.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
-| Low | [#92](https://git.hemmalab.se/scuttle/tuifile/issues/92) Keep the progress in the total when the source grows during a read. | Make the source longer during the read. Select Retry, then Skip. Check that `bytes_done` is not more than `bytes_total`. |
+| Low | [#92](https://git.hemmalab.se/scuttle/tuifile/issues/92) Keep the progress within the total when the source grows during a read. | Make the source longer during the read. Test Retry and Skip separately. Check each report with a known positive total for `bytes_done <= bytes_total`. |
 
 ## Checks and PR description
 
