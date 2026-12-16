@@ -39,7 +39,7 @@
 //! archive checks the files after the engine finished a group without
 //! a skip. The times of the entries have a precision of one second.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -94,6 +94,16 @@ type Flow<T = ()> = Result<T, Stop>;
 /// True when the two entries have the same type, size and time.
 fn same(a: &Entry, b: &Entry) -> bool {
     a.kind() == b.kind() && a.size() == b.size() && a.mtime() == b.mtime()
+}
+
+/// The state of the directories of a tree delete. The paths are relative
+/// to the top of the tree.
+struct TreeState {
+    /// The last state of each directory that the user approved.
+    approved: BTreeMap<PathBuf, Entry>,
+    /// The directories that another program changed after their last
+    /// approved state. The job does not read their state again.
+    changed: BTreeSet<PathBuf>,
 }
 
 /// The location of `rel` below `root`. An empty `rel` gives `root`.
@@ -454,6 +464,9 @@ struct Runner<'a> {
     report: Report,
     /// The number of copies that failed or that the user skipped.
     problems: usize,
+    /// The number of questions. A tree delete checks a parent again
+    /// after a question, because a question can take a long time.
+    questions: usize,
 }
 
 /// Do the copies and the deletes of a sync plan.
@@ -478,6 +491,7 @@ pub fn run_sync(rt: &Handle, job: &SyncJob, ctl: &Control, h: &mut dyn Handler) 
         },
         report: Report::default(),
         problems: 0,
+        questions: 0,
     };
     if s.run().is_err() {
         s.report.stopped = true;
@@ -546,6 +560,7 @@ impl Runner<'_> {
         if self.ctl.is_stopped() {
             return Err(Stop);
         }
+        self.questions += 1;
         match self.w.error(e) {
             ErrorChoice::Retry => Ok(true),
             ErrorChoice::Skip | ErrorChoice::SkipAll => {
@@ -908,18 +923,19 @@ impl Runner<'_> {
                 // directory is still a directory and not a link.
                 let top = root.join(&row.path);
                 if let Check::Go = self.recheck_kind(&top, walked)? {
-                    self.delete_dir(root, &row.path)?;
+                    self.delete_dir(root, &row.path, walked)?;
                 }
             } else {
-                self.delete_files(root, vec![(row.path.clone(), walked.clone())])?;
+                self.delete_files(root, vec![(row.path.clone(), walked.clone())], None)?;
             }
         }
         Ok(())
     }
 
     /// Delete the entries of a directory that the tree walk finds with
-    /// the filter. Then remove the directories that are empty.
-    fn delete_dir(&mut self, root: &Location, rel: &Path) -> Flow {
+    /// the filter. Then remove the directories that are empty. `walked`
+    /// is the state of the directory that the user approved.
+    fn delete_dir(&mut self, root: &Location, rel: &Path, walked: &Entry) -> Flow {
         let top = at(root, rel);
         // A preview without subdirectories has no entries below the
         // directory. Then no entry below it is approved, and the job
@@ -930,16 +946,22 @@ impl Runner<'_> {
             // The user saw no entry below the directory, but it has
             // entries, also entries that the filter excludes. The
             // directory stays. Count it as a skip. A read error gives
-            // the error question.
+            // the error question. The job does not change the content
+            // of the directory. Thus its time must stay as in the preview.
+            let walked = Some(walked.clone());
             loop {
                 match self.dir_state(&top) {
-                    Ok(DirState::Empty) => return self.remove_empty_dir(root, rel, true),
+                    Ok(DirState::Empty) => {
+                        return self.remove_empty_dir(root, rel, true, walked, None);
+                    }
                     // Another program removed the directory. The job
                     // skipped nothing. A remote listing that gives
                     // `NotFound` does not prove it: `remove_empty_dir`
                     // tries the remove.
                     Ok(DirState::Gone) if top.is_local() => return Ok(()),
-                    Ok(DirState::Gone) => return self.remove_empty_dir(root, rel, true),
+                    Ok(DirState::Gone) => {
+                        return self.remove_empty_dir(root, rel, true, walked, None);
+                    }
                     Ok(DirState::Full) => {
                         self.report.skipped += 1;
                         return Ok(());
@@ -984,7 +1006,24 @@ impl Runner<'_> {
                 files.push((rel.join(p), walked.clone()));
             }
         }
-        self.delete_files(root, files)?;
+        // The approved state of each directory. The job compares it before
+        // the remove of the directory, because another program can
+        // replace a directory during an error question. A remove in a
+        // directory changes its time. Thus the job reads the state of the
+        // directory again after each remove that the job did in it, but
+        // only when the directory had its approved state just before the
+        // remove. Another program can replace the directory between the
+        // check and the read.
+        let mut st = TreeState {
+            approved: preview
+                .iter()
+                .filter(|(_, e)| e.kind() == EntryKind::Dir)
+                .map(|(p, e)| (p.clone(), e.clone()))
+                .collect(),
+            changed: BTreeSet::new(),
+        };
+        st.approved.insert(PathBuf::new(), walked.clone());
+        self.delete_files(root, files, Some((&top, rel, &mut st)))?;
         // A child path is greater than its parent path. Thus the reverse
         // order removes the content before its directory.
         // A directory must be a directory in the preview too. A file of
@@ -1008,9 +1047,70 @@ impl Runner<'_> {
                     continue;
                 }
             }
-            self.remove_empty_dir(root, &rel.join(p), false)?;
+            let done = self.report.done;
+            let expected = st.approved.get(p).cloned();
+            self.remove_empty_dir(
+                root,
+                &rel.join(p),
+                false,
+                expected,
+                Some((&top, rel, &mut st)),
+            )?;
+            if self.report.done > done
+                && let Some(parent) = p.parent()
+            {
+                self.read_approved(&top, parent, &mut st);
+            }
         }
-        self.remove_empty_dir(root, rel, false)
+        let expected = st.approved.remove(Path::new(""));
+        self.remove_empty_dir(root, rel, false, expected, None)
+    }
+
+    /// Compare the parent of `top/p` with its approved state, just before
+    /// a remove in it. A parent that another program changed keeps its old
+    /// approved state. Then the check before the remove of the parent
+    /// asks, also when another program replaced it. A parent with new
+    /// entries is not empty and stays without a question.
+    fn check_parent(&self, top: &Location, st: &mut TreeState, p: &Path) {
+        if let Some(parent) = p.parent() {
+            self.check_parent_dir(top, st, parent);
+        }
+    }
+
+    /// Compare the directory `top/parent` with its approved state. A
+    /// directory that changed goes into `changed`.
+    fn check_parent_dir(&self, top: &Location, st: &mut TreeState, parent: &Path) {
+        if st.changed.contains(parent) {
+            return;
+        }
+        let Some(e) = st.approved.get(parent) else {
+            return;
+        };
+        let loc = at(top, parent);
+        let now = self.rt.block_on(loc.vfs.metadata(&loc.path));
+        if !now.as_ref().is_ok_and(|now| same(e, now)) {
+            st.changed.insert(parent.to_path_buf());
+        }
+    }
+
+    /// Read the state of the directory `top/p` after a remove that the job
+    /// did in it. A read error keeps the old state. Then the check before
+    /// the remove of the directory asks.
+    fn read_approved(&self, top: &Location, p: &Path, st: &mut TreeState) {
+        if st.changed.contains(p) {
+            return;
+        }
+        let approved = &mut st.approved;
+        let loc = at(top, p);
+        match self.rt.block_on(loc.vfs.metadata(&loc.path)) {
+            Ok(now) if now.kind() == EntryKind::Dir => {
+                if let Some(e) = approved.get_mut(p) {
+                    *e = now;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("sync: cannot read {}: {e}", loc.path.display()),
+        }
     }
 
     /// Read the metadata of a target again, just before a delete.
@@ -1030,6 +1130,7 @@ impl Runner<'_> {
             let path = &loc.path;
             // The question shows the last state that the user saw.
             let seen = &*expected;
+            self.questions += 1;
             match self.w.ask_changed(|h| h.delete_changed(path, seen, &now)) {
                 ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => *expected = now,
                 ConflictChoice::Stop => return Err(Stop),
@@ -1085,18 +1186,76 @@ impl Runner<'_> {
     /// not recursive and does not follow links. Thus a directory that
     /// another program put at the place of a file stays. A question
     /// about one entry cannot make the check of another entry old.
-    fn delete_files(&mut self, root: &Location, items: Vec<(PathBuf, Entry)>) -> Flow {
+    ///
+    /// `tree` gives the top of a tree delete, its path below `root` and
+    /// the state of its directories. The job compares a parent with its
+    /// approved state before the first remove in it and after each
+    /// question. A remove in a parent changes its time. Thus the job reads
+    /// the state of the parent again before a question, before it goes to
+    /// the next parent and at the end. Each read of metadata can be a
+    /// round trip to a server, thus the job does not read the parent for
+    /// each file. Another program can replace a parent during the removes
+    /// without a question. Then the job does not find the change.
+    fn delete_files(
+        &mut self,
+        root: &Location,
+        items: Vec<(PathBuf, Entry)>,
+        mut tree: Option<(&Location, &Path, &mut TreeState)>,
+    ) -> Flow {
+        // The parent of the last file, the number of questions at its last
+        // check, and true when the job removed a file in it after the last
+        // read of its state.
+        let mut cur: Option<(PathBuf, usize, bool)> = None;
         for (rel, mut expected) in items {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
             let loc = at(root, &rel);
             self.w.note(&loc.path);
+            let parent = tree.as_ref().and_then(|(_, top_rel, _)| {
+                rel.strip_prefix(top_rel)
+                    .ok()?
+                    .parent()
+                    .map(Path::to_path_buf)
+            });
+            if let Some((top, _, st)) = tree.as_mut()
+                && let Some(q) = &parent
+                && cur.as_ref().is_none_or(|(c, _, _)| c != q)
+            {
+                if let Some((c, _, true)) = &cur {
+                    self.read_approved(top, c, st);
+                }
+                self.check_parent_dir(top, st, q);
+                cur = Some((q.clone(), self.questions, false));
+            }
             // Check the entry before each try. An error question can take
             // a long time, and another program can change the entry.
             loop {
                 if let Check::Leave = self.recheck(&loc, &mut expected)? {
+                    // Another program changed the entry or removed it. It
+                    // can also have changed the parent.
+                    if let (Some((_, _, st)), Some(q)) = (tree.as_mut(), &parent) {
+                        st.changed.insert(q.clone());
+                    }
                     break;
+                }
+                if let (Some((top, _, st)), Some((c, asked, dirty))) = (tree.as_mut(), cur.as_mut())
+                    && *asked != self.questions
+                {
+                    if *dirty {
+                        // The job asked about this file, and it removed a
+                        // file in the parent before the question. Then the
+                        // job cannot know if the parent changed because of
+                        // its removes or because of another program. A read
+                        // now can take a replacement as the approved state.
+                        // Thus the remove of the parent asks.
+                        st.changed.insert(c.clone());
+                        *dirty = false;
+                    } else {
+                        let c = c.clone();
+                        self.check_parent_dir(top, st, &c);
+                    }
+                    *asked = self.questions;
                 }
                 let result = if loc.is_local() {
                     remove_rel(&root.path, &rel, false, None, None, None)
@@ -1108,15 +1267,31 @@ impl Runner<'_> {
                 match result {
                     Ok(()) => {
                         self.report.done += 1;
+                        if let Some((_, _, dirty)) = cur.as_mut() {
+                            *dirty = true;
+                        }
                         break;
                     }
                     Err(e) => {
+                        // Read the state of the parent before the question.
+                        // The check after the question then finds only
+                        // the changes of other programs.
+                        if let (Some((top, _, st)), Some((c, _, dirty))) =
+                            (tree.as_mut(), cur.as_mut())
+                            && *dirty
+                        {
+                            self.read_approved(top, c, st);
+                            *dirty = false;
+                        }
                         if !self.ask(&e)? {
                             break;
                         }
                     }
                 }
             }
+        }
+        if let (Some((top, _, st)), Some((c, _, true))) = (tree.as_mut(), &cur) {
+            self.read_approved(top, c, st);
         }
         Ok(())
     }
@@ -1143,7 +1318,19 @@ impl Runner<'_> {
     /// hidden option can exclude entries. Set `skip` to count a directory
     /// that stays because of an entry as a skip. The flat delete of
     /// `delete_dir` sets it, because it counts a full directory as a skip.
-    fn remove_empty_dir(&mut self, root: &Location, rel: &Path, skip: bool) -> Flow {
+    ///
+    /// When `expected` has a value, check the metadata against it before
+    /// each try. Another program can replace the directory during an
+    /// error question. A changed directory gets the question of
+    /// `recheck`. `tree` has the same function as in `delete_files`.
+    fn remove_empty_dir(
+        &mut self,
+        root: &Location,
+        rel: &Path,
+        skip: bool,
+        mut expected: Option<Entry>,
+        mut tree: Option<(&Location, &Path, &mut TreeState)>,
+    ) -> Flow {
         let loc = at(root, rel);
         loop {
             if self.ctl.is_stopped() {
@@ -1167,6 +1354,16 @@ impl Runner<'_> {
                     }
                     continue;
                 }
+            }
+            if let Some(e) = expected.as_mut()
+                && let Check::Leave = self.recheck(&loc, e)?
+            {
+                return Ok(());
+            }
+            if let Some((top, top_rel, st)) = tree.as_mut()
+                && let Ok(p) = rel.strip_prefix(&**top_rel)
+            {
+                self.check_parent(top, st, p);
             }
             self.w.note(&loc.path);
             let result = if loc.is_local() {
@@ -1298,6 +1495,8 @@ mod tests {
         conflicts: usize,
         errors: Vec<String>,
         conflict_answer: Option<ConflictChoice>,
+        /// The answers to the next questions, from the end.
+        conflict_answers: Option<Vec<ConflictChoice>>,
         error_answer: Option<ErrorChoice>,
         delete_answer: bool,
         delete_asked: usize,
@@ -1334,6 +1533,9 @@ mod tests {
         }
         fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
             self.conflicts += 1;
+            if let Some(a) = self.conflict_answers.as_mut().and_then(Vec::pop) {
+                return a;
+            }
             self.conflict_answer.unwrap_or(ConflictChoice::Stop)
         }
         fn confirm_delete(&mut self, _: usize) -> bool {
@@ -2321,13 +2523,22 @@ mod tests {
     /// with a permission error and keeps the directory. The next
     /// `read_dir` of `dir` then gives `NotFound`, as an FTP server can
     /// do for a denied listing. When `always` is set, each `read_dir` of
-    /// `dir` gives `NotFound`, as a real FTP server does.
-    #[derive(Debug)]
+    /// `dir` gives `NotFound`, as a real FTP server does. When `sticky`
+    /// is set, each `read_dir` of `dir` after the failed remove gives
+    /// `NotFound`. When `meta` is set, each `metadata` of `dir` after
+    /// the failed remove gives the FTP error of the MLST reply
+    /// `550 Permission denied`.
+    /// The first `remove_file` of `file` fails with a permission error.
+    #[derive(Debug, Default)]
     struct Denied {
+        file: PathBuf,
+        file_denied: std::sync::atomic::AtomicBool,
+        meta: std::sync::atomic::AtomicBool,
         dir: PathBuf,
         denied: std::sync::atomic::AtomicBool,
         hide: std::sync::atomic::AtomicBool,
         always: std::sync::atomic::AtomicBool,
+        sticky: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
@@ -2355,6 +2566,13 @@ mod tests {
             crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
         }
         async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            use std::sync::atomic::Ordering;
+            if p == self.dir
+                && self.meta.load(Ordering::SeqCst)
+                && self.denied.load(Ordering::SeqCst)
+            {
+                return Err(ftp_error(p, "550 Permission denied", true));
+            }
             crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
         }
         async fn open_read(
@@ -2367,12 +2585,28 @@ mod tests {
             use std::sync::atomic::Ordering;
             if p == self.dir && !self.denied.swap(true, Ordering::SeqCst) {
                 self.hide.store(true, Ordering::SeqCst);
+                if self.sticky.load(Ordering::SeqCst) {
+                    self.always.store(true, Ordering::SeqCst);
+                }
                 return Err(VfsError::Remote {
                     path: p.to_path_buf(),
                     message: "550 Permission denied".into(),
                 });
             }
             fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+        async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            use std::sync::atomic::Ordering;
+            if p == self.file && !self.file_denied.swap(true, Ordering::SeqCst) {
+                return Err(VfsError::Remote {
+                    path: p.to_path_buf(),
+                    message: "550 Permission denied".into(),
+                });
+            }
+            fs::remove_file(p).map_err(|source| VfsError::Io {
                 path: p.to_path_buf(),
                 source,
             })
@@ -2400,8 +2634,7 @@ mod tests {
             let vfs = Arc::new(Denied {
                 dir: d.clone(),
                 denied: Default::default(),
-                hide: Default::default(),
-                always: Default::default(),
+                ..Denied::default()
             });
             let job = job_for(
                 &f,
@@ -2432,6 +2665,527 @@ mod tests {
                 assert!(!d.exists(), "{case}");
                 assert_eq!((rep.done, rep.skipped), (1, 0), "{case}");
             }
+        }
+    }
+
+    // Issue 100: after a failed remote remove, another program replaces
+    // the directory with a different empty directory. The listings give
+    // `NotFound`. A Retry reads the metadata again and asks about the
+    // changed directory. Skip keeps the replacement.
+    #[test]
+    fn retry_of_a_remote_remove_asks_about_a_replacement() {
+        let f = fx();
+        let d = f.r.path().join("D");
+        let aside = f.r.path().join("aside");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let vfs = Arc::new(Denied {
+            dir: d.clone(),
+            sticky: true.into(),
+            ..Denied::default()
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs.clone(), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let (dir, side) = (d.clone(), aside.clone());
+        let mut h = H {
+            conflict_answer: Some(ConflictChoice::Skip),
+            on_error: Some(Box::new(move |_| {
+                fs::rename(&dir, &side).unwrap();
+                fs::create_dir(&dir).unwrap();
+                let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+                fs::File::open(&dir).unwrap().set_modified(t).unwrap();
+                ErrorChoice::Retry
+            })),
+            ..H::default()
+        };
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!(h.conflicts, 1);
+        assert!(d.exists(), "the replacement must stay");
+        assert!(aside.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+    }
+
+    /// A VFS on the local disk. Each `remove_dir` keeps the directory and
+    /// gives the error of the FTP VFS for a 550 reply with `body`. When
+    /// `gone` is set, another program removes the directory first.
+    #[derive(Debug)]
+    struct FtpReply {
+        body: &'static str,
+        gone: bool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for FtpReply {
+        fn id(&self) -> &str {
+            "ftp-reply"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            if self.gone {
+                let _ = fs::remove_dir(p);
+            }
+            Err(ftp_error(p, self.body, false))
+        }
+    }
+
+    /// The error of the FTP VFS for a 550 reply with `body`.
+    fn ftp_error(p: &Path, body: &str, always_missing: bool) -> VfsError {
+        let r = suppaftp::types::Response::new(
+            suppaftp::Status::FileUnavailable,
+            body.as_bytes().to_vec(),
+        );
+        crate::remote::ftp::map_error(p, suppaftp::FtpError::UnexpectedResponse(r), always_missing)
+    }
+
+    // Issue 101: an FTP reply that gives the name `not found` of a denied
+    // directory gives the error question. Skip counts one skip.
+    #[test]
+    fn denied_ftp_remove_of_a_directory_named_not_found_asks() {
+        let f = fx();
+        let d = f.r.path().join("not found");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let body = format!("550 {}: Permission denied", d.display());
+        let vfs = Arc::new(FtpReply {
+            body: Box::leak(body.into_boxed_str()),
+            gone: false,
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs, f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert!(h.errors[0].contains("Permission denied"), "{:?}", h.errors);
+        assert!(d.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+    }
+
+    // Issue 99: vsftpd gives the same 550 reply for a missing directory
+    // and for a denied directory. The job cannot know that the directory
+    // is gone, thus it asks. Skip counts a skip. Retry reads the
+    // metadata again, finds no directory and asks nothing more.
+    #[test]
+    fn ambiguous_vsftpd_reply_for_a_gone_directory_asks_one_time() {
+        for answer in [ErrorChoice::Skip, ErrorChoice::Retry] {
+            let f = fx();
+            let d = f.r.path().join("D");
+            fs::create_dir(&d).unwrap();
+            let wo = WalkOptions {
+                subdirs: false,
+                ..WalkOptions::default()
+            };
+            let vfs = Arc::new(FtpReply {
+                body: "550 Remove directory operation failed.",
+                gone: true,
+            });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                wo,
+            );
+            let mut h = H {
+                error_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.errors.len(), 1, "{answer:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("Remove directory operation failed"));
+            assert!(!d.exists());
+            let want = if answer == ErrorChoice::Skip { 1 } else { 0 };
+            assert_eq!(
+                (rep.done, rep.skipped, rep.stopped),
+                (0, want, false),
+                "{answer:?}"
+            );
+        }
+    }
+
+    // Review of PR 103, item 3: a server that gives only the name of a
+    // denied directory named `not found`. The job asks. Skip counts a
+    // skip.
+    #[test]
+    fn denied_ftp_remove_with_only_the_name_asks() {
+        let f = fx();
+        let d = f.r.path().join("not found");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let vfs = Arc::new(FtpReply {
+            body: "550 not found: Operation forbidden",
+            gone: false,
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs, f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert!(d.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+    }
+
+    // Review of PR 103, item 2: after a denied remove, the MLST reply
+    // `550 Permission denied` is not proof that the directory is gone.
+    // Retry gives a second question. Skip counts a skip.
+    #[test]
+    fn denied_metadata_after_a_retry_asks_again() {
+        let f = fx();
+        let d = f.r.path().join("D");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let vfs = Arc::new(Denied {
+            dir: d.clone(),
+            sticky: true.into(),
+            meta: true.into(),
+            ..Denied::default()
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs, f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let mut n = 0;
+        let mut h = H {
+            on_error: Some(Box::new(move |_| {
+                n += 1;
+                if n == 1 {
+                    ErrorChoice::Retry
+                } else {
+                    ErrorChoice::Skip
+                }
+            })),
+            ..H::default()
+        };
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 2, "{:?}", h.errors);
+        assert!(h.errors[1].contains("Permission denied"), "{:?}", h.errors);
+        assert!(d.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+    }
+
+    // Issue 102: a tree delete. Another program replaces an empty child
+    // during the error question of its remove. Retry asks about the
+    // changed child. Skip keeps the child and its parent. A tree delete
+    // without a change still removes all.
+    #[test]
+    fn tree_delete_asks_about_a_replaced_child() {
+        for replace in [true, false] {
+            let f = fx();
+            let parent = f.r.path().join("P");
+            let child = parent.join("C");
+            let aside = f.r.path().join("aside");
+            fs::create_dir_all(&child).unwrap();
+            fs::write(parent.join("file"), "x").unwrap();
+            let vfs = Arc::new(Denied {
+                dir: child.clone(),
+                sticky: true.into(),
+                ..Denied::default()
+            });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            let (c, side) = (child.clone(), aside.clone());
+            let mut n = 0;
+            let mut h = H {
+                conflict_answer: Some(ConflictChoice::Skip),
+                on_error: Some(Box::new(move |_| {
+                    n += 1;
+                    if n > 1 {
+                        return ErrorChoice::Skip;
+                    }
+                    if replace {
+                        fs::rename(&c, &side).unwrap();
+                        fs::create_dir(&c).unwrap();
+                        let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567);
+                        fs::File::open(&c).unwrap().set_modified(t).unwrap();
+                    }
+                    ErrorChoice::Retry
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.errors.len(), 1, "{replace}: {:?}", h.errors);
+            assert!(!parent.join("file").exists(), "{replace}");
+            if replace {
+                assert_eq!(h.conflicts, 1);
+                assert!(child.exists(), "the replacement must stay");
+                assert!(aside.exists());
+                assert_eq!((rep.done, rep.skipped, rep.stopped), (1, 1, false));
+            } else {
+                assert_eq!(h.conflicts, 0);
+                assert!(!parent.exists());
+                assert_eq!((rep.done, rep.skipped, rep.stopped), (3, 0, false));
+            }
+        }
+    }
+
+    // Issue 102, Opus review: the job removes `P/a`. During the error
+    // question of `P/b`, another program replaces `P` with an empty
+    // directory. The job must not take the replacement as the approved
+    // state of `P`. It asks, and Skip keeps the replacement. With
+    // `keep_b`, the other program also moves `b` into the new `P`. Then
+    // the Retry finds the approved `b` and removes it, but the new `P` is
+    // not the approved `P`. It gets the question.
+    #[test]
+    fn tree_delete_asks_about_a_parent_replaced_during_a_question() {
+        for keep_b in [false, true] {
+            let f = fx();
+            let parent = f.r.path().join("P");
+            let aside = f.r.path().join("aside");
+            fs::create_dir(&parent).unwrap();
+            fs::write(parent.join("a"), "a").unwrap();
+            fs::write(parent.join("b"), "b").unwrap();
+            let vfs = Arc::new(Denied {
+                file: parent.join("b"),
+                ..Denied::default()
+            });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            let (p, side) = (parent.clone(), aside.clone());
+            let mut n = 0;
+            let mut h = H {
+                conflict_answer: Some(ConflictChoice::Skip),
+                on_error: Some(Box::new(move |_| {
+                    n += 1;
+                    if n > 1 {
+                        return ErrorChoice::Skip;
+                    }
+                    fs::rename(&p, &side).unwrap();
+                    fs::create_dir(&p).unwrap();
+                    if keep_b {
+                        fs::rename(side.join("b"), p.join("b")).unwrap();
+                    }
+                    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567);
+                    fs::File::open(&p).unwrap().set_modified(t).unwrap();
+                    ErrorChoice::Retry
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.errors.len(), 1, "{keep_b}: {:?}", h.errors);
+            assert_eq!(h.conflicts, 1, "{keep_b}");
+            assert!(parent.exists(), "{keep_b}: the replacement must stay");
+            if keep_b {
+                assert!(!parent.join("b").exists());
+                assert_eq!((rep.done, rep.skipped, rep.stopped), (2, 1, false));
+            } else {
+                assert_eq!(read(&aside, "b").as_deref(), Some("b"));
+                assert_eq!((rep.done, rep.skipped, rep.stopped), (1, 1, false));
+            }
+        }
+    }
+
+    /// A VFS on the local disk that counts the reads of metadata.
+    #[derive(Debug, Default)]
+    struct MetaCount {
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for MetaCount {
+        fn id(&self) -> &str {
+            "counting"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_file(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    // Issue 102, Opus review: the checks of the parents must not make a
+    // remote tree delete slow. Each read of metadata is a round trip to
+    // the server. A tree delete without errors reads the metadata of each
+    // file one time, and of each directory a small number of times.
+    #[test]
+    fn remote_tree_delete_reads_few_metadata() {
+        let f = fx();
+        for i in 0..50 {
+            put(f.r.path(), &format!("P/{i:02}"), "x");
+            put(f.r.path(), &format!("P/S/{i:02}"), "x");
+        }
+        let vfs = Arc::new(MetaCount::default());
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs.clone(), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        vfs.reads.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
+        assert_eq!((rep.done, rep.skipped), (102, 0));
+        assert!(!f.r.path().join("P").exists());
+        let reads = vfs.reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(reads <= 100 + 15, "{reads} reads of metadata");
+    }
+
+    // Issue 102, Opus review: the job removes `P/a`. `P/b` changed after
+    // the preview, thus it gets the changed-entry question. During the
+    // question, another program replaces `P` and moves `b` into it. The
+    // answer Delete removes `b`. The new `P` gets a question, and Skip
+    // keeps it.
+    #[test]
+    fn tree_delete_asks_about_a_parent_replaced_during_a_changed_question() {
+        let f = fx();
+        let parent = f.r.path().join("P");
+        let aside = f.r.path().join("aside");
+        put(f.r.path(), "P/a", "a");
+        put(f.r.path(), "P/b", "b");
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(Arc::new(MetaCount::default()), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::write(parent.join("b"), "b is longer now").unwrap();
+        let (p, side) = (parent.clone(), aside.clone());
+        let mut asked = 0;
+        let mut h = H {
+            on_changed: Some(Box::new(move |_| {
+                asked += 1;
+                if asked == 1 {
+                    fs::rename(&p, &side).unwrap();
+                    fs::create_dir(&p).unwrap();
+                    fs::rename(side.join("b"), p.join("b")).unwrap();
+                    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567);
+                    fs::File::open(&p).unwrap().set_modified(t).unwrap();
+                }
+            })),
+            ..H::default()
+        };
+        // Delete for `b`, then Skip for `P`.
+        h.conflict_answers = Some(vec![ConflictChoice::Skip, ConflictChoice::Overwrite]);
+        let rep = run(&f, &job, &mut h);
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
+        assert_eq!(h.conflicts, 2);
+        assert!(parent.exists(), "the replacement must stay");
+        assert!(!parent.join("b").exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (2, 1, false));
+    }
+
+    // Review 3 of PR 103: a server gives a relative path of a denied
+    // directory named `not found`, also with a space in the path. The job
+    // asks. Skip counts a skip.
+    #[test]
+    fn denied_ftp_remove_with_a_relative_path_asks() {
+        for body in [
+            "550 sub/not found: Operation failed",
+            "550 my dir/not found: Operation failed",
+        ] {
+            let f = fx();
+            let dir = if body.contains("my dir") {
+                "my dir"
+            } else {
+                "sub"
+            };
+            let d = f.r.path().join(dir).join("not found");
+            fs::create_dir_all(&d).unwrap();
+            let vfs = Arc::new(FtpReply { body, gone: false });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            // The remove of `not found` fails. Its parent is then not empty.
+            assert_eq!(h.errors.len(), 1, "{body}: {:?}", h.errors);
+            assert!(d.exists(), "{body}");
+            assert_eq!(
+                (rep.done, rep.skipped, rep.stopped),
+                (0, 1, false),
+                "{body}"
+            );
         }
     }
 
@@ -2657,8 +3411,10 @@ mod tests {
                 assert_eq!(read(r, "extra/b/new").as_deref(), Some("new"));
             } else {
                 // The second question shows the new state. The answer
-                // Delete then applies to it.
-                assert_eq!(h.conflicts, 2, "{:?}", h.errors);
+                // Delete then applies to it. The change in the question
+                // also changed `extra`, thus its remove gets the third
+                // question (issue 102).
+                assert_eq!(h.conflicts, 3, "{:?}", h.errors);
                 assert!(!b_exists(r));
             }
         }

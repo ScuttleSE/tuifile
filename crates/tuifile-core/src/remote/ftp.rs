@@ -235,6 +235,61 @@ fn looks_missing(message: &str) -> bool {
     .any(|k| m.contains(k))
 }
 
+/// True when a reply about `path` tells that the path is missing. A
+/// server can put the path or the name in the reply. Thus the check
+/// removes them first. A reply that tells about a denial is not proof
+/// that the path is missing.
+fn says_missing(path: &Path, message: &str) -> bool {
+    let rest = strip_path(path, message);
+    !says_denied(&rest) && looks_missing(&rest)
+}
+
+/// Remove the path and the name of `path` from a reply. Then the words
+/// of the path cannot change the check of the reply.
+fn strip_path(path: &Path, message: &str) -> String {
+    // A server puts the full path, a relative path or only the name in
+    // its reply: at the start, before a colon, or in quotes. A removal of the name in other
+    // places can change the words of the reason, for example "found:" in
+    // "File not found: /x/found".
+    let mut rest = match path.to_str().filter(|p| !p.is_empty()) {
+        Some(p) => message.replace(p, ""),
+        None => message.to_string(),
+    };
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        for form in [format!("'{name}'"), format!("\"{name}\"")] {
+            rest = rest.replace(&form, "");
+        }
+        // Remove the code, for example "550 " or "550-". Then remove the
+        // name or a relative path that ends with the name, before a colon.
+        let body = match rest.as_bytes() {
+            [a, b, c, d, ..]
+                if [a, b, c].iter().all(|x| x.is_ascii_digit()) && matches!(d, b' ' | b'-') =>
+            {
+                &rest[4..]
+            }
+            _ => rest.as_str(),
+        };
+        // A relative path must be the end of the full path. Then it can
+        // contain spaces, but a reason that only contains the name stays.
+        let head = format!("{name}:");
+        let full = path.to_str().unwrap_or_default();
+        if let Some(i) = body.find(&head)
+            && (i == 0 || (body[..i].ends_with('/') && full.ends_with(&body[..i + name.len()])))
+        {
+            rest = body[i + head.len()..].to_string();
+        }
+    }
+    rest
+}
+
+/// True when a reply tells about a denial.
+fn says_denied(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    ["denied", "permission", "not permitted", "forbidden"]
+        .iter()
+        .any(|k| m.contains(k))
+}
+
 /// True when the connection cannot be used again.
 fn is_lost(e: &FtpError) -> bool {
     match e {
@@ -247,11 +302,18 @@ fn is_lost(e: &FtpError) -> bool {
     }
 }
 
-fn map_error(path: &Path, e: FtpError, always_missing: bool) -> VfsError {
+pub(crate) fn map_error(path: &Path, e: FtpError, always_missing: bool) -> VfsError {
     match e {
         FtpError::UnexpectedResponse(r) if r.status != Status::NotAvailable => {
             let message = body_text(&r.body);
-            if r.status == Status::FileUnavailable && (always_missing || looks_missing(&message)) {
+            // A command such as MLST gives 550 only for a missing path, but
+            // a denial is not proof that the path is missing.
+            let missing = if always_missing {
+                !says_denied(&strip_path(path, &message))
+            } else {
+                says_missing(path, &message)
+            };
+            if r.status == Status::FileUnavailable && missing {
                 VfsError::NotFound(path.to_path_buf())
             } else {
                 VfsError::Remote {
@@ -1161,6 +1223,99 @@ mod tests {
     use crate::remote::test_server::{FtpOptions, FtpServer};
     use std::os::unix::fs::symlink;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Review of PR 103: a denied MLST reply is not proof that the path is
+    // missing, also with `always_missing`. Other 550 replies still give
+    // `NotFound`.
+    #[test]
+    fn denied_mlst_is_not_missing() {
+        let reply = |body: &str| {
+            FtpError::UnexpectedResponse(suppaftp::types::Response::new(
+                Status::FileUnavailable,
+                body.as_bytes().to_vec(),
+            ))
+        };
+        let p = Path::new("/tmp/example/D");
+        let e = map_error(p, reply("550 Permission denied"), true);
+        assert!(matches!(e, VfsError::Remote { .. }), "{e:?}");
+        let named = Path::new("/x/permission-notes.txt");
+        let e = map_error(
+            named,
+            reply("550 /x/permission-notes.txt: No such file"),
+            true,
+        );
+        assert!(matches!(e, VfsError::NotFound(_)), "{e:?}");
+        for body in [
+            "550 No such file or directory",
+            "550 Could not get file status",
+        ] {
+            let e = map_error(p, reply(body), true);
+            assert!(matches!(e, VfsError::NotFound(_)), "{body}: {e:?}");
+        }
+    }
+
+    // Issue 101: a reply that gives the path of a denied directory does
+    // not prove that the directory is gone, also when the path contains
+    // "not found". A real "not found" reply still gives `NotFound`.
+    #[test]
+    fn echoed_path_does_not_hide_a_denial() {
+        let reply = |body: &str| {
+            FtpError::UnexpectedResponse(suppaftp::types::Response::new(
+                Status::FileUnavailable,
+                body.as_bytes().to_vec(),
+            ))
+        };
+        let denied = Path::new("/tmp/example/not found");
+        match map_error(
+            denied,
+            reply("550 /tmp/example/not found: Permission denied"),
+            false,
+        ) {
+            VfsError::Remote { message, .. } => assert!(message.contains("Permission denied")),
+            e => panic!("{e:?}"),
+        }
+        let missing = Path::new("/tmp/example/D");
+        let e = map_error(
+            missing,
+            reply("550 /tmp/example/D: No such file or directory"),
+            false,
+        );
+        assert!(matches!(e, VfsError::NotFound(_)), "{e:?}");
+        // A short name inside the words of the reply does not hide them.
+        for name in ["s", "such", "no", "found"] {
+            let p = PathBuf::from(format!("/x/{name}"));
+            let e = map_error(
+                &p,
+                reply(&format!("550 /x/{name}: No such file or directory")),
+                false,
+            );
+            assert!(matches!(e, VfsError::NotFound(_)), "{name}: {e:?}");
+        }
+        // A name that is also a word of the reason.
+        for name in ["found", "abc"] {
+            let p = PathBuf::from(format!("/x/{name}"));
+            let e = map_error(&p, reply(&format!("550 File not found: /x/{name}")), false);
+            assert!(matches!(e, VfsError::NotFound(_)), "{name}: {e:?}");
+        }
+        // A name that starts with digits, and a path relative to the
+        // working directory of the server.
+        for (path, body) in [
+            ("/x/2024-not found", "550 2024-not found: Operation failed"),
+            ("/x/sub/not found", "550 sub/not found: Operation failed"),
+            (
+                "/x/my dir/not found",
+                "550 my dir/not found: Operation failed",
+            ),
+        ] {
+            let e = map_error(Path::new(path), reply(body), false);
+            assert!(matches!(e, VfsError::Remote { .. }), "{path}: {e:?}");
+        }
+        // A reply with only the name of a denied directory.
+        match map_error(denied, reply("550 not found: Operation forbidden"), false) {
+            VfsError::Remote { message, .. } => assert!(message.contains("forbidden")),
+            e => panic!("{e:?}"),
+        }
+    }
 
     struct Fake {
         passwords: StdMutex<Vec<String>>,

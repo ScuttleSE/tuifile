@@ -6,8 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through N are complete. Next: group O, then group P.** Check Gitea for the next PR.
-The [implementation handoff](handoff/0116-implementation-agent.md) tells how to start.
+**Groups A through P are complete. Group Q is in review.** Check Gitea for the next PR.
+The [group Q handoff](handoff/0118-review-22-group-q.md) gives the state.
 The [reviewer handoff](handoff/0115-reviewer.md) gives the status after group N.
 Use the [implementation instructions](#instructions-for-the-implementation-agent) for the fixes.
 Each group has one pull request (PR). The letters identify groups, not
@@ -29,8 +29,9 @@ Gitea PR numbers. Check Gitea for the current state.
 | L | Follow-ups from group J and a test | #74, #73, #72, #80, #75, #88, #89, #90 | [Merged PR #87](https://git.hemmalab.se/scuttle/tuifile/pulls/87) |
 | M | Follow-ups from group K | #84, #81 | [Merged PR #91](https://git.hemmalab.se/scuttle/tuifile/pulls/91) |
 | N | Follow-ups from group L | #85, #86, #95 | [Merged PR #94](https://git.hemmalab.se/scuttle/tuifile/pulls/94) |
-| O | Follow-up from group M | #92 | `fix/review-22-upload-3` |
-| P | Follow-up from group N | #93 | `fix/review-22-sync-4` |
+| O | Follow-up from group M | #92 | [Merged PR #97](https://git.hemmalab.se/scuttle/tuifile/pulls/97) |
+| P | Follow-ups from group N | #93, #96, #98 | [Merged PR #97](https://git.hemmalab.se/scuttle/tuifile/pulls/97) |
+| Q | Follow-ups from PR #97 | #100, #101, #99, #102 | `fix/review-22-upload-3` |
 
 ## Instructions for the independent reviewer
 
@@ -378,6 +379,17 @@ changes to the sync job.
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
 | Low | [#93](https://git.hemmalab.se/scuttle/tuifile/issues/93) Count a directory that stays in `remove_empty_dir` as a skip. | Add an entry after the check of `delete_dir` and before the remove. Check that the report has one skip and that the directory stays. |
+
+## Q. Follow-ups from PR 97
+
+Ask Opus to review the changes to the sync job.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Medium | [#100](https://git.hemmalab.se/scuttle/tuifile/issues/100) Check the approved directory again on Retry. | Replace the directory during the error question. Check one changed-entry question. Skip keeps the replacement. |
+| Medium | [#101](https://git.hemmalab.se/scuttle/tuifile/issues/101) Do not find "not found" in an echoed path. | Use the real `map_error` with a denied directory named `not found`. Check one error and one skip. Check a real missing directory. |
+| Low | [#99](https://git.hemmalab.se/scuttle/tuifile/issues/99) Select a rule for the ambiguous 550 reply of vsftpd. | Give the reply for a missing directory. Check Skip and Retry against the rule. |
+| High | [#102](https://git.hemmalab.se/scuttle/tuifile/issues/102) Check each directory of a tree delete before its remove. | Replace a child during its error question. Replace a parent during the question of a later file. Skip keeps each replacement. |
 
 ## Checks and PR description
 
