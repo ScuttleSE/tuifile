@@ -1242,20 +1242,28 @@ impl App {
     }
 
     fn start_instance_socket(&mut self) {
-        let path = instance::socket_path();
-        let server = match instance::Server::bind(&path) {
-            Ok(Some(s)) => s,
-            Ok(None) => {
-                tracing::info!("a different tuifile has the instance socket");
-                return;
-            }
-            Err(e) => {
-                tracing::warn!("cannot make the instance socket {}: {e}", path.display());
-                return;
-            }
-        };
         let tx = self.tx.clone();
+        // `Server::bind` can wait some seconds for an answer of a
+        // different tuifile. Thus it does not run in the UI thread.
         let task = tokio::spawn(async move {
+            let path = instance::socket_path();
+            let p = path.clone();
+            let bound = tokio::task::spawn_blocking(move || instance::Server::bind(&p)).await;
+            let server = match bound {
+                Ok(Ok(Some(s))) => s,
+                Ok(Ok(None)) => {
+                    tracing::info!("a different tuifile has the instance socket");
+                    return;
+                }
+                Ok(Err(e)) => {
+                    tracing::warn!("cannot make the instance socket {}: {e}", path.display());
+                    return;
+                }
+                Err(e) => {
+                    tracing::error!("the instance socket task failed: {e}");
+                    return;
+                }
+            };
             loop {
                 let req = match server.next().await {
                     Ok(r) => r,

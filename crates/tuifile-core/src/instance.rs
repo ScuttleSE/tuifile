@@ -296,6 +296,9 @@ impl Server {
                     if answers(s)? || std::time::Instant::now() >= end {
                         return Ok(None);
                     }
+                    // An older tuifile closes the check without an
+                    // answer. The pause prevents a flood of connections.
+                    std::thread::sleep(PROBE);
                 }
                 other => break other,
             }
@@ -382,6 +385,7 @@ impl Drop for Server {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn wire(p: &str) -> WirePath {
         WirePath::Text(p.to_string())
@@ -492,6 +496,7 @@ mod tests {
         let path = dir.path().join("s").join("i.sock");
         assert!(!send(&path, &OpenRequest::default()).unwrap());
         let server = Server::bind(&path).unwrap().unwrap();
+        // `bind_keeps_an_active_instance` checks a second `bind`.
         let req = OpenRequest {
             paths: vec![wire("/tmp")],
             ..Default::default()
@@ -569,6 +574,39 @@ mod tests {
         let server = Server::bind(&path).unwrap();
         child.wait().unwrap();
         assert!(server.is_some());
+    }
+
+    // Issue 86: a server that closes the check without an answer, as an
+    // older tuifile, keeps the socket. `bind` does not flood it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_keeps_a_server_that_does_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        crate::ipc::prepare_socket_dir(&path).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s = Arc::clone(&stop);
+        let old = std::thread::spawn(move || {
+            let mut n = 0;
+            while !s.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok(_) => n += 1,
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            n
+        });
+        let p = path.clone();
+        let bound = tokio::task::spawn_blocking(move || Server::bind(&p).unwrap());
+        assert!(bound.await.unwrap().is_none());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let n = old.join().unwrap();
+        assert!(
+            n <= 2 * (BIND_WAIT.as_millis() / PROBE.as_millis()) as usize,
+            "{n}"
+        );
+        assert!(path.exists());
     }
 
     // Issue 86: the check of `bind` does not replace an active instance.
