@@ -25,6 +25,37 @@ pub const MAX_PATHS: usize = 256;
 /// The time limit of a send and of the read of a request.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The maximum time of [`Server::bind`] to get an answer from the
+/// instance socket. It is longer than [`TIMEOUT`], because the server
+/// serves one connection at a time.
+const BIND_WAIT: Duration = Duration::from_secs(3);
+
+/// The time of one check of [`Server::bind`].
+const PROBE: Duration = Duration::from_millis(100);
+
+/// Send a connection without data and wait for the answer of the
+/// server. True when the server answers. False when the connection
+/// closes without an answer or when no answer comes in [`PROBE`].
+fn answers(mut stream: UnixStream) -> io::Result<bool> {
+    stream.shutdown(std::net::Shutdown::Write)?;
+    stream.set_read_timeout(Some(PROBE))?;
+    let mut buf = [0u8; 1];
+    match stream.read(&mut buf) {
+        Ok(n) => Ok(n > 0),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 /// The answer of the tuifile that runs.
 const ANSWER: &str = "ok";
 
@@ -249,9 +280,27 @@ impl Server {
     ///
     /// `Ok(None)` tells that a different tuifile has the socket. An old
     /// socket file that no process accepts is removed first.
+    ///
+    /// A process that another thread starts has a copy of each open
+    /// socket until it starts its program. Then a connection to an old
+    /// socket succeeds, but no server answers. Thus the function sends a
+    /// check and waits for the answer of [`Server::next`]. Without an
+    /// answer, it connects again until [`BIND_WAIT`] is over. Then it
+    /// gives `Ok(None)`, because a slow instance can have the socket.
     pub fn bind(path: &Path) -> io::Result<Option<Server>> {
         crate::ipc::prepare_socket_dir(path)?;
-        match UnixStream::connect(path) {
+        let end = std::time::Instant::now() + BIND_WAIT;
+        let result = loop {
+            match UnixStream::connect(path) {
+                Ok(s) => {
+                    if answers(s)? || std::time::Instant::now() >= end {
+                        return Ok(None);
+                    }
+                }
+                other => break other,
+            }
+        };
+        match result {
             Ok(_) => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 // Remove only a socket. Never remove a different file.
@@ -285,8 +334,8 @@ impl Server {
     /// The function answers `ok` to a correct request. A bad request,
     /// a too long request or a request that is too slow gives an error.
     /// The server continues after an error. A connection that closes
-    /// without data is a check of [`Server::bind`]. The function ignores
-    /// it.
+    /// without data is a check of [`Server::bind`]. The function answers
+    /// `ok` and waits for the next request.
     pub async fn next(&self) -> io::Result<OpenRequest> {
         loop {
             let (stream, _) = self.listener.accept().await?;
@@ -305,6 +354,9 @@ impl Server {
         let mut line = String::new();
         reader.read_line(&mut line).await?;
         if line.is_empty() {
+            // The answer to the check of `Server::bind`. The client can
+            // be gone. This is not an error.
+            let _ = write.write_all(format!("{ANSWER}\n").as_bytes()).await;
             return Ok(None);
         }
         if !line.ends_with('\n') {
@@ -440,8 +492,6 @@ mod tests {
         let path = dir.path().join("s").join("i.sock");
         assert!(!send(&path, &OpenRequest::default()).unwrap());
         let server = Server::bind(&path).unwrap().unwrap();
-        // A second server does not get the socket.
-        assert!(Server::bind(&path).unwrap().is_none());
         let req = OpenRequest {
             paths: vec![wire("/tmp")],
             ..Default::default()
@@ -499,6 +549,43 @@ mod tests {
         wait_until_closed(&path);
         assert!(Server::bind(&path).unwrap().is_some());
         child.wait().unwrap();
+    }
+
+    // Issue 86: `bind` gets the socket while a short process has a copy
+    // of the old socket. The copy accepts connections but never answers.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_waits_for_a_copy_of_an_old_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        crate::ipc::prepare_socket_dir(&path).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let fd = std::os::fd::OwnedFd::from(listener);
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.3")
+            .stdin(std::process::Stdio::from(fd))
+            .spawn()
+            .unwrap();
+        assert!(UnixStream::connect(&path).is_ok());
+        let server = Server::bind(&path).unwrap();
+        child.wait().unwrap();
+        assert!(server.is_some());
+    }
+
+    // Issue 86: the check of `bind` does not replace an active instance.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_keeps_an_active_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        let server = Server::bind(&path).unwrap().unwrap();
+        let task = tokio::spawn(async move { server.next().await.map(|_| ()) });
+        let p = path.clone();
+        let second = tokio::task::spawn_blocking(move || Server::bind(&p).unwrap().is_none());
+        assert!(second.await.unwrap());
+        assert!(!task.is_finished());
+        let p = path.clone();
+        let sent = tokio::task::spawn_blocking(move || send(&p, &OpenRequest::default()));
+        assert!(sent.await.unwrap().unwrap());
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
