@@ -436,6 +436,16 @@ enum Check {
     Leave,
 }
 
+/// The state of a directory before a delete without preview entries.
+enum DirState {
+    /// The directory has no entry.
+    Empty,
+    /// The directory has an entry.
+    Full,
+    /// The directory is gone.
+    Gone,
+}
+
 struct Runner<'a> {
     rt: &'a Handle,
     ctl: &'a Control,
@@ -922,9 +932,12 @@ impl Runner<'_> {
             // directory stays. Count it as a skip. A read error gives
             // the error question.
             loop {
-                match self.is_empty_dir(&top) {
-                    Ok(true) => return self.remove_empty_dir(root, rel),
-                    Ok(false) => {
+                match self.dir_state(&top) {
+                    Ok(DirState::Empty) => return self.remove_empty_dir(root, rel),
+                    // Another program removed the directory. The job
+                    // skipped nothing.
+                    Ok(DirState::Gone) => return Ok(()),
+                    Ok(DirState::Full) => {
                         self.report.skipped += 1;
                         return Ok(());
                     }
@@ -1105,18 +1118,18 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// True when the directory has no entry. A directory that is gone
-    /// gives false, because the job has nothing to remove. Another read
-    /// error gives an error.
-    fn is_empty_dir(&self, loc: &Location) -> Result<bool, OpError> {
+    /// Read the state of a directory. A read error other than "not
+    /// found" gives an error.
+    fn dir_state(&self, loc: &Location) -> Result<DirState, OpError> {
         // `read_dir` starts a task. It needs the context of the runtime.
         let _guard = self.rt.enter();
         let mut rx = loc.vfs.read_dir(&loc.path, DEFAULT_BATCH);
         loop {
             match self.rt.block_on(rx.recv()) {
-                None => return Ok(true),
+                None => return Ok(DirState::Empty),
                 Some(Ok(b)) if b.is_empty() => {}
-                Some(Ok(_)) | Some(Err(VfsError::NotFound(_))) => return Ok(false),
+                Some(Ok(_)) => return Ok(DirState::Full),
+                Some(Err(VfsError::NotFound(_))) => return Ok(DirState::Gone),
                 Some(Err(e)) => return Err(vfs_error("read", &loc.path)(e)),
             }
         }
@@ -1131,9 +1144,9 @@ impl Runner<'_> {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
-            match self.is_empty_dir(&loc) {
-                Ok(true) => {}
-                Ok(false) => return Ok(()),
+            match self.dir_state(&loc) {
+                Ok(DirState::Empty) => {}
+                Ok(DirState::Full | DirState::Gone) => return Ok(()),
                 Err(e) => {
                     if !self.ask(&e)? {
                         return Ok(());
@@ -2079,6 +2092,63 @@ mod tests {
         let reads = vfs.reads.lock().unwrap();
         let below = f.r.path().join("D/sub");
         assert!(!reads.iter().any(|p| p.starts_with(&below)), "{reads:?}");
+    }
+
+    /// A VFS on the local disk. Its `read_dir` removes the directory
+    /// first, as another program can do after the check of its type.
+    #[derive(Debug, Default)]
+    struct Vanishing;
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for Vanishing {
+        fn id(&self) -> &str {
+            "vanishing"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            let _ = fs::remove_dir(p);
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+    }
+
+    // Issue 85: a deleted directory without preview entries that another
+    // program removes after the preview is not a skip.
+    #[test]
+    fn flat_directory_delete_of_a_gone_directory_is_not_a_skip() {
+        let f = fx();
+        fs::create_dir(f.r.path().join("D")).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(Arc::new(Vanishing), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        assert!(job.contents[Path::new("D")].is_empty());
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(!f.r.path().join("D").exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 0, false));
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
     }
 
     // Issue 80: a read error of a deleted directory without preview
