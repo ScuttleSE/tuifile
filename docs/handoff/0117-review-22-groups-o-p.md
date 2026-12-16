@@ -2,13 +2,14 @@
 
 ## Goal
 
-Fix the last two issues of milestone 22 in one PR. The user asked for
-groups O and P together on `fix/review-22-upload-3`.
+Fix the last issues of milestone 22 in one PR. The user asked for
+groups O and P and issue 96 together on `fix/review-22-upload-3`.
 
 ## Commits
 
 - `3c04089` upload: Keep the progress within the total of the source (issue 92)
 - `9909056` sync: Count a directory that stays in remove_empty_dir as a skip (issue 93)
+- `05352fc` sync: Check a remote directory again after a failed remove (issue 96)
 - This handoff.
 
 ## State
@@ -17,10 +18,12 @@ The read loop of `fill_part` counts only the bytes up to the scanned
 size. The flat delete of `delete_dir` counts a directory that gets an
 entry before the remove as a skip. Each fix has a regression test that
 failed before the fix. The Opus review approved the two commits.
+After a failed remote remove, the job reads the directory again. An
+entry gives no error question (issue 96). Opus approved this commit.
 
 ## Open problems
 
-- Issue 96: A remote `remove_dir` that finds a new entry gives an error question. The ENOTEMPTY branch has no test.
+- No test covers a failed remote remove of an empty directory. This is the old behavior.
 - Without `STATX_MNT_ID`, a hidden mount on the path of a sync root stops the job.
 - A local sync stops when `/proc/self/mountinfo` is not available.
 - UAT 18 is pending.
