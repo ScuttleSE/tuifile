@@ -13,7 +13,10 @@ Fix the issues of group L: 74, 73, 72, 80 and 75. Open one PR.
 - `30ebb3d` test: Make bind_replaces_old_socket reliable (#75)
 - `8b523ff` sync: Use the parent of each mount to find the visible mount (Opus review, #72)
 - `001505d` sync: Tell the limit of the line order in fs_key (Opus review, #72)
-- This handoff.
+- `cbc009a` docs: Record the group L work in the handoff
+- `b2d2339` sync: Use the mount ID from statx to find the visible mount (review round 1, #88)
+- `7b71081` sync: Tell which statx mount ID the overlap check needs (Opus review, #88)
+- This update.
 
 ## State
 
@@ -28,19 +31,24 @@ of the mount table is not the order of the mounts after a move.
 `fs_key` now follows the parent of each mount. The second review
 approved.
 
+The independent review of `cbc009a` found issue 88. A move of an older
+mount over a newer sibling hid an overlap, and the job deleted its
+source archive. `fs_key` now uses the mount ID from `statx`. Without
+the ID, an unknown visible mount stops the job. Opus approved.
+
 Ten runs of `cargo test -p tuifile-core --lib` passed.
 
 ## Open problems
 
 - Issue 85: a flat delete counts a gone directory as a skip.
 - Issue 86: `Server::bind` can see a closed socket as active for a short time.
-- `fs_key` uses the line order for two children of one mount. A move to a parent of the point of an earlier child gives a wrong key.
+- Without `STATX_MNT_ID` (Linux before 5.8), a hidden mount on the path of a root stops the job.
 - The tests with mounts run only when `unshare -rm` is available.
 - UAT 18 is pending.
 
 ## Next step
 
-The independent reviewer reviews the PR of group L. Use
+The independent reviewer does round 2 of PR 87. Compare `cbc009a` with the new head. Use
 `docs/handoff/0106-reviewer.md` and the reviewer instructions in
 `docs/REVIEW-22.md`. After Gitea merges group L, an implementation
 agent does group M on `fix/review-22-upload-2`.
