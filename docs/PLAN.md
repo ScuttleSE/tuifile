@@ -1851,7 +1851,9 @@ These rules keep the data safe:
    job asks. After "Retry", it reads the metadata again. A tree delete
    compares each directory with its approved state before its remove.
    After the job removes an entry in a directory, it reads the state of
-   that directory again.
+   that directory again. Another program can replace the directory
+   between that remove and the read. Then the job does not find the
+   change. A change in a directory after the preview gives a question.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
 6. A delete of a directory does not remove the entries that the filter

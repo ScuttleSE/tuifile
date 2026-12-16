@@ -39,7 +39,7 @@
 //! archive checks the files after the engine finished a group without
 //! a skip. The times of the entries have a precision of one second.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -911,7 +911,7 @@ impl Runner<'_> {
                     self.delete_dir(root, &row.path, walked)?;
                 }
             } else {
-                self.delete_files(root, vec![(row.path.clone(), walked.clone())])?;
+                self.delete_files(root, vec![(row.path.clone(), walked.clone())], None)?;
             }
         }
         Ok(())
@@ -999,14 +999,7 @@ impl Runner<'_> {
             .map(|(p, e)| (p.clone(), e.clone()))
             .collect();
         approved.insert(PathBuf::new(), walked.clone());
-        let removed = self.delete_files(root, files)?;
-        let parents: BTreeSet<PathBuf> = removed
-            .iter()
-            .filter_map(|p| p.strip_prefix(rel).ok()?.parent().map(Path::to_path_buf))
-            .collect();
-        for p in parents {
-            self.read_approved(&top, &p, &mut approved);
-        }
+        self.delete_files(root, files, Some((&top, rel, &mut approved)))?;
         // A child path is greater than its parent path. Thus the reverse
         // order removes the content before its directory.
         // A directory must be a directory in the preview too. A file of
@@ -1046,11 +1039,14 @@ impl Runner<'_> {
     /// the remove of the directory asks.
     fn read_approved(&self, top: &Location, p: &Path, approved: &mut BTreeMap<PathBuf, Entry>) {
         let loc = at(top, p);
-        if let Ok(now) = self.rt.block_on(loc.vfs.metadata(&loc.path))
-            && now.kind() == EntryKind::Dir
-            && let Some(e) = approved.get_mut(p)
-        {
-            *e = now;
+        match self.rt.block_on(loc.vfs.metadata(&loc.path)) {
+            Ok(now) if now.kind() == EntryKind::Dir => {
+                if let Some(e) = approved.get_mut(p) {
+                    *e = now;
+                }
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("sync: cannot read {}: {e}", loc.path.display()),
         }
     }
 
@@ -1126,13 +1122,16 @@ impl Runner<'_> {
     /// not recursive and does not follow links. Thus a directory that
     /// another program put at the place of a file stays. A question
     /// about one entry cannot make the check of another entry old.
-    /// Give the paths that the job removed.
+    ///
+    /// `tree` gives the top of a tree delete, its path below `root` and
+    /// the approved state of its directories. After each remove, the job
+    /// reads the state of the parent directory again.
     fn delete_files(
         &mut self,
         root: &Location,
         items: Vec<(PathBuf, Entry)>,
-    ) -> Flow<Vec<PathBuf>> {
-        let mut removed = Vec::new();
+        mut tree: Option<(&Location, &Path, &mut BTreeMap<PathBuf, Entry>)>,
+    ) -> Flow {
         for (rel, mut expected) in items {
             if self.ctl.is_stopped() {
                 return Err(Stop);
@@ -1155,7 +1154,12 @@ impl Runner<'_> {
                 match result {
                     Ok(()) => {
                         self.report.done += 1;
-                        removed.push(rel);
+                        if let Some((top, top_rel, approved)) = tree.as_mut()
+                            && let Some(parent) =
+                                rel.strip_prefix(top_rel).ok().and_then(Path::parent)
+                        {
+                            self.read_approved(top, parent, approved);
+                        }
                         break;
                     }
                     Err(e) => {
@@ -1166,7 +1170,7 @@ impl Runner<'_> {
                 }
             }
         }
-        Ok(removed)
+        Ok(())
     }
 
     /// Read the state of a directory. A read error other than "not
@@ -2390,8 +2394,11 @@ mod tests {
     /// `NotFound`. When `meta` is set, each `metadata` of `dir` after
     /// the failed remove gives the FTP error of the MLST reply
     /// `550 Permission denied`.
+    /// The first `remove_file` of `file` fails with a permission error.
     #[derive(Debug, Default)]
     struct Denied {
+        file: PathBuf,
+        file_denied: std::sync::atomic::AtomicBool,
         meta: std::sync::atomic::AtomicBool,
         dir: PathBuf,
         denied: std::sync::atomic::AtomicBool,
@@ -2458,6 +2465,13 @@ mod tests {
             })
         }
         async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            use std::sync::atomic::Ordering;
+            if p == self.file && !self.file_denied.swap(true, Ordering::SeqCst) {
+                return Err(VfsError::Remote {
+                    path: p.to_path_buf(),
+                    message: "550 Permission denied".into(),
+                });
+            }
             fs::remove_file(p).map_err(|source| VfsError::Io {
                 path: p.to_path_buf(),
                 source,
@@ -2821,6 +2835,54 @@ mod tests {
                 assert_eq!((rep.done, rep.skipped, rep.stopped), (3, 0, false));
             }
         }
+    }
+
+    // Issue 102, Opus review: the job removes `P/a`. During the error
+    // question of `P/b`, another program replaces `P` with an empty
+    // directory. The job must not take the replacement as the approved
+    // state of `P`. It asks, and Skip keeps the replacement.
+    #[test]
+    fn tree_delete_asks_about_a_parent_replaced_during_a_question() {
+        let f = fx();
+        let parent = f.r.path().join("P");
+        let aside = f.r.path().join("aside");
+        fs::create_dir(&parent).unwrap();
+        fs::write(parent.join("a"), "a").unwrap();
+        fs::write(parent.join("b"), "b").unwrap();
+        let vfs = Arc::new(Denied {
+            file: parent.join("b"),
+            ..Denied::default()
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs, f.r.path()),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let (p, side) = (parent.clone(), aside.clone());
+        let mut n = 0;
+        let mut h = H {
+            conflict_answer: Some(ConflictChoice::Skip),
+            on_error: Some(Box::new(move |_| {
+                n += 1;
+                if n > 1 {
+                    return ErrorChoice::Skip;
+                }
+                fs::rename(&p, &side).unwrap();
+                fs::create_dir(&p).unwrap();
+                let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567);
+                fs::File::open(&p).unwrap().set_modified(t).unwrap();
+                ErrorChoice::Retry
+            })),
+            ..H::default()
+        };
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!(h.conflicts, 1);
+        assert!(parent.exists(), "the replacement must stay");
+        assert_eq!(read(&aside, "b").as_deref(), Some("b"));
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (1, 1, false));
     }
 
     // Issue 80: a read error of a deleted directory without preview
