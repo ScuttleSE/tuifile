@@ -6,9 +6,9 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through K are complete. Next: group L, then group M.** Check Gitea for the next PR.
-The [implementation handoff](handoff/0107-implementation-agent.md) tells how to start.
-The [reviewer handoff](handoff/0106-reviewer.md) gives the status after group K.
+**Groups A through L are complete. Next: group M.** Check Gitea for the next PR.
+The [reviewer handoff](handoff/0109-reviewer.md) gives the status after group L.
+Use the [implementation instructions](#instructions-for-the-implementation-agent) for the fixes.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
 
@@ -25,7 +25,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | I | Remote transfers | #29, #26, #70, #69 | [Merged PR #68](https://git.hemmalab.se/scuttle/tuifile/pulls/68) |
 | J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39, #77, #78, #79 | [Merged PR #76](https://git.hemmalab.se/scuttle/tuifile/pulls/76) |
 | K | Follow-ups from group I | #71, #67, #83 | [Merged PR #82](https://git.hemmalab.se/scuttle/tuifile/pulls/82) |
-| L | Follow-ups from group J and a test | #74, #73, #72, #80, #75 | `fix/review-22-sync-2` |
+| L | Follow-ups from group J and a test | #74, #73, #72, #80, #75, #88, #89, #90 | [Merged PR #87](https://git.hemmalab.se/scuttle/tuifile/pulls/87) |
 | M | Follow-ups from group K | #84, #81 | `fix/review-22-upload-2` |
 
 ## Instructions for the independent reviewer
@@ -311,10 +311,10 @@ and [a test that can pass without an upload](https://git.hemmalab.se/scuttle/tui
 
 ## L. Follow-ups from group J
 
-Include issue 75 even if Gitea lists it without a milestone. Ask Opus to review the
-changes, because they change the sync job. Use `unshare -rm` for
-tests with mounts. The bind mount test in
-`crates/tuifile-core/src/ops/sync.rs` shows the procedure.
+The [third review of PR 87](https://git.hemmalab.se/scuttle/tuifile/pulls/87#issuecomment-2659)
+confirmed the fixes for a moved mount (88) and a mount change during the check (89).
+The test also passed without mount IDs (90).
+Issues 85 and 86 remain open outside group M.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
