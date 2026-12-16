@@ -141,33 +141,105 @@ fn unescape(b: &[u8]) -> PathBuf {
 ///
 /// A bind mount shows a directory at a second path. The mount table
 /// gives the directory of the file system that each mount shows. Thus
-/// two aliases of one directory get the same key. A later mount at the
-/// same point hides an earlier one. `None` means that no mount contains
-/// the path.
-fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
-    let mut best: Option<(usize, &[u8], PathBuf, PathBuf)> = None;
-    for line in table.split(|&c| c == b'\n') {
-        let mut f = line.split(|&c| c == b' ').skip(2);
-        let (Some(dev), Some(root), Some(point)) = (f.next(), f.next(), f.next()) else {
-            continue;
-        };
-        let point = unescape(point);
-        let Ok(rest) = path.strip_prefix(&point) else {
-            continue;
-        };
-        let depth = point.components().count();
-        if best.as_ref().is_none_or(|b| depth >= b.0) {
-            best = Some((depth, dev, unescape(root), rest.to_path_buf()));
-        }
+/// two aliases of one directory get the same key.
+///
+/// A later mount at the same point or at a parent of the point hides an
+/// earlier mount, but the table still lists it. The sequence of the
+/// lines is not the sequence of the mounts, for example after a move.
+/// Thus the function uses `mnt`, the ID of the mount that contains the
+/// path, from [`mount_id`]. An ID that the table does not list gives
+/// `None`, because the table is old. Without an ID, the function starts at the
+/// root mount and goes from each mount to the child mount that contains
+/// the path. When two children contain the path, one hides the other,
+/// but the table does not tell which. Then the function gives `None`.
+/// `None` also means that no mount contains the path.
+fn fs_key(table: &[u8], path: &Path, mnt: Option<u64>) -> Option<(String, PathBuf)> {
+    struct Mount<'a> {
+        id: &'a [u8],
+        parent: &'a [u8],
+        dev: &'a [u8],
+        root: PathBuf,
+        point: PathBuf,
     }
-    best.map(|(_, dev, root, rest)| {
-        let p = if rest.as_os_str().is_empty() {
-            root
-        } else {
-            root.join(rest)
-        };
-        (String::from_utf8_lossy(dev).into_owned(), p)
-    })
+    let all: Vec<Mount> = table
+        .split(|&c| c == b'\n')
+        .filter_map(|line| {
+            let mut f = line.split(|&c| c == b' ');
+            Some(Mount {
+                id: f.next()?,
+                parent: f.next()?,
+                dev: f.next()?,
+                root: unescape(f.next()?),
+                point: unescape(f.next()?),
+            })
+        })
+        .collect();
+    let mounts: Vec<&Mount> = all.iter().filter(|m| path.starts_with(&m.point)).collect();
+    let by_id = mnt.and_then(|id| {
+        let id = id.to_string();
+        mounts.iter().copied().find(|m| m.id == id.as_bytes())
+    });
+    let best = match (mnt, by_id) {
+        (_, Some(m)) => m,
+        // The kernel gives a mount that the table does not list. Thus
+        // the table is old.
+        (Some(_), None) => return None,
+        (None, None) => {
+            // A root mount has a parent that the table does not list.
+            // The visible mount is known only when each step has one
+            // candidate.
+            let mut best = only(
+                mounts
+                    .iter()
+                    .copied()
+                    .filter(|m| m.parent == m.id || !all.iter().any(|p| p.id == m.parent)),
+            )?;
+            // The limit stops a loop in a damaged table.
+            for _ in 0..mounts.len() {
+                let id = best.id;
+                let mut kids = mounts
+                    .iter()
+                    .copied()
+                    .filter(|m| m.parent == id && m.id != id)
+                    .peekable();
+                if kids.peek().is_none() {
+                    break;
+                }
+                best = only(kids)?;
+            }
+            best
+        }
+    };
+    let rest = path.strip_prefix(&best.point).ok()?;
+    let p = if rest.as_os_str().is_empty() {
+        best.root.clone()
+    } else {
+        best.root.join(rest)
+    };
+    Some((String::from_utf8_lossy(best.dev).into_owned(), p))
+}
+
+/// The only item of `it`. `None` when `it` has no item or more than one.
+fn only<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
+    let first = it.next()?;
+    it.next().is_none().then_some(first)
+}
+
+/// The ID of the mount that contains `path`, from `statx`. The ID is the
+/// first field of the mount table. `None` means that the kernel does
+/// not give the ID.
+///
+/// Use `STATX_MNT_ID`, not `STATX_MNT_ID_UNIQUE`. Only the old ID is the
+/// ID in the mount table.
+fn mount_id(path: &Path) -> Option<u64> {
+    // A test of a kernel without `STATX_MNT_ID`.
+    #[cfg(test)]
+    if std::env::var_os(tests::NO_MNT_ID_ENV).is_some() {
+        return None;
+    }
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    let st = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID).ok()?;
+    (st.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(st.stx_mnt_id)
 }
 
 /// The device and the inode of `path` and of each of its parents. The
@@ -180,15 +252,36 @@ fn identities(path: &Path) -> Vec<(u64, u64)> {
         .collect()
 }
 
+#[cfg(test)]
+thread_local! {
+    /// A test runs this function after the read of the mount table.
+    static AFTER_TABLE: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// True when one of two resolved local paths contains the other through
 /// a bind mount. A bind mount shows one directory at two paths, thus a
 /// compare of the paths cannot find it. `None` means that the check is
 /// not possible, for example without the mount table.
 fn same_tree(a: &Path, b: &Path) -> Option<bool> {
+    let before = [mount_id(a), mount_id(b)];
     let table = std::fs::read("/proc/self/mountinfo")
         .inspect_err(|e| tracing::warn!("sync: cannot read the mount table: {e}"))
         .ok();
-    same_tree_in(table.as_deref(), a, b)
+    #[cfg(test)]
+    if let Some(f) = AFTER_TABLE.with(|h| h.borrow_mut().take()) {
+        f();
+    }
+    // A mount change after the read of the table makes the table old.
+    // The second read of the IDs and of the table finds the change.
+    let ids = [mount_id(a), mount_id(b)];
+    // Without the IDs, only a second read of the table finds the change.
+    let again = std::fs::read("/proc/self/mountinfo").ok();
+    if ids != before || again != table {
+        tracing::warn!("sync: the mounts changed during the overlap check");
+        return None;
+    }
+    same_tree_in(table.as_deref(), a, b, ids)
 }
 
 /// The check of [`same_tree`] with the mount table `table`.
@@ -197,14 +290,15 @@ fn same_tree(a: &Path, b: &Path) -> Option<bool> {
 /// path with the identities of the parents of the other path. It also
 /// compares the paths in the file systems from the mount table, because
 /// the parents of an alias are not the parents of its directory.
-fn same_tree_in(table: Option<&[u8]>, a: &Path, b: &Path) -> Option<bool> {
+/// `ids` are the mount IDs of `a` and `b` from [`mount_id`].
+fn same_tree_in(table: Option<&[u8]>, a: &Path, b: &Path, ids: [Option<u64>; 2]) -> Option<bool> {
     let (ia, ib) = (identities(a), identities(b));
     let by_id =
         ia.first().is_some_and(|i| ib.contains(i)) || ib.first().is_some_and(|i| ia.contains(i));
     if by_id {
         return Some(true);
     }
-    match (fs_key(table?, a), fs_key(table?, b)) {
+    match (fs_key(table?, a, ids[0]), fs_key(table?, b, ids[1])) {
         (Some((da, pa)), Some((db, pb))) => {
             Some(da == db && (pa.starts_with(&pb) || pb.starts_with(&pa)))
         }
@@ -522,7 +616,7 @@ impl Runner<'_> {
             // Without proof that the roots are separate, the job does
             // not start. A bind mount can hide an overlap.
             None => {
-                "the overlap check is not possible: /proc/self/mountinfo is not available or no mount contains a root"
+                "the overlap check is not possible: /proc/self/mountinfo is not available, or the visible mount of a root is not known"
             }
         };
         let e = OpError::Io {
@@ -825,12 +919,22 @@ impl Runner<'_> {
         if preview.is_empty() {
             // The user saw no entry below the directory, but it has
             // entries, also entries that the filter excludes. The
-            // directory stays. Count it as a skip.
-            if !self.is_empty_dir(&top) {
-                self.report.skipped += 1;
-                return Ok(());
+            // directory stays. Count it as a skip. A read error gives
+            // the error question.
+            loop {
+                match self.is_empty_dir(&top) {
+                    Ok(true) => return self.remove_empty_dir(root, rel),
+                    Ok(false) => {
+                        self.report.skipped += 1;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        if !self.ask(&e)? {
+                            return Ok(());
+                        }
+                    }
+                }
             }
-            return self.remove_empty_dir(root, rel);
         }
         let opts = WalkOptions {
             subdirs: true,
@@ -1001,16 +1105,19 @@ impl Runner<'_> {
         Ok(())
     }
 
-    /// True when the directory has no entry.
-    fn is_empty_dir(&self, loc: &Location) -> bool {
+    /// True when the directory has no entry. A directory that is gone
+    /// gives false, because the job has nothing to remove. Another read
+    /// error gives an error.
+    fn is_empty_dir(&self, loc: &Location) -> Result<bool, OpError> {
         // `read_dir` starts a task. It needs the context of the runtime.
         let _guard = self.rt.enter();
         let mut rx = loc.vfs.read_dir(&loc.path, DEFAULT_BATCH);
         loop {
             match self.rt.block_on(rx.recv()) {
-                None => return true,
+                None => return Ok(true),
                 Some(Ok(b)) if b.is_empty() => {}
-                Some(_) => return false,
+                Some(Ok(_)) | Some(Err(VfsError::NotFound(_))) => return Ok(false),
+                Some(Err(e)) => return Err(vfs_error("read", &loc.path)(e)),
             }
         }
     }
@@ -1024,8 +1131,15 @@ impl Runner<'_> {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
-            if !self.is_empty_dir(&loc) {
-                return Ok(());
+            match self.is_empty_dir(&loc) {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(e) => {
+                    if !self.ask(&e)? {
+                        return Ok(());
+                    }
+                    continue;
+                }
             }
             self.w.note(&loc.path);
             let result = if loc.is_local() {
@@ -1647,6 +1761,33 @@ mod tests {
         no_temp_files(f.r.path());
     }
 
+    // Issue 74: an archive root that is gone after the preview stops the
+    // job before the first change.
+    #[test]
+    fn archive_root_that_is_gone_stops_before_the_copies() {
+        let f = fx();
+        let zip = f.l.path().join("x.zip");
+        let archive = zip_with(&zip, "in_zip", b"hello");
+        put(f.r.path(), "other", "x");
+        let job = job_for(
+            &f,
+            archive,
+            Location::local(f.r.path()),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        assert!(job.rows.iter().any(|r| r.action == SyncAction::CopyRight));
+        fs::remove_file(&zip).unwrap();
+        let before = snapshot(f.r.path());
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(rep.stopped);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!((rep.done, rep.skipped), (0, 0));
+        assert!(h.log.is_empty(), "{:?}", h.log);
+        assert_eq!(snapshot(f.r.path()), before);
+    }
+
     #[test]
     fn rows_with_no_action_do_nothing() {
         let f = fx();
@@ -1938,6 +2079,69 @@ mod tests {
         let reads = vfs.reads.lock().unwrap();
         let below = f.r.path().join("D/sub");
         assert!(!reads.iter().any(|p| p.starts_with(&below)), "{reads:?}");
+    }
+
+    // Issue 80: a read error of a deleted directory without preview
+    // entries gives the error question. Retry, Skip and Stop.
+    #[test]
+    fn flat_directory_delete_shows_a_read_error() {
+        use std::os::unix::fs::PermissionsExt;
+        let mode =
+            |p: &Path, m: u32| fs::set_permissions(p, fs::Permissions::from_mode(m)).unwrap();
+        for answer in [ErrorChoice::Retry, ErrorChoice::Skip, ErrorChoice::Stop] {
+            let f = fx();
+            let d = f.r.path().join("D");
+            fs::create_dir(&d).unwrap();
+            let wo = WalkOptions {
+                subdirs: false,
+                ..WalkOptions::default()
+            };
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::local(f.r.path()),
+                opts(Direction::LeftToRight, true),
+                wo,
+            );
+            mode(&d, 0o000);
+            if fs::read_dir(&d).is_ok() {
+                mode(&d, 0o755);
+                eprintln!("the permissions have no effect: no test");
+                return;
+            }
+            let dir = d.clone();
+            let mut h = H {
+                on_error: Some(Box::new(move |_| {
+                    // The retry gives the read permission again.
+                    if answer == ErrorChoice::Retry {
+                        mode(&dir, 0o755);
+                    }
+                    answer
+                })),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            let stays = d.exists();
+            if stays {
+                mode(&d, 0o755);
+            }
+            assert_eq!(h.errors.len(), 1, "{answer:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("D"), "{:?}", h.errors);
+            match answer {
+                ErrorChoice::Retry => {
+                    assert!(!stays);
+                    assert_eq!((rep.done, rep.skipped, rep.stopped), (1, 0, false));
+                }
+                ErrorChoice::Skip => {
+                    assert!(stays);
+                    assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+                }
+                _ => {
+                    assert!(stays);
+                    assert!(rep.stopped);
+                }
+            }
+        }
     }
 
     // Issue 40: a delete of a directory and a delete of its child on the
@@ -2505,7 +2709,7 @@ mod tests {
 905 30 0:47 /t/a /tmp/b\\040m rw - tmpfs tmpfs rw
 906 22 8:1 /home/u /srv rw - ext4 /dev/sda1 rw
 ";
-        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), None);
         assert_eq!(key("/tmp/t"), Some(("0:47".into(), PathBuf::from("/t"))));
         assert_eq!(
             key("/tmp/b m/x"),
@@ -2513,7 +2717,62 @@ mod tests {
         );
         assert_eq!(key("/srv"), Some(("8:1".into(), PathBuf::from("/home/u"))));
         assert_eq!(key("/srvx"), Some(("8:1".into(), PathBuf::from("/srvx"))));
-        assert_eq!(fs_key(b"", Path::new("/x")), None);
+        assert_eq!(fs_key(b"", Path::new("/x"), None), None);
+    }
+
+    // Issue 72: a later mount at a parent hides an earlier mount below
+    // it. The mount table still lists the hidden mount.
+    #[test]
+    fn mount_table_ignores_a_hidden_mount() {
+        let table = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+40 22 0:50 / /x/y rw - tmpfs a rw
+41 22 0:51 /b /x rw - tmpfs b rw
+";
+        // Without the mount ID, the table does not tell which of the two
+        // mounts is visible.
+        let key = |p: &str, id| fs_key(table.as_bytes(), Path::new(p), id);
+        assert_eq!(key("/x/y/z", None), None);
+        assert_eq!(
+            key("/x/y", Some(41)),
+            Some(("0:51".into(), PathBuf::from("/b/y")))
+        );
+        assert_eq!(
+            key("/x/y/z", Some(41)),
+            Some(("0:51".into(), PathBuf::from("/b/y/z")))
+        );
+        assert_eq!(key("/a", None), Some(("8:1".into(), PathBuf::from("/a"))));
+        // Issue 89: an ID that the table does not list tells that the
+        // table is old. One candidate is then not a proof.
+        assert_eq!(key("/a", Some(999)), None);
+        assert_eq!(key("/x/y/z", Some(999)), None);
+        // Issue 88: the hidden mount has the later line.
+        let moved = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+41 22 0:51 /b /x rw - tmpfs b rw
+42 22 0:50 / /x/y rw - tmpfs a rw
+";
+        let key = |p: &str, id| fs_key(moved.as_bytes(), Path::new(p), id);
+        assert_eq!(key("/x/y/z", None), None);
+        assert_eq!(
+            key("/x/y/z", Some(41)),
+            Some(("0:51".into(), PathBuf::from("/b/y/z")))
+        );
+        // A mount on top of the hiding mount.
+        let table = format!("{table}43 41 0:52 / /x/y rw - tmpfs c rw\n");
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), None);
+        assert_eq!(key("/x/y/z"), None);
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), Some(43));
+        assert_eq!(key("/x/y/z"), Some(("0:52".into(), PathBuf::from("/z"))));
+        // A moved mount keeps its line before the line of its new parent.
+        let table = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+40 41 0:50 / /p/a rw - tmpfs a rw
+41 22 0:51 / /p rw - tmpfs b rw
+";
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), None);
+        assert_eq!(key("/p/a/f"), Some(("0:50".into(), PathBuf::from("/f"))));
+        assert_eq!(key("/p/b"), Some(("0:51".into(), PathBuf::from("/b"))));
     }
 
     // Issue 77: the mount table keeps the bytes of each path. A name that
@@ -2523,17 +2782,17 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let table = b"\
 1 0 8:1 / / rw - ext4 /dev/sda1 rw
-30 22 0:47 / /tmp rw - tmpfs tmpfs rw
+30 1 0:47 / /tmp rw - tmpfs tmpfs rw
 31 30 0:9 / /tmp/odd\xff rw - tmpfs tmpfs rw
 905 30 0:47 /t/\xfe /tmp/b rw - tmpfs tmpfs rw
 ";
         let raw = |b: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(b));
         assert_eq!(
-            fs_key(table, Path::new("/tmp/b/x")),
+            fs_key(table, Path::new("/tmp/b/x"), None),
             Some(("0:47".into(), raw(b"/t/\xfe/x")))
         );
         assert_eq!(
-            fs_key(table, &raw(b"/tmp/odd\xff/y")),
+            fs_key(table, &raw(b"/tmp/odd\xff/y"), None),
             Some(("0:9".into(), PathBuf::from("/y")))
         );
         // Without the mount table, the check cannot prove that two roots
@@ -2542,14 +2801,17 @@ mod tests {
         fs::create_dir(d.path().join("a")).unwrap();
         fs::create_dir(d.path().join("b")).unwrap();
         let (a, b) = (d.path().join("a"), d.path().join("b"));
-        assert_eq!(same_tree_in(None, &a, &b), None);
-        assert_eq!(same_tree_in(Some(table), &a, &b), Some(false));
-        assert_eq!(same_tree_in(None, d.path(), &a), Some(true));
+        assert_eq!(same_tree_in(None, &a, &b, [None, None]), None);
+        assert_eq!(same_tree_in(Some(table), &a, &b, [None, None]), Some(false));
+        assert_eq!(same_tree_in(None, d.path(), &a, [None, None]), Some(true));
     }
 
     /// The environment variable that gives the paths of the bind mount
     /// test to the child process.
     const BIND_ENV: &str = "TUIFILE_SYNC_BIND_TEST";
+
+    /// The environment variable that makes `mount_id` give `None`.
+    pub(super) const NO_MNT_ID_ENV: &str = "TUIFILE_SYNC_NO_MNT_ID";
 
     // Issue 41: a source alias of a target descendant through a bind
     // mount, and a target alias of a source ancestor. A bind mount
@@ -2560,7 +2822,6 @@ mod tests {
         if std::env::var_os(BIND_ENV).is_some() {
             return;
         }
-        let base = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
         let out = std::process::Command::new("unshare")
             .args(["-rm", "true"])
@@ -2569,24 +2830,30 @@ mod tests {
             eprintln!("unshare -rm is not available: no test");
             return;
         }
-        let out = std::process::Command::new("unshare")
-            .arg("-rm")
-            .arg(&exe)
-            .args([
-                "--exact",
-                "ops::sync::tests::bind_mount_child",
-                "--include-ignored",
-                "--nocapture",
-            ])
-            .env(BIND_ENV, base.path())
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && text.contains("1 passed"),
-            "{text}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        // Issue 90: the second run is a kernel without `STATX_MNT_ID`.
+        for no_id in [false, true] {
+            let base = tempfile::tempdir().unwrap();
+            let mut cmd = std::process::Command::new("unshare");
+            cmd.arg("-rm")
+                .arg(&exe)
+                .args([
+                    "--exact",
+                    "ops::sync::tests::bind_mount_child",
+                    "--include-ignored",
+                    "--nocapture",
+                ])
+                .env(BIND_ENV, base.path());
+            if no_id {
+                cmd.env(NO_MNT_ID_ENV, "1");
+            }
+            let out = cmd.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("1 passed"),
+                "no ID: {no_id}\n{text}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     /// The part of `bind_mount_alias_of_a_root_is_refused` in the mount
@@ -2622,37 +2889,180 @@ mod tests {
         bind(&empty, &odd);
         let table = fs::read("/proc/self/mountinfo").unwrap();
         assert!(table.windows(4).any(|w| w == b"odd\xff"));
+        // Issue 72: mount A at `hx/y`, then B at `hx`. B hides A.
+        let hx = base.join("hx");
+        fs::create_dir_all(hx.join("y")).unwrap();
+        // The path below the hidden mount must exist for `statx`.
+        fs::create_dir(t.join("y")).unwrap();
+        bind(&empty, &hx.join("y"));
+        bind(&t, &hx);
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        // Issue 90: without `STATX_MNT_ID`, the visible mount of an
+        // ambiguous path is not known. The overlap check then refuses.
+        let has_id = mount_id(&base).is_some();
+        if has_id {
+            assert!(fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))).is_some());
+            assert_eq!(
+                fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))),
+                fs_key(&table, &t.join("y"), mount_id(&t.join("y")))
+            );
+        } else {
+            assert_eq!(fs_key(&table, &hx.join("y"), None), None);
+        }
+        // Review of issue 72: a moved mount keeps its earlier line.
+        let (m, p, e2) = (base.join("m"), base.join("p"), base.join("e2"));
+        for d in [&m, &p, &e2] {
+            fs::create_dir(d).unwrap();
+        }
+        bind(&e2, &m);
+        bind(&t, &p);
+        let st = std::process::Command::new("mount")
+            .arg("--move")
+            .arg(&m)
+            .arg(p.join("other"))
+            .status()
+            .unwrap();
+        assert!(st.success());
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        assert!(fs_key(&table, &e2.join("x"), mount_id(&e2.join("x"))).is_some());
+        assert_eq!(
+            fs_key(&table, &p.join("other/x"), mount_id(&p.join("other/x"))),
+            fs_key(&table, &e2.join("x"), mount_id(&e2.join("x")))
+        );
         bind(&t.join("a"), &alias);
         bind(&t, &whole);
+        // Issue 73: an archive in a bind mount alias of the other root.
+        zip_with(&t.join("a/x.zip"), "in_zip", b"hello");
+        let zip = |p: PathBuf| {
+            let vfs = crate::ArchiveVfs::new(Location::local(p));
+            Location::new(Arc::new(vfs), "/")
+        };
+        let local = |p: &PathBuf| Location::local(p);
         let f = fx();
         let cases = [
             // The source is an alias of a descendant of the target.
-            (alias.clone(), t.clone(), Direction::LeftToRight),
-            (t.clone(), alias.clone(), Direction::RightToLeft),
+            (local(&alias), local(&t), Direction::LeftToRight),
+            (local(&t), local(&alias), Direction::RightToLeft),
             // The target is an alias of an ancestor of the source.
-            (t.join("a"), whole.clone(), Direction::LeftToRight),
-            (alias.clone(), whole.clone(), Direction::LeftToRight),
+            (local(&t.join("a")), local(&whole), Direction::LeftToRight),
+            (local(&alias), local(&whole), Direction::LeftToRight),
+            // The archive is in an alias of a descendant of the target.
+            (zip(alias.join("x.zip")), local(&t), Direction::LeftToRight),
+            (local(&t), zip(alias.join("x.zip")), Direction::RightToLeft),
+            // The target is an alias of the directory of the archive.
+            (
+                zip(t.join("a/x.zip")),
+                local(&alias),
+                Direction::LeftToRight,
+            ),
+            (
+                zip(whole.join("a/x.zip")),
+                local(&alias),
+                Direction::LeftToRight,
+            ),
         ];
         for (l, r, dir) in cases {
+            let name = format!("{} {}", l.display(), r.display());
             let job = job_for(
                 &f,
-                Location::local(&l),
-                Location::local(&r),
+                l.clone(),
+                r.clone(),
                 opts(dir, true),
                 WalkOptions::default(),
             );
             assert!(
                 job.rows.iter().any(|r| r.action != SyncAction::None),
-                "{l:?} {r:?}"
+                "{name}"
             );
             let before = snapshot(&t);
             let mut h = H::default();
             let rep = run(&f, &job, &mut h);
-            assert!(rep.stopped, "{l:?} {r:?}");
-            assert_eq!(h.errors.len(), 1, "{l:?} {r:?}: {:?}", h.errors);
+            assert!(rep.stopped, "{name}");
+            assert_eq!(h.errors.len(), 1, "{name}: {:?}", h.errors);
             assert!(h.errors[0].contains("contains"), "{:?}", h.errors);
-            assert_eq!(snapshot(&t), before, "{l:?} {r:?}");
+            assert_eq!(snapshot(&t), before, "{name}");
         }
+        // Issue 88: a move of an older mount over a newer sibling. The
+        // table lists the visible mount before the hidden mount.
+        let zipped = t.join("a/y/z.zip");
+        fs::create_dir_all(zipped.parent().unwrap()).unwrap();
+        zip_with(&zipped, "member", b"m");
+        let zip_bytes = fs::read(&zipped).unwrap();
+        let (stage, e3, x) = (base.join("stage"), base.join("e3"), base.join("x"));
+        for d in [&stage, &e3, &x.join("y")] {
+            fs::create_dir_all(d).unwrap();
+        }
+        bind(&t.join("a"), &stage);
+        bind(&e3, &x.join("y"));
+        let st = std::process::Command::new("mount")
+            .arg("--move")
+            .arg(&stage)
+            .arg(&x)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (m1, m2) = (
+                fs::metadata(x.join("y/z.zip")).unwrap(),
+                fs::metadata(&zipped).unwrap(),
+            );
+            assert_eq!((m1.dev(), m1.ino()), (m2.dev(), m2.ino()));
+        }
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        let key = |p: &Path| fs_key(&table, p, mount_id(p));
+        assert!(key(&zipped).is_some());
+        if has_id {
+            assert_eq!(key(&x.join("y/z.zip")), key(&zipped));
+        }
+        // Without the mount ID, the visible mount is not known.
+        assert_eq!(fs_key(&table, &x.join("y/z.zip"), None), None);
+        let job = job_for(
+            &f,
+            zip(x.join("y/z.zip")),
+            Location::local(&t),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let before = snapshot(&t);
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(rep.stopped);
+        assert_eq!((rep.done, h.errors.len()), (0, 1), "{:?}", h.errors);
+        assert_eq!(snapshot(&t), before);
+        assert_eq!(fs::read(&zipped).unwrap(), zip_bytes);
+        // Issue 89: a mount after the read of the mount table. The old
+        // table shows separate roots.
+        let r2 = base.join("round2-source");
+        fs::create_dir_all(r2.join("y")).unwrap();
+        fs::copy(&zipped, r2.join("y/z.zip")).unwrap();
+        let job = job_for(
+            &f,
+            zip(r2.join("y/z.zip")),
+            Location::local(&t),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let (src, dst) = (t.join("a"), r2.clone());
+        AFTER_TABLE.with(|h| {
+            *h.borrow_mut() = Some(Box::new(move || {
+                let st = std::process::Command::new("mount")
+                    .arg("--bind")
+                    .arg(&src)
+                    .arg(&dst)
+                    .status()
+                    .unwrap();
+                assert!(st.success());
+            }))
+        });
+        let before = snapshot(&t);
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(AFTER_TABLE.with(|h| h.borrow().is_none()), "no hook call");
+        assert!(rep.stopped, "{:?}", h.errors);
+        assert_eq!((rep.done, h.errors.len()), (0, 1), "{:?}", h.errors);
+        assert_eq!(snapshot(&t), before);
+        assert_eq!(fs::read(&zipped).unwrap(), zip_bytes);
         // Separate sibling roots below the bind mount stay valid.
         let job = job_for(
             &f,

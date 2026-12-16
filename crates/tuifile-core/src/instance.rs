@@ -455,6 +455,21 @@ mod tests {
         assert!(!path.exists());
     }
 
+    /// Wait until no process accepts connections on the socket `path`.
+    ///
+    /// Another test can start a process while the socket of this test is
+    /// open. The new process has a copy of the socket until it starts its
+    /// program. During this time, a connection to the socket succeeds.
+    fn wait_until_closed(path: &Path) {
+        for _ in 0..500 {
+            match UnixStream::connect(path) {
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return,
+                _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+            }
+        }
+        panic!("a process accepts connections on {}", path.display());
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn bind_replaces_old_socket() {
         let dir = tempfile::tempdir().unwrap();
@@ -462,8 +477,28 @@ mod tests {
         crate::ipc::prepare_socket_dir(&path).unwrap();
         // A socket file without a process.
         drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        wait_until_closed(&path);
         assert!(path.exists());
         assert!(Server::bind(&path).unwrap().is_some());
+    }
+
+    // Issue 75: a different process has a copy of the old socket for a
+    // short time, as a process that another test starts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_replaces_old_socket_after_a_copy_closes() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        crate::ipc::prepare_socket_dir(&path).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let fd = std::os::fd::OwnedFd::from(listener);
+        let mut child = std::process::Command::new("sleep")
+            .arg("0.3")
+            .stdin(std::process::Stdio::from(fd))
+            .spawn()
+            .unwrap();
+        wait_until_closed(&path);
+        assert!(Server::bind(&path).unwrap().is_some());
+        child.wait().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
