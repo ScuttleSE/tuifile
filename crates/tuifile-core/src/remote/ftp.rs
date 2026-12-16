@@ -235,6 +235,24 @@ fn looks_missing(message: &str) -> bool {
     .any(|k| m.contains(k))
 }
 
+/// True when a reply about `path` tells that the path is missing. A
+/// server can put the path in the reply. Thus the check removes the path
+/// and its name first. A reply that tells about a denial is not proof
+/// that the path is missing.
+fn says_missing(path: &Path, message: &str) -> bool {
+    let mut rest = message.to_string();
+    for part in [path.as_os_str(), path.file_name().unwrap_or_default()] {
+        if let Some(p) = part.to_str().filter(|p| !p.is_empty()) {
+            rest = rest.replace(p, "");
+        }
+    }
+    let lower = rest.to_ascii_lowercase();
+    let denied = ["denied", "permission", "not permitted"]
+        .iter()
+        .any(|k| lower.contains(k));
+    !denied && looks_missing(&rest)
+}
+
 /// True when the connection cannot be used again.
 fn is_lost(e: &FtpError) -> bool {
     match e {
@@ -247,11 +265,13 @@ fn is_lost(e: &FtpError) -> bool {
     }
 }
 
-fn map_error(path: &Path, e: FtpError, always_missing: bool) -> VfsError {
+pub(crate) fn map_error(path: &Path, e: FtpError, always_missing: bool) -> VfsError {
     match e {
         FtpError::UnexpectedResponse(r) if r.status != Status::NotAvailable => {
             let message = body_text(&r.body);
-            if r.status == Status::FileUnavailable && (always_missing || looks_missing(&message)) {
+            if r.status == Status::FileUnavailable
+                && (always_missing || says_missing(path, &message))
+            {
                 VfsError::NotFound(path.to_path_buf())
             } else {
                 VfsError::Remote {
@@ -1161,6 +1181,35 @@ mod tests {
     use crate::remote::test_server::{FtpOptions, FtpServer};
     use std::os::unix::fs::symlink;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Issue 101: a reply that gives the path of a denied directory does
+    // not prove that the directory is gone, also when the path contains
+    // "not found". A real "not found" reply still gives `NotFound`.
+    #[test]
+    fn echoed_path_does_not_hide_a_denial() {
+        let reply = |body: &str| {
+            FtpError::UnexpectedResponse(suppaftp::types::Response::new(
+                Status::FileUnavailable,
+                body.as_bytes().to_vec(),
+            ))
+        };
+        let denied = Path::new("/tmp/example/not found");
+        match map_error(
+            denied,
+            reply("550 /tmp/example/not found: Permission denied"),
+            false,
+        ) {
+            VfsError::Remote { message, .. } => assert!(message.contains("Permission denied")),
+            e => panic!("{e:?}"),
+        }
+        let missing = Path::new("/tmp/example/D");
+        let e = map_error(
+            missing,
+            reply("550 /tmp/example/D: No such file or directory"),
+            false,
+        );
+        assert!(matches!(e, VfsError::NotFound(_)), "{e:?}");
+    }
 
     struct Fake {
         passwords: StdMutex<Vec<String>>,

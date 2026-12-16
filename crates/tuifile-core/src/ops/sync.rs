@@ -2505,6 +2505,80 @@ mod tests {
         assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
     }
 
+    /// A VFS on the local disk. Each `remove_dir` keeps the directory and
+    /// gives the error of the FTP VFS for a 550 reply with `body`.
+    #[derive(Debug)]
+    struct FtpReply {
+        body: &'static str,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for FtpReply {
+        fn id(&self) -> &str {
+            "ftp-reply"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            let r = suppaftp::types::Response::new(
+                suppaftp::Status::FileUnavailable,
+                self.body.as_bytes().to_vec(),
+            );
+            Err(crate::remote::ftp::map_error(
+                p,
+                suppaftp::FtpError::UnexpectedResponse(r),
+                false,
+            ))
+        }
+    }
+
+    // Issue 101: an FTP reply that gives the name `not found` of a denied
+    // directory gives the error question. Skip counts one skip.
+    #[test]
+    fn denied_ftp_remove_of_a_directory_named_not_found_asks() {
+        let f = fx();
+        let d = f.r.path().join("not found");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let body = format!("550 {}: Permission denied", d.display());
+        let vfs = Arc::new(FtpReply {
+            body: Box::leak(body.into_boxed_str()),
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs, f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert!(h.errors[0].contains("Permission denied"), "{:?}", h.errors);
+        assert!(d.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+    }
+
     // Issue 80: a read error of a deleted directory without preview
     // entries gives the error question. Retry, Skip and Stop.
     #[test]
