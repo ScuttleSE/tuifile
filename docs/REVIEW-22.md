@@ -31,7 +31,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | N | Follow-ups from group L | #85, #86, #95 | [Merged PR #94](https://git.hemmalab.se/scuttle/tuifile/pulls/94) |
 | O | Follow-up from group M | #92 | [Merged PR #97](https://git.hemmalab.se/scuttle/tuifile/pulls/97) |
 | P | Follow-ups from group N | #93, #96, #98 | [Merged PR #97](https://git.hemmalab.se/scuttle/tuifile/pulls/97) |
-| Q | Follow-ups from PR #97 | #100, #101, #99 | `fix/review-22-upload-3` |
+| Q | Follow-ups from PR #97 | #100, #101, #99, #102 | `fix/review-22-upload-3` |
 
 ## Instructions for the independent reviewer
 
@@ -389,6 +389,7 @@ Ask Opus to review the changes to the sync job.
 | Medium | [#100](https://git.hemmalab.se/scuttle/tuifile/issues/100) Check the approved directory again on Retry. | Replace the directory during the error question. Check one changed-entry question. Skip keeps the replacement. |
 | Medium | [#101](https://git.hemmalab.se/scuttle/tuifile/issues/101) Do not find "not found" in an echoed path. | Use the real `map_error` with a denied directory named `not found`. Check one error and one skip. Check a real missing directory. |
 | Low | [#99](https://git.hemmalab.se/scuttle/tuifile/issues/99) Select a rule for the ambiguous 550 reply of vsftpd. | Give the reply for a missing directory. Check Skip and Retry against the rule. |
+| High | [#102](https://git.hemmalab.se/scuttle/tuifile/issues/102) Check each directory of a tree delete before its remove. | Replace a child during its error question. Replace a parent during the question of a later file. Skip keeps each replacement. |
 
 ## Checks and PR description
 

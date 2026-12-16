@@ -12,7 +12,13 @@ Group Q has issues 100, 101 and 99 on `fix/review-22-upload-3`.
 - `f443d7a` ftp: Do not find "not found" in the path of a reply (issue 101)
 - `6052381` sync: Ask about an ambiguous vsftpd remove reply (issue 99)
 - `1f8adba` ftp: Remove only the full path from a reply before the check (Opus review, issue 101)
-- This handoff.
+- `4d028fa` docs: Write the handoff of review group Q
+- `2742d72` ftp: Remove the name of a path from a reply before the check (review 1, point 3, issue 101)
+- `d69b92a` ftp: Do not take a denied MLST reply as a missing path (review 1, point 2, issue 100)
+- `eaf426a` sync: Check each directory of a tree delete before its remove (review 1, point 1, issue 102)
+- `e16b31b` ftp: Remove the path from a MLST reply before the denial check (Opus review, issue 100)
+- `eb5e079` sync: Read the parent state just after each file remove (Opus review, issue 102)
+- This update of the handoff.
 
 ## State
 
@@ -28,16 +34,23 @@ of issue 99 runs without end on the code before the fix of issue 100.
 Opus approved the first three commits. The fourth commit applies its
 finding 1 in a simpler form.
 
+The [first independent review](https://git.hemmalab.se/scuttle/tuifile/pulls/103#issuecomment-2840)
+found three more cases. The tree delete now compares each directory
+with its approved state. It reads the state of a parent again just
+after each remove in it (issue 102). A MLST reply about a denial is
+not proof that a path is missing. The FTP check removes the full path
+and the name of a path from a reply before the other checks.
+
 ## Open problems
 
-- Issue 102: The tree delete does not check a replaced empty subdirectory.
+- Another program can replace a directory between a remove in it and the next read of its state.
 - Without `STATX_MNT_ID`, a hidden mount on the path of a sync root stops the job.
 - A local sync stops when `/proc/self/mountinfo` is not available.
 - UAT 18 is pending.
 
 ## Next step
 
-The independent reviewer reviews the PR of group Q. Use the reviewer
+The independent reviewer does the second review of the PR of group Q. Use the reviewer
 instructions in `docs/REVIEW-22.md`. After the merge, select the next
 work with the user.
 

@@ -9,7 +9,7 @@
 lists the findings of the code review after milestone 20.
 The [plan for pull requests](REVIEW-22.md) gives the order and tests.
 Groups A through P are complete. Gitea merged [PR 97](https://git.hemmalab.se/scuttle/tuifile/pulls/97).
-Group Q (issues 100, 101 and 99) is in one PR on `fix/review-22-upload-3`.
+Group Q (issues 100, 101, 99 and 102) is in one PR on `fix/review-22-upload-3`.
 The [handoff](handoff/0118-review-22-group-q.md) gives the state.
 A reviewer reads the [reviewer handoff](handoff/0115-reviewer.md) and the
 [reviewer instructions](REVIEW-22.md#instructions-for-the-independent-reviewer).
