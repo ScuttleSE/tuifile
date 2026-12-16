@@ -11,6 +11,8 @@ Fix group N of `docs/REVIEW-22.md` (issues 85 and 86) on
 - `adb90ab` instance: Wait for an answer before a socket is active (fixes #86)
 - `f74efb8` instance: Pause between checks and bind outside the UI (refs #86)
 - This handoff.
+- `c5bb489` instance: Stop bind at its limit when the queue is full (fixes #95)
+- The update of this handoff after review 1.
 
 ## State
 
@@ -32,6 +34,14 @@ the pause was removed. The app calls `Server::bind` in a blocking task.
 The Opus review approved the fixes. The commit `f74efb8` applies its two
 medium findings. All checks pass.
 
+Review 1 found issue 95. A full queue of an old socket blocked the
+connect of `Server::bind` with no limit. Now `bind` connects without a
+wait. A full queue is the same as a check without an answer. The test
+`bind_stops_at_its_limit_when_the_queue_is_full` failed before the fix
+because `bind` did not stop in 5 seconds. The tests of issues 75 and 86
+stop the copy with an event and not with `sleep 0.3`. The Opus review
+approved the fix.
+
 ## Open problems
 
 - Issue 93: `remove_empty_dir` does not count a directory that stays as a skip.
@@ -41,7 +51,7 @@ medium findings. All checks pass.
 
 ## Next step
 
-The independent reviewer reviews the PR of group N. Use
+The independent reviewer reviews the PR of group N again from `c5bb489`. Use
 `docs/handoff/0112-reviewer.md` and the reviewer instructions in
 `docs/REVIEW-22.md`. After the merge, do group O on
 `fix/review-22-upload-3`.
