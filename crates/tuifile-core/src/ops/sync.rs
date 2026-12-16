@@ -933,7 +933,7 @@ impl Runner<'_> {
             // the error question.
             loop {
                 match self.dir_state(&top) {
-                    Ok(DirState::Empty) => return self.remove_empty_dir(root, rel),
+                    Ok(DirState::Empty) => return self.remove_empty_dir(root, rel, true),
                     // Another program removed the directory. The job
                     // skipped nothing.
                     Ok(DirState::Gone) => return Ok(()),
@@ -1005,9 +1005,9 @@ impl Runner<'_> {
                     continue;
                 }
             }
-            self.remove_empty_dir(root, &rel.join(p))?;
+            self.remove_empty_dir(root, &rel.join(p), false)?;
         }
-        self.remove_empty_dir(root, rel)
+        self.remove_empty_dir(root, rel, false)
     }
 
     /// Read the metadata of a target again, just before a delete.
@@ -1137,8 +1137,10 @@ impl Runner<'_> {
 
     /// Remove the directory `root/rel` when it is empty. A directory with
     /// an entry stays. This is not an error, because the filter or the
-    /// hidden option can exclude entries.
-    fn remove_empty_dir(&mut self, root: &Location, rel: &Path) -> Flow {
+    /// hidden option can exclude entries. Set `skip` to count a directory
+    /// that stays because of an entry as a skip. The flat delete of
+    /// `delete_dir` sets it, because it counts a full directory as a skip.
+    fn remove_empty_dir(&mut self, root: &Location, rel: &Path, skip: bool) -> Flow {
         let loc = at(root, rel);
         loop {
             if self.ctl.is_stopped() {
@@ -1146,7 +1148,11 @@ impl Runner<'_> {
             }
             match self.dir_state(&loc) {
                 Ok(DirState::Empty) => {}
-                Ok(DirState::Full | DirState::Gone) => return Ok(()),
+                Ok(DirState::Gone) => return Ok(()),
+                Ok(DirState::Full) => {
+                    self.report.skipped += usize::from(skip);
+                    return Ok(());
+                }
                 Err(e) => {
                     if !self.ask(&e)? {
                         return Ok(());
@@ -1171,6 +1177,7 @@ impl Runner<'_> {
                     if source.raw_os_error()
                         == Some(rustix::io::Errno::NOTEMPTY.raw_os_error()) =>
                 {
+                    self.report.skipped += usize::from(skip);
                     return Ok(());
                 }
                 Err(e) => {
@@ -2148,6 +2155,81 @@ mod tests {
         let rep = run(&f, &job, &mut h);
         assert!(!f.r.path().join("D").exists());
         assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 0, false));
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
+    }
+
+    /// A VFS on the local disk. The second `read_dir` of `dir` adds a
+    /// file to it first, as another program can do after a check.
+    #[derive(Debug)]
+    struct Filling {
+        dir: PathBuf,
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for Filling {
+        fn id(&self) -> &str {
+            "filling"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            use std::sync::atomic::Ordering;
+            if p == self.dir && self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
+                fs::write(p.join("late"), "late").unwrap();
+            }
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    // Issue 93: a directory without preview entries that gets an entry
+    // after the check of `delete_dir` stays and counts as a skip.
+    #[test]
+    fn flat_directory_delete_counts_a_late_entry_as_a_skip() {
+        let f = fx();
+        let d = f.r.path().join("D");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let vfs = Arc::new(Filling {
+            dir: d.clone(),
+            reads: Default::default(),
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs.clone(), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        assert!(job.contents[Path::new("D")].is_empty());
+        vfs.reads.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(d.join("late").exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
         assert!(h.errors.is_empty(), "{:?}", h.errors);
     }
 
