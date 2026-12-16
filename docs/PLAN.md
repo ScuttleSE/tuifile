@@ -1850,12 +1850,15 @@ These rules keep the data safe:
    the same for a missing and a denied directory. Then the
    job asks. After "Retry", it reads the metadata again. A tree delete
    compares each directory with its approved state before its remove.
-   After the job removes an entry in a directory, it reads the state of
-   that directory again. It does this only when the directory had its
-   approved state just before the remove. Another program can replace
-   the directory between that check and the read. Then the job does not
-   find the change. A change in a directory by another program gives a
-   question before the remove of the directory.
+   The job compares a directory with its approved state before its
+   first remove in it and after each question. A remove in a directory
+   changes its time. Thus the job reads the state of the directory again
+   before a question, before it goes to the next directory and at the
+   end. It does not read the state for each file, because each read can
+   be a round trip to a server. Another program can replace a directory
+   during the removes without a question. Then the job does not find the
+   change. A change in a directory by another program gives a question
+   before the remove of the directory.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
 6. A delete of a directory does not remove the entries that the filter

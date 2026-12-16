@@ -464,6 +464,9 @@ struct Runner<'a> {
     report: Report,
     /// The number of copies that failed or that the user skipped.
     problems: usize,
+    /// The number of questions. A tree delete checks a parent again
+    /// after a question, because a question can take a long time.
+    questions: usize,
 }
 
 /// Do the copies and the deletes of a sync plan.
@@ -488,6 +491,7 @@ pub fn run_sync(rt: &Handle, job: &SyncJob, ctl: &Control, h: &mut dyn Handler) 
         },
         report: Report::default(),
         problems: 0,
+        questions: 0,
     };
     if s.run().is_err() {
         s.report.stopped = true;
@@ -556,6 +560,7 @@ impl Runner<'_> {
         if self.ctl.is_stopped() {
             return Err(Stop);
         }
+        self.questions += 1;
         match self.w.error(e) {
             ErrorChoice::Retry => Ok(true),
             ErrorChoice::Skip | ErrorChoice::SkipAll => {
@@ -1067,9 +1072,14 @@ impl Runner<'_> {
     /// asks, also when another program replaced it. A parent with new
     /// entries is not empty and stays without a question.
     fn check_parent(&self, top: &Location, st: &mut TreeState, p: &Path) {
-        let Some(parent) = p.parent() else {
-            return;
-        };
+        if let Some(parent) = p.parent() {
+            self.check_parent_dir(top, st, parent);
+        }
+    }
+
+    /// Compare the directory `top/parent` with its approved state. A
+    /// directory that changed goes into `changed`.
+    fn check_parent_dir(&self, top: &Location, st: &mut TreeState, parent: &Path) {
         if st.changed.contains(parent) {
             return;
         }
@@ -1120,6 +1130,7 @@ impl Runner<'_> {
             let path = &loc.path;
             // The question shows the last state that the user saw.
             let seen = &*expected;
+            self.questions += 1;
             match self.w.ask_changed(|h| h.delete_changed(path, seen, &now)) {
                 ConflictChoice::Overwrite | ConflictChoice::OverwriteAll => *expected = now,
                 ConflictChoice::Stop => return Err(Stop),
@@ -1177,31 +1188,69 @@ impl Runner<'_> {
     /// about one entry cannot make the check of another entry old.
     ///
     /// `tree` gives the top of a tree delete, its path below `root` and
-    /// the state of its directories. Before each remove try, the job
-    /// compares the parent directory with its approved state. After each
-    /// remove, the job reads the state of an unchanged parent again.
+    /// the state of its directories. The job compares a parent with its
+    /// approved state before the first remove in it and after each
+    /// question. A remove in a parent changes its time. Thus the job reads
+    /// the state of the parent again before a question, before it goes to
+    /// the next parent and at the end. Each read of metadata can be a
+    /// round trip to a server, thus the job does not read the parent for
+    /// each file. Another program can replace a parent during the removes
+    /// without a question. Then the job does not find the change.
     fn delete_files(
         &mut self,
         root: &Location,
         items: Vec<(PathBuf, Entry)>,
         mut tree: Option<(&Location, &Path, &mut TreeState)>,
     ) -> Flow {
+        // The parent of the last file, the number of questions at its last
+        // check, and true when the job removed a file in it after the last
+        // read of its state.
+        let mut cur: Option<(PathBuf, usize, bool)> = None;
         for (rel, mut expected) in items {
             if self.ctl.is_stopped() {
                 return Err(Stop);
             }
             let loc = at(root, &rel);
             self.w.note(&loc.path);
+            let parent = tree.as_ref().and_then(|(_, top_rel, _)| {
+                rel.strip_prefix(top_rel)
+                    .ok()?
+                    .parent()
+                    .map(Path::to_path_buf)
+            });
+            if let Some((top, _, st)) = tree.as_mut()
+                && let Some(q) = &parent
+                && cur.as_ref().is_none_or(|(c, _, _)| c != q)
+            {
+                if let Some((c, _, true)) = &cur {
+                    self.read_approved(top, c, st);
+                }
+                self.check_parent_dir(top, st, q);
+                cur = Some((q.clone(), self.questions, false));
+            }
             // Check the entry before each try. An error question can take
             // a long time, and another program can change the entry.
             loop {
                 if let Check::Leave = self.recheck(&loc, &mut expected)? {
+                    // Another program changed the entry or removed it. It
+                    // can also have changed the parent.
+                    if let (Some((_, _, st)), Some(q)) = (tree.as_mut(), &parent) {
+                        st.changed.insert(q.clone());
+                    }
                     break;
                 }
-                if let Some((top, top_rel, st)) = tree.as_mut()
-                    && let Ok(p) = rel.strip_prefix(&**top_rel)
+                if let (Some((top, _, st)), Some((c, asked, dirty))) = (tree.as_mut(), cur.as_mut())
+                    && *asked != self.questions
                 {
-                    self.check_parent(top, st, p);
+                    if *dirty {
+                        // The job asked about this file. The state of the
+                        // parent can be old because of the job's removes.
+                        self.read_approved(top, c, st);
+                        *dirty = false;
+                    }
+                    let c = c.clone();
+                    self.check_parent_dir(top, st, &c);
+                    *asked = self.questions;
                 }
                 let result = if loc.is_local() {
                     remove_rel(&root.path, &rel, false, None, None, None)
@@ -1213,21 +1262,31 @@ impl Runner<'_> {
                 match result {
                     Ok(()) => {
                         self.report.done += 1;
-                        if let Some((top, top_rel, st)) = tree.as_mut()
-                            && let Some(parent) =
-                                rel.strip_prefix(&**top_rel).ok().and_then(Path::parent)
-                        {
-                            self.read_approved(top, parent, st);
+                        if let Some((_, _, dirty)) = cur.as_mut() {
+                            *dirty = true;
                         }
                         break;
                     }
                     Err(e) => {
+                        // Read the state of the parent before the question.
+                        // The check after the question then finds only
+                        // the changes of other programs.
+                        if let (Some((top, _, st)), Some((c, _, dirty))) =
+                            (tree.as_mut(), cur.as_mut())
+                            && *dirty
+                        {
+                            self.read_approved(top, c, st);
+                            *dirty = false;
+                        }
                         if !self.ask(&e)? {
                             break;
                         }
                     }
                 }
             }
+        }
+        if let (Some((top, _, st)), Some((c, _, true))) = (tree.as_mut(), &cur) {
+            self.read_approved(top, c, st);
         }
         Ok(())
     }
@@ -2961,6 +3020,80 @@ mod tests {
                 assert_eq!((rep.done, rep.skipped, rep.stopped), (1, 1, false));
             }
         }
+    }
+
+    /// A VFS on the local disk that counts the reads of metadata.
+    #[derive(Debug, Default)]
+    struct MetaCount {
+        reads: std::sync::atomic::AtomicUsize,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for MetaCount {
+        fn id(&self) -> &str {
+            "counting"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_file(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    // Issue 102, Opus review: the checks of the parents must not make a
+    // remote tree delete slow. Each read of metadata is a round trip to
+    // the server. A tree delete without errors reads the metadata of each
+    // file one time, and of each directory a small number of times.
+    #[test]
+    fn remote_tree_delete_reads_few_metadata() {
+        let f = fx();
+        for i in 0..50 {
+            put(f.r.path(), &format!("P/{i:02}"), "x");
+            put(f.r.path(), &format!("P/S/{i:02}"), "x");
+        }
+        let vfs = Arc::new(MetaCount::default());
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs.clone(), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        vfs.reads.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
+        assert_eq!((rep.done, rep.skipped), (102, 0));
+        assert!(!f.r.path().join("P").exists());
+        let reads = vfs.reads.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(reads <= 100 + 15, "{reads} reads of metadata");
     }
 
     // Issue 80: a read error of a deleted directory without preview
