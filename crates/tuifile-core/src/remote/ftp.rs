@@ -240,6 +240,13 @@ fn looks_missing(message: &str) -> bool {
 /// removes them first. A reply that tells about a denial is not proof
 /// that the path is missing.
 fn says_missing(path: &Path, message: &str) -> bool {
+    let rest = strip_path(path, message);
+    !says_denied(&rest) && looks_missing(&rest)
+}
+
+/// Remove the path and the name of `path` from a reply. Then the words
+/// of the path cannot change the check of the reply.
+fn strip_path(path: &Path, message: &str) -> String {
     // A server puts the full path or only the name in its reply, before a
     // colon or in quotes. A removal of the name in other places can
     // change the words of the reply.
@@ -256,7 +263,7 @@ fn says_missing(path: &Path, message: &str) -> bool {
             rest = rest.replace(&form, "");
         }
     }
-    !says_denied(&rest) && looks_missing(&rest)
+    rest
 }
 
 /// True when a reply tells about a denial.
@@ -286,7 +293,7 @@ pub(crate) fn map_error(path: &Path, e: FtpError, always_missing: bool) -> VfsEr
             // A command such as MLST gives 550 only for a missing path, but
             // a denial is not proof that the path is missing.
             let missing = if always_missing {
-                !says_denied(&message)
+                !says_denied(&strip_path(path, &message))
             } else {
                 says_missing(path, &message)
             };
@@ -1215,6 +1222,13 @@ mod tests {
         let p = Path::new("/tmp/example/D");
         let e = map_error(p, reply("550 Permission denied"), true);
         assert!(matches!(e, VfsError::Remote { .. }), "{e:?}");
+        let named = Path::new("/x/permission-notes.txt");
+        let e = map_error(
+            named,
+            reply("550 /x/permission-notes.txt: No such file"),
+            true,
+        );
+        assert!(matches!(e, VfsError::NotFound(_)), "{e:?}");
         for body in [
             "550 No such file or directory",
             "550 Could not get file status",
