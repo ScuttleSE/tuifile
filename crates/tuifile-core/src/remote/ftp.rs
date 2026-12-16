@@ -247,8 +247,8 @@ fn says_missing(path: &Path, message: &str) -> bool {
 /// Remove the path and the name of `path` from a reply. Then the words
 /// of the path cannot change the check of the reply.
 fn strip_path(path: &Path, message: &str) -> String {
-    // A server puts the full path or only the name in its reply: at the
-    // start, before a colon, or in quotes. A removal of the name in other
+    // A server puts the full path, a relative path or only the name in
+    // its reply: at the start, before a colon, or in quotes. A removal of the name in other
     // places can change the words of the reason, for example "found:" in
     // "File not found: /x/found".
     let mut rest = match path.to_str().filter(|p| !p.is_empty()) {
@@ -259,9 +259,21 @@ fn strip_path(path: &Path, message: &str) -> String {
         for form in [format!("'{name}'"), format!("\"{name}\"")] {
             rest = rest.replace(&form, "");
         }
-        let body = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == ' ' || c == '-');
-        if let Some(after) = body.strip_prefix(&format!("{name}:")) {
-            rest = after.to_string();
+        // Remove the code, for example "550 " or "550-". Then remove the
+        // name or a relative path that ends with the name, before a colon.
+        let body = match rest.as_bytes() {
+            [a, b, c, d, ..]
+                if [a, b, c].iter().all(|x| x.is_ascii_digit()) && matches!(d, b' ' | b'-') =>
+            {
+                &rest[4..]
+            }
+            _ => rest.as_str(),
+        };
+        let head = format!("{name}:");
+        if let Some(i) = body.find(&head)
+            && (i == 0 || (body[..i].ends_with('/') && !body[..i].contains(' ')))
+        {
+            rest = body[i + head.len()..].to_string();
         }
     }
     rest
@@ -1281,6 +1293,15 @@ mod tests {
             let p = PathBuf::from(format!("/x/{name}"));
             let e = map_error(&p, reply(&format!("550 File not found: /x/{name}")), false);
             assert!(matches!(e, VfsError::NotFound(_)), "{name}: {e:?}");
+        }
+        // A name that starts with digits, and a path relative to the
+        // working directory of the server.
+        for (path, body) in [
+            ("/x/2024-not found", "550 2024-not found: Operation failed"),
+            ("/x/sub/not found", "550 sub/not found: Operation failed"),
+        ] {
+            let e = map_error(Path::new(path), reply(body), false);
+            assert!(matches!(e, VfsError::Remote { .. }), "{path}: {e:?}");
         }
         // A reply with only the name of a denied directory.
         match map_error(denied, reply("550 not found: Operation forbidden"), false) {
