@@ -6,7 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through L are complete. Next: group M.** Check Gitea for the next PR.
+**Groups A through L are complete. Next: group M, then group N.** Check Gitea for the next PR.
+The [implementation handoff](handoff/0110-implementation-agent.md) tells how to start.
 The [reviewer handoff](handoff/0109-reviewer.md) gives the status after group L.
 Use the [implementation instructions](#instructions-for-the-implementation-agent) for the fixes.
 Each group has one pull request (PR). The letters identify groups, not
@@ -27,6 +28,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | K | Follow-ups from group I | #71, #67, #83 | [Merged PR #82](https://git.hemmalab.se/scuttle/tuifile/pulls/82) |
 | L | Follow-ups from group J and a test | #74, #73, #72, #80, #75, #88, #89, #90 | [Merged PR #87](https://git.hemmalab.se/scuttle/tuifile/pulls/87) |
 | M | Follow-ups from group K | #84, #81 | `fix/review-22-upload-2` |
+| N | Follow-ups from group L | #85, #86 | `fix/review-22-sync-3` |
 
 ## Instructions for the independent reviewer
 
@@ -176,6 +178,14 @@ each new defect. Do these steps for each round:
   hard links in one tree and in separate sources.
 - Start a test edit at a known event, for example when a file is gone.
   Do not count progress reports.
+- Group L failed two reviews on the mount table. The sequence of the
+  lines is not the sequence of the mounts, and the table can change
+  during the check. When the check cannot prove that two roots are
+  separate, refuse the job. Test a moved mount, a mount during the
+  check and a kernel without `STATX_MNT_ID`.
+- A test that passes on the old code does not prove a fix. Put the
+  defect back for a short time and show that the test fails. Post the
+  evidence on the issue.
 
 ## A. Local file operations
 
@@ -314,7 +324,7 @@ and [a test that can pass without an upload](https://git.hemmalab.se/scuttle/tui
 The [third review of PR 87](https://git.hemmalab.se/scuttle/tuifile/pulls/87#issuecomment-2659)
 confirmed the fixes for a moved mount (88) and a mount change during the check (89).
 The test also passed without mount IDs (90).
-Issues 85 and 86 remain open outside group M.
+Group N has issues 85 and 86.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
@@ -338,6 +348,16 @@ changes, because they change the move code.
 Issue 84 changes only a test. Thus its commit has no failing test
 before the fix. Instead, show that the new test fails when the job
 skips the Retry.
+
+## N. Follow-ups from group L
+
+Do this group after Gitea merges group M. Ask Opus to review the
+changes to the sync job.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Low | [#85](https://git.hemmalab.se/scuttle/tuifile/issues/85) Do not count a gone directory as a skip. | Remove a deleted directory without preview entries after the preview. Check that the report has no skip. |
+| Low | [#86](https://git.hemmalab.se/scuttle/tuifile/issues/86) Let `Server::bind` get a socket that a short process holds. | Give a copy of the old socket to a short process. Check that `Server::bind` gets the socket after the process stops. Do not replace an active instance. |
 
 ## Checks and PR description
 
