@@ -1935,20 +1935,15 @@ mod tests {
             ..Script::default()
         };
         let src = Location::new(Arc::new(vfs), &f);
-        let (_, s) = up(vec![src], e.remote("/"), Mode::Move, s).await;
+        let (r, s) = up(vec![src], e.remote("/"), Mode::Move, s).await;
+        assert!(!r.stopped, "{:?}", s.errors);
+        assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+        assert_eq!((r.done, r.skipped), (1, 0), "{:?}", s.errors);
         let target = e.r().join("f");
-        if target.exists() {
-            let mode = std::fs::metadata(&target).unwrap().mode() & 0o777;
-            let data = read(&target);
-            let expect = if data == "replacement-123456" {
-                0o600
-            } else {
-                0o644
-            };
-            assert_eq!(mode, expect, "{data:?} {:?}", s.errors);
-        }
-        if !f.exists() {
-            assert!(target.exists(), "{:?}", s.errors);
-        }
+        assert_eq!(read(&target), "replacement-123456");
+        let mode = std::fs::metadata(&target).unwrap().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert!(!f.exists());
+        assert!(temp_files(e.r()).is_empty());
     }
 }
