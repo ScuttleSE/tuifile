@@ -6,8 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through N are complete. Next: group O.** Check Gitea for the next PR.
-The [implementation handoff](handoff/0113-implementation-agent.md) tells how to start.
+**Groups A through N are complete. Next: group O, then group P.** Check Gitea for the next PR.
+The [implementation handoff](handoff/0116-implementation-agent.md) tells how to start.
 The [reviewer handoff](handoff/0115-reviewer.md) gives the status after group N.
 Use the [implementation instructions](#instructions-for-the-implementation-agent) for the fixes.
 Each group has one pull request (PR). The letters identify groups, not
@@ -30,6 +30,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | M | Follow-ups from group K | #84, #81 | [Merged PR #91](https://git.hemmalab.se/scuttle/tuifile/pulls/91) |
 | N | Follow-ups from group L | #85, #86, #95 | [Merged PR #94](https://git.hemmalab.se/scuttle/tuifile/pulls/94) |
 | O | Follow-up from group M | #92 | `fix/review-22-upload-3` |
+| P | Follow-up from group N | #93 | `fix/review-22-sync-4` |
 
 ## Instructions for the independent reviewer
 
@@ -368,6 +369,15 @@ Ask Opus to review the changes to the move code.
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
 | Low | [#92](https://git.hemmalab.se/scuttle/tuifile/issues/92) Keep the progress within the total when the source grows during a read. | Make the source longer during the read. Test Retry and Skip separately. Check each report with a known positive total for `bytes_done <= bytes_total`. |
+
+## P. Follow-up from group N
+
+Do this group after Gitea merges group O. Ask Opus to review the
+changes to the sync job.
+
+| Priority | Issue and scope | Required evidence |
+|---|---|---|
+| Low | [#93](https://git.hemmalab.se/scuttle/tuifile/issues/93) Count a directory that stays in `remove_empty_dir` as a skip. | Add an entry after the check of `delete_dir` and before the remove. Check that the report has one skip and that the directory stays. |
 
 ## Checks and PR description
 
