@@ -6,12 +6,8 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through P are complete. Group Q is in review.** Check Gitea for the next PR.
-The [group Q handoff](handoff/0118-review-22-group-q.md) gives the state.
-The [reviewer handoff](handoff/0115-reviewer.md) gives the status after group N.
-Use the [implementation instructions](#instructions-for-the-implementation-agent) for the fixes.
-Each group has one pull request (PR). The letters identify groups, not
-Gitea PR numbers. Check Gitea for the current state.
+**Gitea merged groups A through Q.** The [reviewer handoff](handoff/0119-reviewer.md) gives the results.
+The letters identify groups. Groups O and P share one pull request (PR).
 
 | Group | PR scope | Issues in commit order | Branch or merged PR |
 |---|---|---|---|
@@ -31,7 +27,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | N | Follow-ups from group L | #85, #86, #95 | [Merged PR #94](https://git.hemmalab.se/scuttle/tuifile/pulls/94) |
 | O | Follow-up from group M | #92 | [Merged PR #97](https://git.hemmalab.se/scuttle/tuifile/pulls/97) |
 | P | Follow-ups from group N | #93, #96, #98 | [Merged PR #97](https://git.hemmalab.se/scuttle/tuifile/pulls/97) |
-| Q | Follow-ups from PR #97 | #100, #101, #99, #102 | `fix/review-22-upload-3` |
+| Q | Follow-ups from PR #97 | #100, #101, #99, #102 | [Merged PR #103](https://git.hemmalab.se/scuttle/tuifile/pulls/103) |
 
 ## Instructions for the independent reviewer
 
