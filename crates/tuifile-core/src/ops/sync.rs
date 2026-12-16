@@ -232,6 +232,11 @@ fn only<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
 /// Use `STATX_MNT_ID`, not `STATX_MNT_ID_UNIQUE`. Only the old ID is the
 /// ID in the mount table.
 fn mount_id(path: &Path) -> Option<u64> {
+    // A test of a kernel without `STATX_MNT_ID`.
+    #[cfg(test)]
+    if std::env::var_os(tests::NO_MNT_ID_ENV).is_some() {
+        return None;
+    }
     use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
     let st = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID).ok()?;
     (st.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(st.stx_mnt_id)
@@ -2805,6 +2810,9 @@ mod tests {
     /// test to the child process.
     const BIND_ENV: &str = "TUIFILE_SYNC_BIND_TEST";
 
+    /// The environment variable that makes `mount_id` give `None`.
+    pub(super) const NO_MNT_ID_ENV: &str = "TUIFILE_SYNC_NO_MNT_ID";
+
     // Issue 41: a source alias of a target descendant through a bind
     // mount, and a target alias of a source ancestor. A bind mount
     // needs a mount namespace. The test starts itself in `unshare -rm`.
@@ -2814,7 +2822,6 @@ mod tests {
         if std::env::var_os(BIND_ENV).is_some() {
             return;
         }
-        let base = tempfile::tempdir().unwrap();
         let exe = std::env::current_exe().unwrap();
         let out = std::process::Command::new("unshare")
             .args(["-rm", "true"])
@@ -2823,24 +2830,30 @@ mod tests {
             eprintln!("unshare -rm is not available: no test");
             return;
         }
-        let out = std::process::Command::new("unshare")
-            .arg("-rm")
-            .arg(&exe)
-            .args([
-                "--exact",
-                "ops::sync::tests::bind_mount_child",
-                "--include-ignored",
-                "--nocapture",
-            ])
-            .env(BIND_ENV, base.path())
-            .output()
-            .unwrap();
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(
-            out.status.success() && text.contains("1 passed"),
-            "{text}\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
+        // Issue 90: the second run is a kernel without `STATX_MNT_ID`.
+        for no_id in [false, true] {
+            let base = tempfile::tempdir().unwrap();
+            let mut cmd = std::process::Command::new("unshare");
+            cmd.arg("-rm")
+                .arg(&exe)
+                .args([
+                    "--exact",
+                    "ops::sync::tests::bind_mount_child",
+                    "--include-ignored",
+                    "--nocapture",
+                ])
+                .env(BIND_ENV, base.path());
+            if no_id {
+                cmd.env(NO_MNT_ID_ENV, "1");
+            }
+            let out = cmd.output().unwrap();
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(
+                out.status.success() && text.contains("1 passed"),
+                "no ID: {no_id}\n{text}\n{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
     }
 
     /// The part of `bind_mount_alias_of_a_root_is_refused` in the mount
@@ -2884,11 +2897,18 @@ mod tests {
         bind(&empty, &hx.join("y"));
         bind(&t, &hx);
         let table = fs::read("/proc/self/mountinfo").unwrap();
-        assert!(fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))).is_some());
-        assert_eq!(
-            fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))),
-            fs_key(&table, &t.join("y"), mount_id(&t.join("y")))
-        );
+        // Issue 90: without `STATX_MNT_ID`, the visible mount of an
+        // ambiguous path is not known. The overlap check then refuses.
+        let has_id = mount_id(&base).is_some();
+        if has_id {
+            assert!(fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))).is_some());
+            assert_eq!(
+                fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))),
+                fs_key(&table, &t.join("y"), mount_id(&t.join("y")))
+            );
+        } else {
+            assert_eq!(fs_key(&table, &hx.join("y"), None), None);
+        }
         // Review of issue 72: a moved mount keeps its earlier line.
         let (m, p, e2) = (base.join("m"), base.join("p"), base.join("e2"));
         for d in [&m, &p, &e2] {
@@ -2992,7 +3012,9 @@ mod tests {
         let table = fs::read("/proc/self/mountinfo").unwrap();
         let key = |p: &Path| fs_key(&table, p, mount_id(p));
         assert!(key(&zipped).is_some());
-        assert_eq!(key(&x.join("y/z.zip")), key(&zipped));
+        if has_id {
+            assert_eq!(key(&x.join("y/z.zip")), key(&zipped));
+        }
         // Without the mount ID, the visible mount is not known.
         assert_eq!(fs_key(&table, &x.join("y/z.zip"), None), None);
         let job = job_for(
