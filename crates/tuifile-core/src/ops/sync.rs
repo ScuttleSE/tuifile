@@ -1181,6 +1181,19 @@ impl Runner<'_> {
                     return Ok(());
                 }
                 Err(e) => {
+                    // A remote VFS gives no error number for a directory
+                    // that is not empty. Read the directory again: an
+                    // entry or a gone directory is not an error.
+                    if !loc.is_local() {
+                        match self.dir_state(&loc) {
+                            Ok(DirState::Full) => {
+                                self.report.skipped += usize::from(skip);
+                                return Ok(());
+                            }
+                            Ok(DirState::Gone) => return Ok(()),
+                            Ok(DirState::Empty) | Err(_) => {}
+                        }
+                    }
                     if !self.ask(&e)? {
                         return Ok(());
                     }
@@ -2159,11 +2172,14 @@ mod tests {
     }
 
     /// A VFS on the local disk. The second `read_dir` of `dir` adds a
-    /// file to it first, as another program can do after a check.
+    /// file to it first, as another program can do after a check. When
+    /// `at_remove` is set, `remove_dir` adds the file instead, after the
+    /// last check.
     #[derive(Debug)]
     struct Filling {
         dir: PathBuf,
         reads: std::sync::atomic::AtomicUsize,
+        at_remove: bool,
     }
 
     #[async_trait::async_trait]
@@ -2180,7 +2196,7 @@ mod tests {
             n: usize,
         ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
             use std::sync::atomic::Ordering;
-            if p == self.dir && self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
+            if p == self.dir && !self.at_remove && self.reads.fetch_add(1, Ordering::SeqCst) == 1 {
                 fs::write(p.join("late"), "late").unwrap();
             }
             crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
@@ -2195,7 +2211,16 @@ mod tests {
             crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
         }
         async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            if p == self.dir && self.at_remove {
+                fs::write(p.join("late"), "late").unwrap();
+            }
             fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+        async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_file(p).map_err(|source| VfsError::Io {
                 path: p.to_path_buf(),
                 source,
             })
@@ -2216,6 +2241,7 @@ mod tests {
         let vfs = Arc::new(Filling {
             dir: d.clone(),
             reads: Default::default(),
+            at_remove: false,
         });
         let job = job_for(
             &f,
@@ -2231,6 +2257,45 @@ mod tests {
         assert!(d.join("late").exists());
         assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
         assert!(h.errors.is_empty(), "{:?}", h.errors);
+    }
+
+    // Issue 96: a remote `remove_dir` that finds a new entry gives no
+    // error question. The flat delete counts a skip. The tree delete
+    // does not.
+    #[test]
+    fn remote_remove_of_a_directory_with_a_late_entry_asks_nothing() {
+        for subdirs in [false, true] {
+            let f = fx();
+            let d = f.r.path().join("D");
+            fs::create_dir(&d).unwrap();
+            if subdirs {
+                fs::write(d.join("a"), "a").unwrap();
+            }
+            let wo = WalkOptions {
+                subdirs,
+                ..WalkOptions::default()
+            };
+            let vfs = Arc::new(Filling {
+                dir: d.clone(),
+                reads: Default::default(),
+                at_remove: true,
+            });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                wo,
+            );
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            assert!(h.errors.is_empty(), "{subdirs}: {:?}", h.errors);
+            assert_eq!(read(&d, "late").as_deref(), Some("late"));
+            assert!(!d.join("a").exists());
+            let want = if subdirs { (1, 0) } else { (0, 1) };
+            assert_eq!((rep.done, rep.skipped), want, "{subdirs}");
+            assert!(!rep.stopped);
+        }
     }
 
     // Issue 80: a read error of a deleted directory without preview
