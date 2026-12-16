@@ -406,7 +406,11 @@ impl<'a> Runner<'a> {
             self.remove_part(dst, &part);
             return Err(e);
         }
-        self.install(item, &part, dst, overwrite)
+        let flow = self.install(item, &part, dst, overwrite);
+        if !matches!(flow, Ok(Flow::Done)) {
+            self.progress.bytes_done = start;
+        }
+        flow
     }
 
     /// Write the data to the temporary file, check the size and set the
@@ -1049,10 +1053,16 @@ mod tests {
         /// first file is gone, give the second file a new modification
         /// time. Thus the edit comes after the move of the first file.
         touch_after: Option<(PathBuf, PathBuf)>,
+        /// The largest `bytes_done` and the last `bytes_total` of the
+        /// progress reports.
+        max_done: u64,
+        total: u64,
     }
 
     impl Handler for Script {
         fn progress(&mut self, p: &Progress) {
+            self.max_done = self.max_done.max(p.bytes_done);
+            self.total = p.bytes_total;
             if self.replace_first.contains(&p.current) {
                 match self.seen.take() {
                     None => self.seen = Some(p.current.clone()),
@@ -1944,6 +1954,82 @@ mod tests {
         let mode = std::fs::metadata(&target).unwrap().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert!(!f.exists());
+        assert!(temp_files(e.r()).is_empty());
+    }
+
+    /// A VFS that gives the calls to `inner`, but a rename always fails.
+    #[derive(Debug)]
+    struct NoRename(Arc<dyn Vfs>);
+
+    #[async_trait]
+    impl Vfs for NoRename {
+        fn id(&self) -> &str {
+            self.0.id()
+        }
+        fn server(&self) -> Option<String> {
+            self.0.server()
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            batch: usize,
+        ) -> tokio::sync::mpsc::Receiver<VfsResult<Vec<Entry>>> {
+            self.0.read_dir(p, batch)
+        }
+        async fn metadata(&self, p: &Path) -> VfsResult<Entry> {
+            self.0.metadata(p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            self.0.open_read(p).await
+        }
+        async fn remove_file(&self, p: &Path) -> VfsResult<()> {
+            self.0.remove_file(p).await
+        }
+        async fn rename(&self, from: &Path, _: &Path, _: bool) -> VfsResult<()> {
+            Err(VfsError::Io {
+                path: from.to_path_buf(),
+                source: std::io::Error::other("rename refused"),
+            })
+        }
+        async fn create_new(&self, p: &Path) -> VfsResult<Box<dyn VfsWriter>> {
+            self.0.create_new(p).await
+        }
+        async fn set_metadata(
+            &self,
+            p: &Path,
+            mtime: Option<std::time::SystemTime>,
+            mode: Option<u32>,
+        ) -> VfsResult<()> {
+            self.0.set_metadata(p, mtime, mode).await
+        }
+    }
+
+    // Issue 81: a failed rename does not count the bytes of a file again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_rename_counts_the_bytes_one_time() {
+        let e = env().await;
+        let f = e.l().join("f");
+        std::fs::write(&f, "12345").unwrap();
+        let s = Script {
+            retry_once: true,
+            error: Some(ErrorChoice::Skip),
+            ..Script::default()
+        };
+        let dest = Location::new(Arc::new(NoRename(Arc::clone(&e.vfs))), "/");
+        let (r, s) = up(vec![Location::local(&f)], dest, Mode::Move, s).await;
+        assert!(!r.stopped);
+        assert_eq!(s.errors.len(), 2, "{:?}", s.errors);
+        assert_eq!((r.done, r.skipped), (0, 1));
+        assert_eq!(s.total, 5);
+        assert!(s.max_done <= s.total, "{} > {}", s.max_done, s.total);
+        assert!(f.exists());
+        assert!(!e.r().join("f").exists());
         assert!(temp_files(e.r()).is_empty());
     }
 }
