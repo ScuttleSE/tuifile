@@ -269,9 +269,12 @@ fn strip_path(path: &Path, message: &str) -> String {
             }
             _ => rest.as_str(),
         };
+        // A relative path must be the end of the full path. Then it can
+        // contain spaces, but a reason that only contains the name stays.
         let head = format!("{name}:");
+        let full = path.to_str().unwrap_or_default();
         if let Some(i) = body.find(&head)
-            && (i == 0 || (body[..i].ends_with('/') && !body[..i].contains(' ')))
+            && (i == 0 || (body[..i].ends_with('/') && full.ends_with(&body[..i + name.len()])))
         {
             rest = body[i + head.len()..].to_string();
         }
@@ -1299,6 +1302,10 @@ mod tests {
         for (path, body) in [
             ("/x/2024-not found", "550 2024-not found: Operation failed"),
             ("/x/sub/not found", "550 sub/not found: Operation failed"),
+            (
+                "/x/my dir/not found",
+                "550 my dir/not found: Operation failed",
+            ),
         ] {
             let e = map_error(Path::new(path), reply(body), false);
             assert!(matches!(e, VfsError::Remote { .. }), "{path}: {e:?}");

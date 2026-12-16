@@ -3151,6 +3151,44 @@ mod tests {
         assert_eq!((rep.done, rep.skipped, rep.stopped), (2, 1, false));
     }
 
+    // Review 3 of PR 103: a server gives a relative path of a denied
+    // directory named `not found`, also with a space in the path. The job
+    // asks. Skip counts a skip.
+    #[test]
+    fn denied_ftp_remove_with_a_relative_path_asks() {
+        for body in [
+            "550 sub/not found: Operation failed",
+            "550 my dir/not found: Operation failed",
+        ] {
+            let f = fx();
+            let dir = if body.contains("my dir") {
+                "my dir"
+            } else {
+                "sub"
+            };
+            let d = f.r.path().join(dir).join("not found");
+            fs::create_dir_all(&d).unwrap();
+            let vfs = Arc::new(FtpReply { body, gone: false });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                WalkOptions::default(),
+            );
+            let mut h = H::default();
+            let rep = run(&f, &job, &mut h);
+            // The remove of `not found` fails. Its parent is then not empty.
+            assert_eq!(h.errors.len(), 1, "{body}: {:?}", h.errors);
+            assert!(d.exists(), "{body}");
+            assert_eq!(
+                (rep.done, rep.skipped, rep.stopped),
+                (0, 1, false),
+                "{body}"
+            );
+        }
+    }
+
     // Issue 80: a read error of a deleted directory without preview
     // entries gives the error question. Retry, Skip and Stop.
     #[test]
