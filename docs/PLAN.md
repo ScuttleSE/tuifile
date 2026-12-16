@@ -1848,7 +1848,10 @@ These rules keep the data safe:
    not recursive. On a remote VFS, some replies do not prove that a
    directory is gone. An example is the 550 reply of vsftpd, which is
    the same for a missing and a denied directory. Then the
-   job asks. After "Retry", it reads the metadata again.
+   job asks. After "Retry", it reads the metadata again. A tree delete
+   compares each directory with its approved state before its remove.
+   After the job removes an entry in a directory, it reads the state of
+   that directory again.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
 6. A delete of a directory does not remove the entries that the filter
