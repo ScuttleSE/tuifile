@@ -1243,13 +1243,18 @@ impl Runner<'_> {
                     && *asked != self.questions
                 {
                     if *dirty {
-                        // The job asked about this file. The state of the
-                        // parent can be old because of the job's removes.
-                        self.read_approved(top, c, st);
+                        // The job asked about this file, and it removed a
+                        // file in the parent before the question. Then the
+                        // job cannot know if the parent changed because of
+                        // its removes or because of another program. A read
+                        // now can take a replacement as the approved state.
+                        // Thus the remove of the parent asks.
+                        st.changed.insert(c.clone());
                         *dirty = false;
+                    } else {
+                        let c = c.clone();
+                        self.check_parent_dir(top, st, &c);
                     }
-                    let c = c.clone();
-                    self.check_parent_dir(top, st, &c);
                     *asked = self.questions;
                 }
                 let result = if loc.is_local() {
@@ -1490,6 +1495,8 @@ mod tests {
         conflicts: usize,
         errors: Vec<String>,
         conflict_answer: Option<ConflictChoice>,
+        /// The answers to the next questions, from the end.
+        conflict_answers: Option<Vec<ConflictChoice>>,
         error_answer: Option<ErrorChoice>,
         delete_answer: bool,
         delete_asked: usize,
@@ -1526,6 +1533,9 @@ mod tests {
         }
         fn conflict(&mut self, _: &Path, _: &Path) -> ConflictChoice {
             self.conflicts += 1;
+            if let Some(a) = self.conflict_answers.as_mut().and_then(Vec::pop) {
+                return a;
+            }
             self.conflict_answer.unwrap_or(ConflictChoice::Stop)
         }
         fn confirm_delete(&mut self, _: usize) -> bool {
@@ -3094,6 +3104,51 @@ mod tests {
         assert!(!f.r.path().join("P").exists());
         let reads = vfs.reads.load(std::sync::atomic::Ordering::SeqCst);
         assert!(reads <= 100 + 15, "{reads} reads of metadata");
+    }
+
+    // Issue 102, Opus review: the job removes `P/a`. `P/b` changed after
+    // the preview, thus it gets the changed-entry question. During the
+    // question, another program replaces `P` and moves `b` into it. The
+    // answer Delete removes `b`. The new `P` gets a question, and Skip
+    // keeps it.
+    #[test]
+    fn tree_delete_asks_about_a_parent_replaced_during_a_changed_question() {
+        let f = fx();
+        let parent = f.r.path().join("P");
+        let aside = f.r.path().join("aside");
+        put(f.r.path(), "P/a", "a");
+        put(f.r.path(), "P/b", "b");
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(Arc::new(MetaCount::default()), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        fs::write(parent.join("b"), "b is longer now").unwrap();
+        let (p, side) = (parent.clone(), aside.clone());
+        let mut asked = 0;
+        let mut h = H {
+            on_changed: Some(Box::new(move |_| {
+                asked += 1;
+                if asked == 1 {
+                    fs::rename(&p, &side).unwrap();
+                    fs::create_dir(&p).unwrap();
+                    fs::rename(side.join("b"), p.join("b")).unwrap();
+                    let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_234_567);
+                    fs::File::open(&p).unwrap().set_modified(t).unwrap();
+                }
+            })),
+            ..H::default()
+        };
+        // Delete for `b`, then Skip for `P`.
+        h.conflict_answers = Some(vec![ConflictChoice::Skip, ConflictChoice::Overwrite]);
+        let rep = run(&f, &job, &mut h);
+        assert!(h.errors.is_empty(), "{:?}", h.errors);
+        assert_eq!(h.conflicts, 2);
+        assert!(parent.exists(), "the replacement must stay");
+        assert!(!parent.join("b").exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (2, 1, false));
     }
 
     // Issue 80: a read error of a deleted directory without preview
