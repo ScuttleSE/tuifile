@@ -25,6 +25,55 @@ pub const MAX_PATHS: usize = 256;
 /// The time limit of a send and of the read of a request.
 const TIMEOUT: Duration = Duration::from_secs(2);
 
+/// The maximum time of [`Server::bind`] to get an answer from the
+/// instance socket. It is longer than [`TIMEOUT`], because the server
+/// serves one connection at a time.
+const BIND_WAIT: Duration = Duration::from_secs(3);
+
+/// The time of one check of [`Server::bind`].
+const PROBE: Duration = Duration::from_millis(100);
+
+/// Send a connection without data and wait for the answer of the
+/// server. True when the server answers. False when the connection
+/// closes without an answer or when no answer comes in [`PROBE`].
+fn answers(mut stream: UnixStream) -> io::Result<bool> {
+    stream.shutdown(std::net::Shutdown::Write)?;
+    stream.set_read_timeout(Some(PROBE))?;
+    let mut buf = [0u8; 1];
+    match stream.read(&mut buf) {
+        Ok(n) => Ok(n > 0),
+        Err(e)
+            if matches!(
+                e.kind(),
+                io::ErrorKind::WouldBlock
+                    | io::ErrorKind::TimedOut
+                    | io::ErrorKind::ConnectionReset
+            ) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Connect to `path` without a wait. A full queue gives an error of
+/// the kind `WouldBlock` and does not block. The stream that the
+/// function gives blocks.
+fn connect_now(path: &Path) -> io::Result<UnixStream> {
+    use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+    let addr = SocketAddrUnix::new(path)?;
+    let fd = rustix::net::socket_with(
+        AddressFamily::UNIX,
+        SocketType::STREAM,
+        SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+        None,
+    )?;
+    rustix::net::connect(&fd, &addr)?;
+    let stream = UnixStream::from(fd);
+    stream.set_nonblocking(false)?;
+    Ok(stream)
+}
+
 /// The answer of the tuifile that runs.
 const ANSWER: &str = "ok";
 
@@ -249,9 +298,41 @@ impl Server {
     ///
     /// `Ok(None)` tells that a different tuifile has the socket. An old
     /// socket file that no process accepts is removed first.
+    ///
+    /// A process that another thread starts has a copy of each open
+    /// socket until it starts its program. Then a connection to an old
+    /// socket succeeds, but no server answers. Thus the function sends a
+    /// check and waits for the answer of [`Server::next`]. Without an
+    /// answer, it connects again until [`BIND_WAIT`] is over. Then it
+    /// gives `Ok(None)`, because a slow instance can have the socket.
+    ///
+    /// A full queue of the socket does not block the function. It is
+    /// the same as a check without an answer. The function stops after
+    /// a maximum of [`BIND_WAIT`] and two times [`PROBE`].
     pub fn bind(path: &Path) -> io::Result<Option<Server>> {
+        Self::bind_with(path, &mut || {})
+    }
+
+    /// [`Server::bind`] that calls `on_probe` after each check without
+    /// an answer. The tests use it as an event.
+    fn bind_with(path: &Path, on_probe: &mut dyn FnMut()) -> io::Result<Option<Server>> {
         crate::ipc::prepare_socket_dir(path)?;
-        match UnixStream::connect(path) {
+        let end = std::time::Instant::now() + BIND_WAIT;
+        let result = loop {
+            let answered = match connect_now(path) {
+                Ok(s) => answers(s)?,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => false,
+                other => break other,
+            };
+            if answered || std::time::Instant::now() >= end {
+                return Ok(None);
+            }
+            on_probe();
+            // An older tuifile closes the check without an answer. The
+            // pause prevents a flood of connections.
+            std::thread::sleep(PROBE);
+        };
+        match result {
             Ok(_) => return Ok(None),
             Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
                 // Remove only a socket. Never remove a different file.
@@ -285,8 +366,8 @@ impl Server {
     /// The function answers `ok` to a correct request. A bad request,
     /// a too long request or a request that is too slow gives an error.
     /// The server continues after an error. A connection that closes
-    /// without data is a check of [`Server::bind`]. The function ignores
-    /// it.
+    /// without data is a check of [`Server::bind`]. The function answers
+    /// `ok` and waits for the next request.
     pub async fn next(&self) -> io::Result<OpenRequest> {
         loop {
             let (stream, _) = self.listener.accept().await?;
@@ -305,6 +386,9 @@ impl Server {
         let mut line = String::new();
         reader.read_line(&mut line).await?;
         if line.is_empty() {
+            // The answer to the check of `Server::bind`. The client can
+            // be gone. This is not an error.
+            let _ = write.write_all(format!("{ANSWER}\n").as_bytes()).await;
             return Ok(None);
         }
         if !line.ends_with('\n') {
@@ -330,6 +414,7 @@ impl Drop for Server {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn wire(p: &str) -> WirePath {
         WirePath::Text(p.to_string())
@@ -440,8 +525,7 @@ mod tests {
         let path = dir.path().join("s").join("i.sock");
         assert!(!send(&path, &OpenRequest::default()).unwrap());
         let server = Server::bind(&path).unwrap().unwrap();
-        // A second server does not get the socket.
-        assert!(Server::bind(&path).unwrap().is_none());
+        // `bind_keeps_an_active_instance` checks a second `bind`.
         let req = OpenRequest {
             paths: vec![wire("/tmp")],
             ..Default::default()
@@ -482,23 +566,151 @@ mod tests {
         assert!(Server::bind(&path).unwrap().is_some());
     }
 
-    // Issue 75: a different process has a copy of the old socket for a
-    // short time, as a process that another test starts.
+    /// Start a process that has a copy of the socket `fd`. The process
+    /// stops when the test drops the stdin of the child.
+    fn hold(fd: std::os::fd::OwnedFd) -> std::process::Child {
+        std::process::Command::new("cat")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::from(fd))
+            .spawn()
+            .unwrap()
+    }
+
+    // Issue 75: a different process had a copy of the old socket, as a
+    // process that another test starts. `bind` gets the socket after the
+    // copy closes. The test of issue 86 covers a copy during `bind`.
     #[tokio::test(flavor = "multi_thread")]
     async fn bind_replaces_old_socket_after_a_copy_closes() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("s").join("i.sock");
         crate::ipc::prepare_socket_dir(&path).unwrap();
         let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
-        let fd = std::os::fd::OwnedFd::from(listener);
-        let mut child = std::process::Command::new("sleep")
-            .arg("0.3")
-            .stdin(std::process::Stdio::from(fd))
-            .spawn()
-            .unwrap();
+        let mut child = hold(std::os::fd::OwnedFd::from(listener));
+        drop(child.stdin.take());
+        child.wait().unwrap();
         wait_until_closed(&path);
         assert!(Server::bind(&path).unwrap().is_some());
+    }
+
+    // Issue 86: `bind` gets the socket while a short process has a copy
+    // of the old socket. The copy accepts connections but never answers.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_waits_for_a_copy_of_an_old_socket() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        crate::ipc::prepare_socket_dir(&path).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let mut child = hold(std::os::fd::OwnedFd::from(listener));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        let bound = tokio::task::spawn_blocking(move || {
+            Server::bind_with(&p, &mut || {
+                let _ = tx.send(());
+            })
+            .unwrap()
+        });
+        // Release the copy only after a check got no answer.
+        rx.recv_timeout(BIND_WAIT).unwrap();
+        drop(child.stdin.take());
         child.wait().unwrap();
+        assert!(bound.await.unwrap().is_some());
+    }
+
+    // Issue 95: the queue of an old socket is full and no process
+    // accepts. `bind` must stop at its time limit and not block.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_stops_at_its_limit_when_the_queue_is_full() {
+        use rustix::net::{AddressFamily, SocketAddrUnix, SocketFlags, SocketType};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        crate::ipc::prepare_socket_dir(&path).unwrap();
+        let addr = SocketAddrUnix::new(&path).unwrap();
+        let listener = rustix::net::socket_with(
+            AddressFamily::UNIX,
+            SocketType::STREAM,
+            SocketFlags::CLOEXEC,
+            None,
+        )
+        .unwrap();
+        rustix::net::bind(&listener, &addr).unwrap();
+        rustix::net::listen(&listener, 0).unwrap();
+        let mut queued = Vec::new();
+        loop {
+            let c = rustix::net::socket_with(
+                AddressFamily::UNIX,
+                SocketType::STREAM,
+                SocketFlags::NONBLOCK | SocketFlags::CLOEXEC,
+                None,
+            )
+            .unwrap();
+            match rustix::net::connect(&c, &addr) {
+                Ok(()) => queued.push(c),
+                Err(rustix::io::Errno::AGAIN) => break,
+                Err(e) => panic!("{e}"),
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p = path.clone();
+        let worker = std::thread::spawn(move || {
+            let _ = tx.send(Server::bind(&p).map(|s| s.is_some()));
+        });
+        let result = rx.recv_timeout(BIND_WAIT + Duration::from_secs(2));
+        // Release a blocked `bind` so that the thread stops.
+        drop(listener);
+        drop(queued);
+        worker.join().unwrap();
+        assert!(!result.expect("bind did not stop at its limit").unwrap());
+        assert!(path.exists());
+    }
+
+    // Issue 86: a server that closes the check without an answer, as an
+    // older tuifile, keeps the socket. `bind` does not flood it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_keeps_a_server_that_does_not_answer() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        crate::ipc::prepare_socket_dir(&path).unwrap();
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let s = Arc::clone(&stop);
+        let old = std::thread::spawn(move || {
+            let mut n = 0;
+            while !s.load(std::sync::atomic::Ordering::SeqCst) {
+                match listener.accept() {
+                    Ok(_) => n += 1,
+                    Err(_) => std::thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            n
+        });
+        let p = path.clone();
+        let bound = tokio::task::spawn_blocking(move || Server::bind(&p).unwrap());
+        assert!(bound.await.unwrap().is_none());
+        stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let n = old.join().unwrap();
+        assert!(
+            n <= 2 * (BIND_WAIT.as_millis() / PROBE.as_millis()) as usize,
+            "{n}"
+        );
+        assert!(path.exists());
+    }
+
+    // Issue 86: the check of `bind` does not replace an active instance.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bind_keeps_an_active_instance() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s").join("i.sock");
+        let server = Server::bind(&path).unwrap().unwrap();
+        let task = tokio::spawn(async move { server.next().await.map(|_| ()) });
+        let p = path.clone();
+        let second = tokio::task::spawn_blocking(move || Server::bind(&p).unwrap().is_none());
+        assert!(second.await.unwrap());
+        assert!(!task.is_finished());
+        let p = path.clone();
+        let sent = tokio::task::spawn_blocking(move || send(&p, &OpenRequest::default()));
+        assert!(sent.await.unwrap().unwrap());
+        task.await.unwrap().unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
