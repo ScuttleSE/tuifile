@@ -6,9 +6,9 @@ priority. Nine have medium priority. The review used the source code.
 The workspace had 947 passing tests and one ignored test.
 The reviewers did not run the manual procedures in the issues.
 
-**Groups A through L are complete. Next: group M, then group N.** Check Gitea for the next PR.
+**Groups A through M are complete. Next: group N.** Check Gitea for the next PR.
 The [implementation handoff](handoff/0110-implementation-agent.md) tells how to start.
-The [reviewer handoff](handoff/0109-reviewer.md) gives the status after group L.
+The [reviewer handoff](handoff/0112-reviewer.md) gives the status after group M.
 Use the [implementation instructions](#instructions-for-the-implementation-agent) for the fixes.
 Each group has one pull request (PR). The letters identify groups, not
 Gitea PR numbers. Check Gitea for the current state.
@@ -27,7 +27,7 @@ Gitea PR numbers. Check Gitea for the current state.
 | J | Synchronization follow-ups | #44, #32, #41, #31, #40, #39, #77, #78, #79 | [Merged PR #76](https://git.hemmalab.se/scuttle/tuifile/pulls/76) |
 | K | Follow-ups from group I | #71, #67, #83 | [Merged PR #82](https://git.hemmalab.se/scuttle/tuifile/pulls/82) |
 | L | Follow-ups from group J and a test | #74, #73, #72, #80, #75, #88, #89, #90 | [Merged PR #87](https://git.hemmalab.se/scuttle/tuifile/pulls/87) |
-| M | Follow-ups from group K | #84, #81 | `fix/review-22-upload-2` |
+| M | Follow-ups from group K | #84, #81 | [Merged PR #91](https://git.hemmalab.se/scuttle/tuifile/pulls/91) |
 | N | Follow-ups from group L | #85, #86 | `fix/review-22-sync-3` |
 
 ## Instructions for the independent reviewer
@@ -310,7 +310,7 @@ disposable directories. Ask Opus to review each change to the sync job.
 
 The [second review of PR 82](https://git.hemmalab.se/scuttle/tuifile/pulls/82#issuecomment-2572)
 confirmed the fix for issue 83 with the test server in `crates/tuifile-core/src/ops/upload.rs`.
-Two separate issues remain: [progress after a failed rename](https://git.hemmalab.se/scuttle/tuifile/issues/81)
+Group M fixed two issues: [progress after a failed rename](https://git.hemmalab.se/scuttle/tuifile/issues/81)
 and [a test that can pass without an upload](https://git.hemmalab.se/scuttle/tuifile/issues/84).
 
 | Priority | Issue and scope | Required evidence |
@@ -336,9 +336,10 @@ Group N has issues 85 and 86.
 
 ## M. Follow-ups from group K
 
-Do this group after Gitea merges group L. Use the test server of
-`crates/tuifile-core/src/ops/upload.rs`. Ask Opus to review the
-changes, because they change the move code.
+The [review of PR 91](https://git.hemmalab.se/scuttle/tuifile/pulls/91#issuecomment-2694)
+confirmed both fixes and tested Skip and Stop at a late conflict.
+[Issue 92](https://git.hemmalab.se/scuttle/tuifile/issues/92) remains open for a separate PR.
+When the source grows, check each progress report against the total in that report.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
@@ -351,8 +352,7 @@ skips the Retry.
 
 ## N. Follow-ups from group L
 
-Do this group after Gitea merges group M. Ask Opus to review the
-changes to the sync job.
+Ask Opus to review the changes to the sync job.
 
 | Priority | Issue and scope | Required evidence |
 |---|---|---|
