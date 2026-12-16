@@ -267,10 +267,12 @@ fn same_tree(a: &Path, b: &Path) -> Option<bool> {
     if let Some(f) = AFTER_TABLE.with(|h| h.borrow_mut().take()) {
         f();
     }
-    // A mount change between the read of the table and `statx` makes
-    // the table old. The second read of the IDs finds the change.
+    // A mount change after the read of the table makes the table old.
+    // The second read of the IDs and of the table finds the change.
     let ids = [mount_id(a), mount_id(b)];
-    if ids != before {
+    // Without the IDs, only a second read of the table finds the change.
+    let again = std::fs::read("/proc/self/mountinfo").ok();
+    if ids != before || again != table {
         tracing::warn!("sync: the mounts changed during the overlap check");
         return None;
     }
