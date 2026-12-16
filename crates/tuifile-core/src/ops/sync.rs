@@ -908,7 +908,7 @@ impl Runner<'_> {
                 // directory is still a directory and not a link.
                 let top = root.join(&row.path);
                 if let Check::Go = self.recheck_kind(&top, walked)? {
-                    self.delete_dir(root, &row.path)?;
+                    self.delete_dir(root, &row.path, walked)?;
                 }
             } else {
                 self.delete_files(root, vec![(row.path.clone(), walked.clone())])?;
@@ -918,8 +918,9 @@ impl Runner<'_> {
     }
 
     /// Delete the entries of a directory that the tree walk finds with
-    /// the filter. Then remove the directories that are empty.
-    fn delete_dir(&mut self, root: &Location, rel: &Path) -> Flow {
+    /// the filter. Then remove the directories that are empty. `walked`
+    /// is the state of the directory that the user approved.
+    fn delete_dir(&mut self, root: &Location, rel: &Path, walked: &Entry) -> Flow {
         let top = at(root, rel);
         // A preview without subdirectories has no entries below the
         // directory. Then no entry below it is approved, and the job
@@ -930,16 +931,18 @@ impl Runner<'_> {
             // The user saw no entry below the directory, but it has
             // entries, also entries that the filter excludes. The
             // directory stays. Count it as a skip. A read error gives
-            // the error question.
+            // the error question. The job does not change the content
+            // of the directory. Thus its time must stay as in the preview.
+            let walked = Some(walked.clone());
             loop {
                 match self.dir_state(&top) {
-                    Ok(DirState::Empty) => return self.remove_empty_dir(root, rel, true),
+                    Ok(DirState::Empty) => return self.remove_empty_dir(root, rel, true, walked),
                     // Another program removed the directory. The job
                     // skipped nothing. A remote listing that gives
                     // `NotFound` does not prove it: `remove_empty_dir`
                     // tries the remove.
                     Ok(DirState::Gone) if top.is_local() => return Ok(()),
-                    Ok(DirState::Gone) => return self.remove_empty_dir(root, rel, true),
+                    Ok(DirState::Gone) => return self.remove_empty_dir(root, rel, true, walked),
                     Ok(DirState::Full) => {
                         self.report.skipped += 1;
                         return Ok(());
@@ -1008,9 +1011,9 @@ impl Runner<'_> {
                     continue;
                 }
             }
-            self.remove_empty_dir(root, &rel.join(p), false)?;
+            self.remove_empty_dir(root, &rel.join(p), false, None)?;
         }
-        self.remove_empty_dir(root, rel, false)
+        self.remove_empty_dir(root, rel, false, None)
     }
 
     /// Read the metadata of a target again, just before a delete.
@@ -1143,7 +1146,18 @@ impl Runner<'_> {
     /// hidden option can exclude entries. Set `skip` to count a directory
     /// that stays because of an entry as a skip. The flat delete of
     /// `delete_dir` sets it, because it counts a full directory as a skip.
-    fn remove_empty_dir(&mut self, root: &Location, rel: &Path, skip: bool) -> Flow {
+    ///
+    /// When `expected` has a value, check the metadata against it before
+    /// each try. Another program can replace the directory during an
+    /// error question. A changed directory gets the question of
+    /// `recheck`.
+    fn remove_empty_dir(
+        &mut self,
+        root: &Location,
+        rel: &Path,
+        skip: bool,
+        mut expected: Option<Entry>,
+    ) -> Flow {
         let loc = at(root, rel);
         loop {
             if self.ctl.is_stopped() {
@@ -1167,6 +1181,11 @@ impl Runner<'_> {
                     }
                     continue;
                 }
+            }
+            if let Some(e) = expected.as_mut()
+                && let Check::Leave = self.recheck(&loc, e)?
+            {
+                return Ok(());
             }
             self.w.note(&loc.path);
             let result = if loc.is_local() {
@@ -2321,13 +2340,16 @@ mod tests {
     /// with a permission error and keeps the directory. The next
     /// `read_dir` of `dir` then gives `NotFound`, as an FTP server can
     /// do for a denied listing. When `always` is set, each `read_dir` of
-    /// `dir` gives `NotFound`, as a real FTP server does.
-    #[derive(Debug)]
+    /// `dir` gives `NotFound`, as a real FTP server does. When `sticky`
+    /// is set, each `read_dir` of `dir` after the failed remove gives
+    /// `NotFound`.
+    #[derive(Debug, Default)]
     struct Denied {
         dir: PathBuf,
         denied: std::sync::atomic::AtomicBool,
         hide: std::sync::atomic::AtomicBool,
         always: std::sync::atomic::AtomicBool,
+        sticky: std::sync::atomic::AtomicBool,
     }
 
     #[async_trait::async_trait]
@@ -2367,6 +2389,9 @@ mod tests {
             use std::sync::atomic::Ordering;
             if p == self.dir && !self.denied.swap(true, Ordering::SeqCst) {
                 self.hide.store(true, Ordering::SeqCst);
+                if self.sticky.load(Ordering::SeqCst) {
+                    self.always.store(true, Ordering::SeqCst);
+                }
                 return Err(VfsError::Remote {
                     path: p.to_path_buf(),
                     message: "550 Permission denied".into(),
@@ -2400,8 +2425,7 @@ mod tests {
             let vfs = Arc::new(Denied {
                 dir: d.clone(),
                 denied: Default::default(),
-                hide: Default::default(),
-                always: Default::default(),
+                ..Denied::default()
             });
             let job = job_for(
                 &f,
@@ -2433,6 +2457,52 @@ mod tests {
                 assert_eq!((rep.done, rep.skipped), (1, 0), "{case}");
             }
         }
+    }
+
+    // Issue 100: after a failed remote remove, another program replaces
+    // the directory with a different empty directory. The listings give
+    // `NotFound`. A Retry reads the metadata again and asks about the
+    // changed directory. Skip keeps the replacement.
+    #[test]
+    fn retry_of_a_remote_remove_asks_about_a_replacement() {
+        let f = fx();
+        let d = f.r.path().join("D");
+        let aside = f.r.path().join("aside");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let vfs = Arc::new(Denied {
+            dir: d.clone(),
+            sticky: true.into(),
+            ..Denied::default()
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs.clone(), f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let (dir, side) = (d.clone(), aside.clone());
+        let mut h = H {
+            conflict_answer: Some(ConflictChoice::Skip),
+            on_error: Some(Box::new(move |_| {
+                fs::rename(&dir, &side).unwrap();
+                fs::create_dir(&dir).unwrap();
+                let t = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000);
+                fs::File::open(&dir).unwrap().set_modified(t).unwrap();
+                ErrorChoice::Retry
+            })),
+            ..H::default()
+        };
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert_eq!(h.conflicts, 1);
+        assert!(d.exists(), "the replacement must stay");
+        assert!(aside.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
     }
 
     // Issue 80: a read error of a deleted directory without preview
