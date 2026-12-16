@@ -1056,12 +1056,14 @@ mod tests {
         /// The largest `bytes_done` and the last `bytes_total` of the
         /// progress reports.
         max_done: u64,
+        last_done: u64,
         total: u64,
     }
 
     impl Handler for Script {
         fn progress(&mut self, p: &Progress) {
             self.max_done = self.max_done.max(p.bytes_done);
+            self.last_done = p.bytes_done;
             self.total = p.bytes_total;
             if self.replace_first.contains(&p.current) {
                 match self.seen.take() {
@@ -2028,6 +2030,7 @@ mod tests {
         assert_eq!((r.done, r.skipped), (0, 1));
         assert_eq!(s.total, 5);
         assert!(s.max_done <= s.total, "{} > {}", s.max_done, s.total);
+        assert_eq!(s.last_done, 5);
         assert!(f.exists());
         assert!(!e.r().join("f").exists());
         assert!(temp_files(e.r()).is_empty());
