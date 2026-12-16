@@ -438,8 +438,12 @@ impl<'a> Runner<'a> {
             }
             self.block(writer.write_all(&buf[..n]))
                 .map_err(OpError::io("write", &dst.path))?;
+            // Count only the scanned size. A source that grows fails the
+            // size check below, and the progress must not pass the total.
+            let size = item.entry.size();
+            let before = written.min(size);
             written += n as u64;
-            self.progress.bytes_done += n as u64;
+            self.progress.bytes_done += written.min(size) - before;
             self.h.progress(&self.progress);
         }
         self.block(writer.finish())
@@ -1058,6 +1062,9 @@ mod tests {
         max_done: u64,
         last_done: u64,
         total: u64,
+        /// Each report with a known positive total and more bytes done
+        /// than the total.
+        over: Vec<(u64, u64)>,
     }
 
     impl Handler for Script {
@@ -1065,6 +1072,9 @@ mod tests {
             self.max_done = self.max_done.max(p.bytes_done);
             self.last_done = p.bytes_done;
             self.total = p.bytes_total;
+            if p.bytes_total > 0 && p.bytes_done > p.bytes_total {
+                self.over.push((p.bytes_done, p.bytes_total));
+            }
             if self.replace_first.contains(&p.current) {
                 match self.seen.take() {
                     None => self.seen = Some(p.current.clone()),
@@ -1883,6 +1893,37 @@ mod tests {
         assert_eq!(errors.len(), 2, "{errors:?}");
         assert_eq!(read(e.r().join("d/x")), "changed and longer");
         assert_eq!(read(e.l().join("d/x")), "changed and longer edit");
+    }
+
+    // Issue 92: the progress stays within the total when the source
+    // grows during the read. Test Retry and Skip separately.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn progress_stays_within_the_total_when_the_source_grows() {
+        for retry in [true, false] {
+            let e = env().await;
+            let f = e.l().join("f");
+            std::fs::write(&f, "first").unwrap();
+            let s = Script {
+                retry_once: retry,
+                error: Some(ErrorChoice::Skip),
+                grow: Some(f.clone()),
+                ..Script::default()
+            };
+            let (r, s) = up(vec![Location::local(&f)], e.remote("/"), Mode::Move, s).await;
+            assert!(!r.stopped, "{:?}", s.errors);
+            assert_eq!(s.errors.len(), 1, "{:?}", s.errors);
+            assert!(s.over.is_empty(), "retry {retry}: {:?}", s.over);
+            if retry {
+                assert_eq!(read(e.r().join("f")), "changed and longer");
+                assert!(!f.exists());
+                assert_eq!((s.last_done, s.total), (18, 18));
+            } else {
+                assert!(!e.r().join("f").exists());
+                assert_eq!(read(&f), "changed and longer");
+                assert_eq!((s.last_done, s.total), (5, 5));
+            }
+            assert!(temp_files(e.r()).is_empty());
+        }
     }
 
     /// A local VFS that replaces the file `path` with the file `with`
