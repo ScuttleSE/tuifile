@@ -256,11 +256,15 @@ fn says_missing(path: &Path, message: &str) -> bool {
             rest = rest.replace(&form, "");
         }
     }
-    let lower = rest.to_ascii_lowercase();
-    let denied = ["denied", "permission", "not permitted", "forbidden"]
+    !says_denied(&rest) && looks_missing(&rest)
+}
+
+/// True when a reply tells about a denial.
+fn says_denied(message: &str) -> bool {
+    let m = message.to_ascii_lowercase();
+    ["denied", "permission", "not permitted", "forbidden"]
         .iter()
-        .any(|k| lower.contains(k));
-    !denied && looks_missing(&rest)
+        .any(|k| m.contains(k))
 }
 
 /// True when the connection cannot be used again.
@@ -279,9 +283,14 @@ pub(crate) fn map_error(path: &Path, e: FtpError, always_missing: bool) -> VfsEr
     match e {
         FtpError::UnexpectedResponse(r) if r.status != Status::NotAvailable => {
             let message = body_text(&r.body);
-            if r.status == Status::FileUnavailable
-                && (always_missing || says_missing(path, &message))
-            {
+            // A command such as MLST gives 550 only for a missing path, but
+            // a denial is not proof that the path is missing.
+            let missing = if always_missing {
+                !says_denied(&message)
+            } else {
+                says_missing(path, &message)
+            };
+            if r.status == Status::FileUnavailable && missing {
                 VfsError::NotFound(path.to_path_buf())
             } else {
                 VfsError::Remote {
@@ -1191,6 +1200,29 @@ mod tests {
     use crate::remote::test_server::{FtpOptions, FtpServer};
     use std::os::unix::fs::symlink;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    // Review of PR 103: a denied MLST reply is not proof that the path is
+    // missing, also with `always_missing`. Other 550 replies still give
+    // `NotFound`.
+    #[test]
+    fn denied_mlst_is_not_missing() {
+        let reply = |body: &str| {
+            FtpError::UnexpectedResponse(suppaftp::types::Response::new(
+                Status::FileUnavailable,
+                body.as_bytes().to_vec(),
+            ))
+        };
+        let p = Path::new("/tmp/example/D");
+        let e = map_error(p, reply("550 Permission denied"), true);
+        assert!(matches!(e, VfsError::Remote { .. }), "{e:?}");
+        for body in [
+            "550 No such file or directory",
+            "550 Could not get file status",
+        ] {
+            let e = map_error(p, reply(body), true);
+            assert!(matches!(e, VfsError::NotFound(_)), "{body}: {e:?}");
+        }
+    }
 
     // Issue 101: a reply that gives the path of a denied directory does
     // not prove that the directory is gone, also when the path contains

@@ -2674,6 +2674,50 @@ mod tests {
         assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
     }
 
+    // Review of PR 103, item 2: after a denied remove, the MLST reply
+    // `550 Permission denied` is not proof that the directory is gone.
+    // Retry gives a second question. Skip counts a skip.
+    #[test]
+    fn denied_metadata_after_a_retry_asks_again() {
+        let f = fx();
+        let d = f.r.path().join("D");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let vfs = Arc::new(Denied {
+            dir: d.clone(),
+            sticky: true.into(),
+            meta: true.into(),
+            ..Denied::default()
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs, f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let mut n = 0;
+        let mut h = H {
+            on_error: Some(Box::new(move |_| {
+                n += 1;
+                if n == 1 {
+                    ErrorChoice::Retry
+                } else {
+                    ErrorChoice::Skip
+                }
+            })),
+            ..H::default()
+        };
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 2, "{:?}", h.errors);
+        assert!(h.errors[1].contains("Permission denied"), "{:?}", h.errors);
+        assert!(d.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+    }
+
     // Issue 80: a read error of a deleted directory without preview
     // entries gives the error question. Retry, Skip and Stop.
     #[test]
