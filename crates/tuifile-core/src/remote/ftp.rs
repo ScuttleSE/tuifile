@@ -237,15 +237,15 @@ fn looks_missing(message: &str) -> bool {
 
 /// True when a reply about `path` tells that the path is missing. A
 /// server can put the path in the reply. Thus the check removes the path
-/// and its name first. A reply that tells about a denial is not proof
+/// first. A reply that tells about a denial is not proof
 /// that the path is missing.
 fn says_missing(path: &Path, message: &str) -> bool {
-    let mut rest = message.to_string();
-    for part in [path.as_os_str(), path.file_name().unwrap_or_default()] {
-        if let Some(p) = part.to_str().filter(|p| !p.is_empty()) {
-            rest = rest.replace(p, "");
-        }
-    }
+    // The client sends the full path. Thus a server puts the full path in
+    // its reply. A removal of the name alone can change the other words.
+    let rest = match path.to_str().filter(|p| !p.is_empty()) {
+        Some(p) => message.replace(p, ""),
+        None => message.to_string(),
+    };
     let lower = rest.to_ascii_lowercase();
     let denied = ["denied", "permission", "not permitted"]
         .iter()
@@ -1209,6 +1209,16 @@ mod tests {
             false,
         );
         assert!(matches!(e, VfsError::NotFound(_)), "{e:?}");
+        // A short name inside the words of the reply does not hide them.
+        for name in ["s", "such", "no", "found"] {
+            let p = PathBuf::from(format!("/x/{name}"));
+            let e = map_error(
+                &p,
+                reply(&format!("550 /x/{name}: No such file or directory")),
+                false,
+            );
+            assert!(matches!(e, VfsError::NotFound(_)), "{name}: {e:?}");
+        }
     }
 
     struct Fake {
