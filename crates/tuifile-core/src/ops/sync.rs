@@ -145,14 +145,14 @@ fn unescape(b: &[u8]) -> PathBuf {
 ///
 /// A later mount at the same point or at a parent of the point hides an
 /// earlier mount, but the table still lists it. The sequence of the
-/// lines is not always the sequence of the mounts, for example after a
-/// move. Thus the function starts at the root mount and goes from each
-/// mount to a child mount that contains the path. A move changes the
-/// parent of the mount. When two children contain the path, the later
-/// line is the mount on top. This is not correct after a move of a mount
-/// to a parent of the point of an earlier child of the same parent.
-/// `None` means that no mount contains the path.
-fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
+/// lines is not the sequence of the mounts, for example after a move.
+/// Thus the function uses `mnt`, the ID of the mount that contains the
+/// path, from [`mount_id`]. Without this ID, the function starts at the
+/// root mount and goes from each mount to the child mount that contains
+/// the path. When two children contain the path, one hides the other,
+/// but the table does not tell which. Then the function gives `None`.
+/// `None` also means that no mount contains the path.
+fn fs_key(table: &[u8], path: &Path, mnt: Option<u64>) -> Option<(String, PathBuf)> {
     struct Mount<'a> {
         id: &'a [u8],
         parent: &'a [u8],
@@ -160,7 +160,7 @@ fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
         root: PathBuf,
         point: PathBuf,
     }
-    let mounts: Vec<Mount> = table
+    let all: Vec<Mount> = table
         .split(|&c| c == b'\n')
         .filter_map(|line| {
             let mut f = line.split(|&c| c == b' ');
@@ -172,28 +172,40 @@ fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
                 point: unescape(f.next()?),
             })
         })
-        .filter(|m| path.starts_with(&m.point))
         .collect();
-    let all_ids: Vec<&[u8]> = table
-        .split(|&c| c == b'\n')
-        .filter_map(|l| l.split(|&c| c == b' ').next())
-        .collect();
-    // A root mount has a parent that the table does not list.
-    let mut best = mounts
-        .iter()
-        .rev()
-        .find(|m| m.parent == m.id || !all_ids.contains(&m.parent))?;
-    // The limit stops a loop in a damaged table.
-    for _ in 0..mounts.len() {
-        match mounts
-            .iter()
-            .rev()
-            .find(|m| m.parent == best.id && m.id != best.id)
-        {
-            Some(child) => best = child,
-            None => break,
+    let mounts: Vec<&Mount> = all.iter().filter(|m| path.starts_with(&m.point)).collect();
+    let by_id = mnt.and_then(|id| {
+        let id = id.to_string();
+        mounts.iter().copied().find(|m| m.id == id.as_bytes())
+    });
+    let best = match by_id {
+        Some(m) => m,
+        None => {
+            // A root mount has a parent that the table does not list.
+            // The visible mount is known only when each step has one
+            // candidate.
+            let mut best = only(
+                mounts
+                    .iter()
+                    .copied()
+                    .filter(|m| m.parent == m.id || !all.iter().any(|p| p.id == m.parent)),
+            )?;
+            // The limit stops a loop in a damaged table.
+            for _ in 0..mounts.len() {
+                let id = best.id;
+                let mut kids = mounts
+                    .iter()
+                    .copied()
+                    .filter(|m| m.parent == id && m.id != id)
+                    .peekable();
+                if kids.peek().is_none() {
+                    break;
+                }
+                best = only(kids)?;
+            }
+            best
         }
-    }
+    };
     let rest = path.strip_prefix(&best.point).ok()?;
     let p = if rest.as_os_str().is_empty() {
         best.root.clone()
@@ -201,6 +213,21 @@ fn fs_key(table: &[u8], path: &Path) -> Option<(String, PathBuf)> {
         best.root.join(rest)
     };
     Some((String::from_utf8_lossy(best.dev).into_owned(), p))
+}
+
+/// The only item of `it`. `None` when `it` has no item or more than one.
+fn only<T>(mut it: impl Iterator<Item = T>) -> Option<T> {
+    let first = it.next()?;
+    it.next().is_none().then_some(first)
+}
+
+/// The ID of the mount that contains `path`, from `statx`. The ID is the
+/// first field of the mount table. `None` means that the kernel does
+/// not give the ID.
+fn mount_id(path: &Path) -> Option<u64> {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    let st = statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID).ok()?;
+    (st.stx_mask & StatxFlags::MNT_ID.bits() != 0).then_some(st.stx_mnt_id)
 }
 
 /// The device and the inode of `path` and of each of its parents. The
@@ -237,7 +264,10 @@ fn same_tree_in(table: Option<&[u8]>, a: &Path, b: &Path) -> Option<bool> {
     if by_id {
         return Some(true);
     }
-    match (fs_key(table?, a), fs_key(table?, b)) {
+    match (
+        fs_key(table?, a, mount_id(a)),
+        fs_key(table?, b, mount_id(b)),
+    ) {
         (Some((da, pa)), Some((db, pb))) => {
             Some(da == db && (pa.starts_with(&pb) || pb.starts_with(&pa)))
         }
@@ -555,7 +585,7 @@ impl Runner<'_> {
             // Without proof that the roots are separate, the job does
             // not start. A bind mount can hide an overlap.
             None => {
-                "the overlap check is not possible: /proc/self/mountinfo is not available or no mount contains a root"
+                "the overlap check is not possible: /proc/self/mountinfo is not available, or the visible mount of a root is not known"
             }
         };
         let e = OpError::Io {
@@ -2648,7 +2678,7 @@ mod tests {
 905 30 0:47 /t/a /tmp/b\\040m rw - tmpfs tmpfs rw
 906 22 8:1 /home/u /srv rw - ext4 /dev/sda1 rw
 ";
-        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), None);
         assert_eq!(key("/tmp/t"), Some(("0:47".into(), PathBuf::from("/t"))));
         assert_eq!(
             key("/tmp/b m/x"),
@@ -2656,7 +2686,7 @@ mod tests {
         );
         assert_eq!(key("/srv"), Some(("8:1".into(), PathBuf::from("/home/u"))));
         assert_eq!(key("/srvx"), Some(("8:1".into(), PathBuf::from("/srvx"))));
-        assert_eq!(fs_key(b"", Path::new("/x")), None);
+        assert_eq!(fs_key(b"", Path::new("/x"), None), None);
     }
 
     // Issue 72: a later mount at a parent hides an earlier mount below
@@ -2668,24 +2698,44 @@ mod tests {
 40 22 0:50 / /x/y rw - tmpfs a rw
 41 22 0:51 /b /x rw - tmpfs b rw
 ";
-        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
-        assert_eq!(key("/x/y"), Some(("0:51".into(), PathBuf::from("/b/y"))));
+        // Without the mount ID, the table does not tell which of the two
+        // mounts is visible.
+        let key = |p: &str, id| fs_key(table.as_bytes(), Path::new(p), id);
+        assert_eq!(key("/x/y/z", None), None);
         assert_eq!(
-            key("/x/y/z"),
+            key("/x/y", Some(41)),
+            Some(("0:51".into(), PathBuf::from("/b/y")))
+        );
+        assert_eq!(
+            key("/x/y/z", Some(41)),
             Some(("0:51".into(), PathBuf::from("/b/y/z")))
         );
-        // A mount after the hiding mount is visible again.
-        let table = format!("{table}42 41 0:52 / /x/y rw - tmpfs c rw\n");
-        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        assert_eq!(key("/a", None), Some(("8:1".into(), PathBuf::from("/a"))));
+        // Issue 88: the hidden mount has the later line.
+        let moved = "\
+22 1 8:1 / / rw - ext4 /dev/sda1 rw
+41 22 0:51 /b /x rw - tmpfs b rw
+42 22 0:50 / /x/y rw - tmpfs a rw
+";
+        let key = |p: &str, id| fs_key(moved.as_bytes(), Path::new(p), id);
+        assert_eq!(key("/x/y/z", None), None);
+        assert_eq!(
+            key("/x/y/z", Some(41)),
+            Some(("0:51".into(), PathBuf::from("/b/y/z")))
+        );
+        // A mount on top of the hiding mount.
+        let table = format!("{table}43 41 0:52 / /x/y rw - tmpfs c rw\n");
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), None);
+        assert_eq!(key("/x/y/z"), None);
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), Some(43));
         assert_eq!(key("/x/y/z"), Some(("0:52".into(), PathBuf::from("/z"))));
-        assert_eq!(key("/x/w"), Some(("0:51".into(), PathBuf::from("/b/w"))));
         // A moved mount keeps its line before the line of its new parent.
         let table = "\
 22 1 8:1 / / rw - ext4 /dev/sda1 rw
 40 41 0:50 / /p/a rw - tmpfs a rw
 41 22 0:51 / /p rw - tmpfs b rw
 ";
-        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p));
+        let key = |p: &str| fs_key(table.as_bytes(), Path::new(p), None);
         assert_eq!(key("/p/a/f"), Some(("0:50".into(), PathBuf::from("/f"))));
         assert_eq!(key("/p/b"), Some(("0:51".into(), PathBuf::from("/b"))));
     }
@@ -2697,17 +2747,17 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         let table = b"\
 1 0 8:1 / / rw - ext4 /dev/sda1 rw
-30 22 0:47 / /tmp rw - tmpfs tmpfs rw
+30 1 0:47 / /tmp rw - tmpfs tmpfs rw
 31 30 0:9 / /tmp/odd\xff rw - tmpfs tmpfs rw
 905 30 0:47 /t/\xfe /tmp/b rw - tmpfs tmpfs rw
 ";
         let raw = |b: &[u8]| PathBuf::from(std::ffi::OsStr::from_bytes(b));
         assert_eq!(
-            fs_key(table, Path::new("/tmp/b/x")),
+            fs_key(table, Path::new("/tmp/b/x"), None),
             Some(("0:47".into(), raw(b"/t/\xfe/x")))
         );
         assert_eq!(
-            fs_key(table, &raw(b"/tmp/odd\xff/y")),
+            fs_key(table, &raw(b"/tmp/odd\xff/y"), None),
             Some(("0:9".into(), PathBuf::from("/y")))
         );
         // Without the mount table, the check cannot prove that two roots
@@ -2799,11 +2849,16 @@ mod tests {
         // Issue 72: mount A at `hx/y`, then B at `hx`. B hides A.
         let hx = base.join("hx");
         fs::create_dir_all(hx.join("y")).unwrap();
+        // The path below the hidden mount must exist for `statx`.
+        fs::create_dir(t.join("y")).unwrap();
         bind(&empty, &hx.join("y"));
         bind(&t, &hx);
         let table = fs::read("/proc/self/mountinfo").unwrap();
-        assert!(fs_key(&table, &hx.join("y")).is_some());
-        assert_eq!(fs_key(&table, &hx.join("y")), fs_key(&table, &t.join("y")));
+        assert!(fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))).is_some());
+        assert_eq!(
+            fs_key(&table, &hx.join("y"), mount_id(&hx.join("y"))),
+            fs_key(&table, &t.join("y"), mount_id(&t.join("y")))
+        );
         // Review of issue 72: a moved mount keeps its earlier line.
         let (m, p, e2) = (base.join("m"), base.join("p"), base.join("e2"));
         for d in [&m, &p, &e2] {
@@ -2819,10 +2874,10 @@ mod tests {
             .unwrap();
         assert!(st.success());
         let table = fs::read("/proc/self/mountinfo").unwrap();
-        assert!(fs_key(&table, &e2.join("x")).is_some());
+        assert!(fs_key(&table, &e2.join("x"), mount_id(&e2.join("x"))).is_some());
         assert_eq!(
-            fs_key(&table, &p.join("other/x")),
-            fs_key(&table, &e2.join("x"))
+            fs_key(&table, &p.join("other/x"), mount_id(&p.join("other/x"))),
+            fs_key(&table, &e2.join("x"), mount_id(&e2.join("x")))
         );
         bind(&t.join("a"), &alias);
         bind(&t, &whole);
@@ -2877,6 +2932,53 @@ mod tests {
             assert!(h.errors[0].contains("contains"), "{:?}", h.errors);
             assert_eq!(snapshot(&t), before, "{name}");
         }
+        // Issue 88: a move of an older mount over a newer sibling. The
+        // table lists the visible mount before the hidden mount.
+        let zipped = t.join("a/y/z.zip");
+        fs::create_dir_all(zipped.parent().unwrap()).unwrap();
+        zip_with(&zipped, "member", b"m");
+        let zip_bytes = fs::read(&zipped).unwrap();
+        let (stage, e3, x) = (base.join("stage"), base.join("e3"), base.join("x"));
+        for d in [&stage, &e3, &x.join("y")] {
+            fs::create_dir_all(d).unwrap();
+        }
+        bind(&t.join("a"), &stage);
+        bind(&e3, &x.join("y"));
+        let st = std::process::Command::new("mount")
+            .arg("--move")
+            .arg(&stage)
+            .arg(&x)
+            .status()
+            .unwrap();
+        assert!(st.success());
+        {
+            use std::os::unix::fs::MetadataExt;
+            let (m1, m2) = (
+                fs::metadata(x.join("y/z.zip")).unwrap(),
+                fs::metadata(&zipped).unwrap(),
+            );
+            assert_eq!((m1.dev(), m1.ino()), (m2.dev(), m2.ino()));
+        }
+        let table = fs::read("/proc/self/mountinfo").unwrap();
+        let key = |p: &Path| fs_key(&table, p, mount_id(p));
+        assert!(key(&zipped).is_some());
+        assert_eq!(key(&x.join("y/z.zip")), key(&zipped));
+        // Without the mount ID, the visible mount is not known.
+        assert_eq!(fs_key(&table, &x.join("y/z.zip"), None), None);
+        let job = job_for(
+            &f,
+            zip(x.join("y/z.zip")),
+            Location::local(&t),
+            opts(Direction::LeftToRight, true),
+            WalkOptions::default(),
+        );
+        let before = snapshot(&t);
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert!(rep.stopped);
+        assert_eq!((rep.done, h.errors.len()), (0, 1), "{:?}", h.errors);
+        assert_eq!(snapshot(&t), before);
+        assert_eq!(fs::read(&zipped).unwrap(), zip_bytes);
         // Separate sibling roots below the bind mount stay valid.
         let job = job_for(
             &f,

@@ -1877,9 +1877,13 @@ These rules keep the data safe:
    inode of each root with the parents of the other root. It compares
    the paths in the file systems from `/proc/self/mountinfo`. Thus a
    bind mount cannot hide an overlap. The check keeps the bytes of the
-   paths in the mount table. When the mount table is not available, or
-   when no mount contains a root, the job does not start. This can occur
-   in a container without `/proc`. Refuse a
+   paths in the mount table. A later mount can hide an earlier mount.
+   Thus the check gets the ID of the visible mount of each root from
+   `statx`. Without this ID, the check follows the parent of each mount.
+   When the visible mount is not known, the job does not start. When the
+   mount table is not available, or when no mount contains a root, the
+   job does not start. This can occur in a container without `/proc`.
+   Refuse a
    delete of a directory with a copy into the same directory. Then the
    job does no write and no delete.
 10. With Verify, a local copy uses `check_content` of
