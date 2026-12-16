@@ -1183,16 +1183,15 @@ impl Runner<'_> {
                 Err(e) => {
                     // A remote VFS gives no error number for a directory
                     // that is not empty. Read the directory again: an
-                    // entry or a gone directory is not an error.
-                    if !loc.is_local() {
-                        match self.dir_state(&loc) {
-                            Ok(DirState::Full) => {
-                                self.report.skipped += usize::from(skip);
-                                return Ok(());
-                            }
-                            Ok(DirState::Gone) => return Ok(()),
-                            Ok(DirState::Empty) | Err(_) => {}
-                        }
+                    // entry is not an error. A listing that gives
+                    // `NotFound` does not prove that the directory is
+                    // gone, for example after a denied FTP listing. Then
+                    // the job asks about the remove error.
+                    if !loc.is_local()
+                        && let Ok(DirState::Full) = self.dir_state(&loc)
+                    {
+                        self.report.skipped += usize::from(skip);
+                        return Ok(());
                     }
                     if !self.ask(&e)? {
                         return Ok(());
@@ -2295,6 +2294,108 @@ mod tests {
             let want = if subdirs { (1, 0) } else { (0, 1) };
             assert_eq!((rep.done, rep.skipped), want, "{subdirs}");
             assert!(!rep.stopped);
+        }
+    }
+
+    /// A VFS on the local disk. The first `remove_dir` of `dir` fails
+    /// with a permission error and keeps the directory. The next
+    /// `read_dir` of `dir` then gives `NotFound`, as an FTP server can
+    /// do for a denied listing.
+    #[derive(Debug)]
+    struct Denied {
+        dir: PathBuf,
+        denied: std::sync::atomic::AtomicBool,
+        hide: std::sync::atomic::AtomicBool,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::vfs::Vfs for Denied {
+        fn id(&self) -> &str {
+            "denied"
+        }
+        fn is_writable(&self) -> bool {
+            true
+        }
+        fn read_dir(
+            &self,
+            p: &Path,
+            n: usize,
+        ) -> tokio::sync::mpsc::Receiver<crate::vfs::VfsResult<Vec<Entry>>> {
+            use std::sync::atomic::Ordering;
+            if p == self.dir && self.hide.swap(false, Ordering::SeqCst) {
+                let (tx, rx) = tokio::sync::mpsc::channel(1);
+                tx.try_send(Err(VfsError::NotFound(p.to_path_buf())))
+                    .unwrap();
+                return rx;
+            }
+            crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
+        }
+        async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
+        }
+        async fn open_read(
+            &self,
+            p: &Path,
+        ) -> crate::vfs::VfsResult<Box<dyn tokio::io::AsyncRead + Send + Unpin>> {
+            crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
+        }
+        async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            use std::sync::atomic::Ordering;
+            if p == self.dir && !self.denied.swap(true, Ordering::SeqCst) {
+                self.hide.store(true, Ordering::SeqCst);
+                return Err(VfsError::Remote {
+                    path: p.to_path_buf(),
+                    message: "550 Permission denied".into(),
+                });
+            }
+            fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+    }
+
+    // Issue 98: a failed remote remove followed by a listing that gives
+    // `NotFound` does not prove that the directory is gone. The job
+    // asks about the remove error. Skip keeps the directory and counts
+    // a skip. Retry removes it.
+    #[test]
+    fn failed_remote_remove_with_a_hidden_listing_asks() {
+        for answer in [ErrorChoice::Skip, ErrorChoice::Retry] {
+            let f = fx();
+            let d = f.r.path().join("D");
+            fs::create_dir(&d).unwrap();
+            let wo = WalkOptions {
+                subdirs: false,
+                ..WalkOptions::default()
+            };
+            let vfs = Arc::new(Denied {
+                dir: d.clone(),
+                denied: Default::default(),
+                hide: Default::default(),
+            });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                wo,
+            );
+            let mut h = H {
+                error_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.errors.len(), 1, "{answer:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("Permission denied"), "{:?}", h.errors);
+            assert!(!rep.stopped);
+            if answer == ErrorChoice::Skip {
+                assert!(d.exists());
+                assert_eq!((rep.done, rep.skipped), (0, 1));
+            } else {
+                assert!(!d.exists());
+                assert_eq!((rep.done, rep.skipped), (1, 0));
+            }
         }
     }
 
