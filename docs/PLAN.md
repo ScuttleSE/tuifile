@@ -1845,7 +1845,10 @@ These rules keep the data safe:
    the question gives a new question. After "Retry" in an error
    question, the job checks the entry again with the last state that
    the user approved. The delete of a file or a link is
-   not recursive.
+   not recursive. On a remote VFS, some replies do not prove that a
+   directory is gone. An example is the 550 reply of vsftpd, which is
+   the same for a missing and a denied directory. Then the
+   job asks. After "Retry", it reads the metadata again.
 4. Never write to an archive. Never delete in an archive.
 5. Never follow a link in a delete.
 6. A delete of a directory does not remove the entries that the filter

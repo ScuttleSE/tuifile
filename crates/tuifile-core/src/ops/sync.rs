@@ -2506,10 +2506,12 @@ mod tests {
     }
 
     /// A VFS on the local disk. Each `remove_dir` keeps the directory and
-    /// gives the error of the FTP VFS for a 550 reply with `body`.
+    /// gives the error of the FTP VFS for a 550 reply with `body`. When
+    /// `gone` is set, another program removes the directory first.
     #[derive(Debug)]
     struct FtpReply {
         body: &'static str,
+        gone: bool,
     }
 
     #[async_trait::async_trait]
@@ -2537,6 +2539,9 @@ mod tests {
             crate::vfs::Vfs::open_read(&crate::vfs::LocalVfs, p).await
         }
         async fn remove_dir(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            if self.gone {
+                let _ = fs::remove_dir(p);
+            }
             let r = suppaftp::types::Response::new(
                 suppaftp::Status::FileUnavailable,
                 self.body.as_bytes().to_vec(),
@@ -2563,6 +2568,7 @@ mod tests {
         let body = format!("550 {}: Permission denied", d.display());
         let vfs = Arc::new(FtpReply {
             body: Box::leak(body.into_boxed_str()),
+            gone: false,
         });
         let job = job_for(
             &f,
@@ -2577,6 +2583,48 @@ mod tests {
         assert!(h.errors[0].contains("Permission denied"), "{:?}", h.errors);
         assert!(d.exists());
         assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
+    }
+
+    // Issue 99: vsftpd gives the same 550 reply for a missing directory
+    // and for a denied directory. The job cannot know that the directory
+    // is gone, thus it asks. Skip counts a skip. Retry reads the
+    // metadata again, finds no directory and asks nothing more.
+    #[test]
+    fn ambiguous_vsftpd_reply_for_a_gone_directory_asks_one_time() {
+        for answer in [ErrorChoice::Skip, ErrorChoice::Retry] {
+            let f = fx();
+            let d = f.r.path().join("D");
+            fs::create_dir(&d).unwrap();
+            let wo = WalkOptions {
+                subdirs: false,
+                ..WalkOptions::default()
+            };
+            let vfs = Arc::new(FtpReply {
+                body: "550 Remove directory operation failed.",
+                gone: true,
+            });
+            let job = job_for(
+                &f,
+                Location::local(f.l.path()),
+                Location::new(vfs, f.r.path()),
+                opts(Direction::LeftToRight, true),
+                wo,
+            );
+            let mut h = H {
+                error_answer: Some(answer),
+                ..H::default()
+            };
+            let rep = run(&f, &job, &mut h);
+            assert_eq!(h.errors.len(), 1, "{answer:?}: {:?}", h.errors);
+            assert!(h.errors[0].contains("Remove directory operation failed"));
+            assert!(!d.exists());
+            let want = if answer == ErrorChoice::Skip { 1 } else { 0 };
+            assert_eq!(
+                (rep.done, rep.skipped, rep.stopped),
+                (0, want, false),
+                "{answer:?}"
+            );
+        }
     }
 
     // Issue 80: a read error of a deleted directory without preview
