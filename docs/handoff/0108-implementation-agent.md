@@ -16,6 +16,10 @@ Fix the issues of group L: 74, 73, 72, 80 and 75. Open one PR.
 - `cbc009a` docs: Record the group L work in the handoff
 - `b2d2339` sync: Use the mount ID from statx to find the visible mount (review round 1, #88)
 - `7b71081` sync: Tell which statx mount ID the overlap check needs (Opus review, #88)
+- `9b792e9` docs: Record review round 1 of PR 87 in the handoff
+- `e9b01df` sync: Refuse a mount table that the mount IDs show as old (review round 2, #89)
+- `cc07595` sync: Read the mount table again in the overlap check (#89)
+- `437a088` sync: Run the bind mount test without mount IDs (#90)
 - This update.
 
 ## State
@@ -36,6 +40,12 @@ mount over a newer sibling hid an overlap, and the job deleted its
 source archive. `fs_key` now uses the mount ID from `statx`. Without
 the ID, an unknown visible mount stops the job. Opus approved.
 
+The review of `9b792e9` found issues 89 and 90. A mount after the read
+of the table made the table old, and the job deleted its source
+archive. The check now reads the IDs and the table two times. A change
+or an unlisted ID stops the job. The bind mount test also runs without
+mount IDs. Opus approved.
+
 Ten runs of `cargo test -p tuifile-core --lib` passed.
 
 ## Open problems
@@ -48,7 +58,7 @@ Ten runs of `cargo test -p tuifile-core --lib` passed.
 
 ## Next step
 
-The independent reviewer does round 2 of PR 87. Compare `cbc009a` with the new head. Use
+The independent reviewer does round 3 of PR 87. Compare `9b792e9` with the new head. Use
 `docs/handoff/0106-reviewer.md` and the reviewer instructions in
 `docs/REVIEW-22.md`. After Gitea merges group L, an implementation
 agent does group M on `fix/review-22-upload-2`.
