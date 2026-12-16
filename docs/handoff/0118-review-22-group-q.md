@@ -24,6 +24,8 @@ Group Q has issues 100, 101 and 99 on `fix/review-22-upload-3`.
 - `a055485` ftp: Remove only the reply code before the name check (Opus review, issue 101)
 - `aa2a173` sync: Read a parent state only at a question or a new parent (Opus review, issue 102)
 - `1833233` sync: Ask about a parent after a changed-entry question (Opus review, issue 102)
+- `9008f39` docs: Update the handoff of group Q after review 2
+- `c948465` ftp: Accept a relative path with spaces in a reply (review 3, issue 101)
 - This update of the handoff.
 
 ## State
@@ -55,6 +57,10 @@ question. It does not read the parent for each file, because each read
 can be a round trip to a server. The FTP check removes the name only
 at the start of a reply, after the code. Opus approved all commits.
 
+The [third independent review](https://git.hemmalab.se/scuttle/tuifile/pulls/103#issuecomment-2869)
+found one case. The FTP check now accepts a relative path with spaces
+when it is the end of the full path. Opus approved the commit.
+
 ## Open problems
 
 - Another program can replace a directory during the removes in it without a question.
@@ -65,7 +71,7 @@ at the start of a reply, after the code. Opus approved all commits.
 
 ## Next step
 
-The independent reviewer does the third review of the PR of group Q. Use the reviewer
+The independent reviewer does the fourth review of the PR of group Q. Use the reviewer
 instructions in `docs/REVIEW-22.md`. After the merge, select the next
 work with the user.
 
