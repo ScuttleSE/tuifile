@@ -236,18 +236,28 @@ fn looks_missing(message: &str) -> bool {
 }
 
 /// True when a reply about `path` tells that the path is missing. A
-/// server can put the path in the reply. Thus the check removes the path
-/// first. A reply that tells about a denial is not proof
+/// server can put the path or the name in the reply. Thus the check
+/// removes them first. A reply that tells about a denial is not proof
 /// that the path is missing.
 fn says_missing(path: &Path, message: &str) -> bool {
-    // The client sends the full path. Thus a server puts the full path in
-    // its reply. A removal of the name alone can change the other words.
-    let rest = match path.to_str().filter(|p| !p.is_empty()) {
+    // A server puts the full path or only the name in its reply, before a
+    // colon or in quotes. A removal of the name in other places can
+    // change the words of the reply.
+    let mut rest = match path.to_str().filter(|p| !p.is_empty()) {
         Some(p) => message.replace(p, ""),
         None => message.to_string(),
     };
+    if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
+        for form in [
+            format!("{name}:"),
+            format!("'{name}'"),
+            format!("\"{name}\""),
+        ] {
+            rest = rest.replace(&form, "");
+        }
+    }
     let lower = rest.to_ascii_lowercase();
-    let denied = ["denied", "permission", "not permitted"]
+    let denied = ["denied", "permission", "not permitted", "forbidden"]
         .iter()
         .any(|k| lower.contains(k));
     !denied && looks_missing(&rest)
@@ -1218,6 +1228,11 @@ mod tests {
                 false,
             );
             assert!(matches!(e, VfsError::NotFound(_)), "{name}: {e:?}");
+        }
+        // A reply with only the name of a denied directory.
+        match map_error(denied, reply("550 not found: Operation forbidden"), false) {
+            VfsError::Remote { message, .. } => assert!(message.contains("forbidden")),
+            e => panic!("{e:?}"),
         }
     }
 

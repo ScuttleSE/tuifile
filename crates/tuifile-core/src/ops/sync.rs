@@ -2342,9 +2342,12 @@ mod tests {
     /// do for a denied listing. When `always` is set, each `read_dir` of
     /// `dir` gives `NotFound`, as a real FTP server does. When `sticky`
     /// is set, each `read_dir` of `dir` after the failed remove gives
-    /// `NotFound`.
+    /// `NotFound`. When `meta` is set, each `metadata` of `dir` after
+    /// the failed remove gives the FTP error of the MLST reply
+    /// `550 Permission denied`.
     #[derive(Debug, Default)]
     struct Denied {
+        meta: std::sync::atomic::AtomicBool,
         dir: PathBuf,
         denied: std::sync::atomic::AtomicBool,
         hide: std::sync::atomic::AtomicBool,
@@ -2377,6 +2380,13 @@ mod tests {
             crate::vfs::Vfs::read_dir(&crate::vfs::LocalVfs, p, n)
         }
         async fn metadata(&self, p: &Path) -> crate::vfs::VfsResult<Entry> {
+            use std::sync::atomic::Ordering;
+            if p == self.dir
+                && self.meta.load(Ordering::SeqCst)
+                && self.denied.load(Ordering::SeqCst)
+            {
+                return Err(ftp_error(p, "550 Permission denied", true));
+            }
             crate::vfs::Vfs::metadata(&crate::vfs::LocalVfs, p).await
         }
         async fn open_read(
@@ -2398,6 +2408,12 @@ mod tests {
                 });
             }
             fs::remove_dir(p).map_err(|source| VfsError::Io {
+                path: p.to_path_buf(),
+                source,
+            })
+        }
+        async fn remove_file(&self, p: &Path) -> crate::vfs::VfsResult<()> {
+            fs::remove_file(p).map_err(|source| VfsError::Io {
                 path: p.to_path_buf(),
                 source,
             })
@@ -2542,16 +2558,17 @@ mod tests {
             if self.gone {
                 let _ = fs::remove_dir(p);
             }
-            let r = suppaftp::types::Response::new(
-                suppaftp::Status::FileUnavailable,
-                self.body.as_bytes().to_vec(),
-            );
-            Err(crate::remote::ftp::map_error(
-                p,
-                suppaftp::FtpError::UnexpectedResponse(r),
-                false,
-            ))
+            Err(ftp_error(p, self.body, false))
         }
+    }
+
+    /// The error of the FTP VFS for a 550 reply with `body`.
+    fn ftp_error(p: &Path, body: &str, always_missing: bool) -> VfsError {
+        let r = suppaftp::types::Response::new(
+            suppaftp::Status::FileUnavailable,
+            body.as_bytes().to_vec(),
+        );
+        crate::remote::ftp::map_error(p, suppaftp::FtpError::UnexpectedResponse(r), always_missing)
     }
 
     // Issue 101: an FTP reply that gives the name `not found` of a denied
@@ -2625,6 +2642,36 @@ mod tests {
                 "{answer:?}"
             );
         }
+    }
+
+    // Review of PR 103, item 3: a server that gives only the name of a
+    // denied directory named `not found`. The job asks. Skip counts a
+    // skip.
+    #[test]
+    fn denied_ftp_remove_with_only_the_name_asks() {
+        let f = fx();
+        let d = f.r.path().join("not found");
+        fs::create_dir(&d).unwrap();
+        let wo = WalkOptions {
+            subdirs: false,
+            ..WalkOptions::default()
+        };
+        let vfs = Arc::new(FtpReply {
+            body: "550 not found: Operation forbidden",
+            gone: false,
+        });
+        let job = job_for(
+            &f,
+            Location::local(f.l.path()),
+            Location::new(vfs, f.r.path()),
+            opts(Direction::LeftToRight, true),
+            wo,
+        );
+        let mut h = H::default();
+        let rep = run(&f, &job, &mut h);
+        assert_eq!(h.errors.len(), 1, "{:?}", h.errors);
+        assert!(d.exists());
+        assert_eq!((rep.done, rep.skipped, rep.stopped), (0, 1, false));
     }
 
     // Issue 80: a read error of a deleted directory without preview
